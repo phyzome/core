@@ -18,6 +18,9 @@ fn project(voice: &str) -> Project {
     .unwrap();
     p.layers[0].synth = Synth::for_voice(voice);
     p.layers[0].drum = Drum::for_voice(voice);
+    if voice == "audio" {
+        p.layers[0].notes.clear();
+    }
     p
 }
 
@@ -39,7 +42,23 @@ fn catalog_matches_all_wire_names_ranges_and_voice_rules() {
     assert_eq!(catalog["version"], env!("CARGO_PKG_VERSION"));
     let rows = catalog["params"].as_array().unwrap();
     assert_eq!(rows.len(), Param::ALL.len());
-    assert_eq!(rows.len(), 36);
+    assert_eq!(rows.len(), 43);
+    for (param, min, max, unit, scale, default) in [
+        (Param::PitchSemitones, -12., 12., "semitones", "linear", 0.),
+        (Param::ModRatio, 0.25, 16., "ratio", "log", 2.),
+        (Param::AmDepth, 0., 1., "fraction", "linear", 0.),
+        (Param::RingMix, 0., 1., "fraction", "linear", 0.),
+        (Param::FmIndex, 0., 2., "rad", "linear", 0.),
+    ] {
+        let row = &rows[param as usize];
+        assert_eq!(row["voices"], json!(["poly", "round", "velvet"]));
+        assert_eq!(row["scope"], "held");
+        assert_eq!(row["min"], min);
+        assert_eq!(row["max"], max);
+        assert_eq!(row["unit"], unit);
+        assert_eq!(row["scale"], scale);
+        assert_eq!(row["default"], default);
+    }
     for (index, row) in rows.iter().enumerate() {
         let param = &row["param"];
         assert_eq!(param, &json!(Param::ALL[index]));
@@ -62,6 +81,81 @@ fn catalog_matches_all_wire_names_ranges_and_voice_rules() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn pitch_lane_edits_are_atomic_and_reversible() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let file = dir.join("p");
+    let original = serde_json::to_vec(&project("round")).unwrap();
+    fs::write(&file, &original).unwrap();
+    let mut edit = json!({"op":"lane","layer":"chime","lane":{
+        "param":"pitch_semitones","points":[{"beat":0,"value":-12},
+        {"beat":1,"value":3.5},{"beat":2,"value":12}]}});
+    cli(dir, &["edit", "p", &edit.to_string()], true);
+    let bent = fs::read(&file).unwrap();
+    let p: Project = serde_json::from_slice(&bent).unwrap();
+    assert_eq!(p.layers[0].lanes[0].param, Param::PitchSemitones);
+    assert_eq!(p.layers[0].lanes[0].points[1].value, 3.5);
+    for invalid in [json!(-12.01), json!(12.01), json!(null), json!("2")] {
+        edit["lane"]["points"][1]["value"] = invalid;
+        cli(dir, &["edit", "p", &edit.to_string()], false);
+        assert_eq!(fs::read(&file).unwrap(), bent);
+    }
+    edit["lane"]["points"] = json!([{"beat":0,"value":2.5}]);
+    cli(dir, &["edit", "p", &edit.to_string()], true);
+    let replaced = fs::read(&file).unwrap();
+    let current: Project = serde_json::from_slice(&replaced).unwrap();
+    let lanes = &current.layers[0].lanes;
+    assert_eq!(lanes.len(), 1);
+    assert_eq!(lanes[0].param, Param::PitchSemitones);
+    assert_eq!(lanes[0].points.len(), 1);
+    assert_eq!(lanes[0].points[0].value, 2.5);
+
+    let history = dir.join(".p.phyzome-undo");
+    let undo = fs::read(&history).unwrap();
+    let conflict = json!({"op":"gesture","layer":"chime","gesture":{"id":"bend",
+        "links":[{"param":"pitch_semitones","from":-2,"to":2}],
+        "points":[{"beat":0,"value":0.5}]}});
+    let err = cli(dir, &["edit", "p", &conflict.to_string()], false);
+    let msg = err["error"].as_str().unwrap();
+    assert!(
+        msg.contains("duplicate writer") && msg.contains("pitch_semitones"),
+        "{msg}"
+    );
+    assert_eq!(fs::read(&file).unwrap(), replaced);
+    assert_eq!(fs::read(&history).unwrap(), undo);
+
+    let remove = r#"{"op":"remove_lane","layer":"chime","param":"pitch_semitones"}"#;
+    cli(dir, &["edit", "p", remove], true);
+    assert_eq!(cli(dir, &["inspect", "p"], true), json!(project("round")));
+    cli(dir, &["undo", "p"], true);
+    assert_eq!(fs::read(&file).unwrap(), replaced);
+    cli(dir, &["undo", "p"], true);
+    assert_eq!(fs::read(&file).unwrap(), bent);
+    cli(dir, &["undo", "p"], true);
+    assert_eq!(fs::read(file).unwrap(), original);
+}
+
+#[test]
+fn pitch_lane_rejects_pluck_kit_and_clip_layers() {
+    let edit = json!({"op":"lane","layer":"chime","lane":{"param":"pitch_semitones",
+        "points":[{"beat":0,"value":1}]}});
+    for voice in ["pluck", "thump", "audio"] {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("p");
+        let bytes = serde_json::to_vec(&project(voice)).unwrap();
+        fs::write(&file, &bytes).unwrap();
+        let reply = cli(temp.path(), &["edit", "p", &edit.to_string()], false);
+        let msg = reply["error"].as_str().unwrap();
+        assert!(
+            msg.contains(&format!("unavailable on {voice}: pitch_semitones")),
+            "{msg}"
+        );
+        assert_eq!(fs::read(file).unwrap(), bytes);
+        assert!(!temp.path().join(".p.phyzome-undo").exists());
     }
 }
 

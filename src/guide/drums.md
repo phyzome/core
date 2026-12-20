@@ -4,7 +4,7 @@ The drum voices `thump`, `rim` and `tick`, their patch, and the classic `kick`, 
 
 ## The kit with a patch
 
-Each hit is a handful of short, damped sine modes, plus filtered noise when `noise` is above zero. `thump` sweeps down onto its pitch; `rim` is a pitched shell with wire noise; `tick` has unevenly spaced, bell-like modes. The patch lives in the layer's `drum` object; change one field with `set`: `{"op":"set","layer":"hat","param":"noise","value":0}`.
+Stock hits combine damped sines and filtered noise. `thump` sweeps down; `rim` adds wire noise; `tick` rings like a bell. Edit the layer's `drum` patch with `set`: `{"op":"set","layer":"hat","param":"noise","value":0}`.
 
 | Field | What it does | Reference (two pieces each) |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Each hit is a handful of short, damped sine modes, plus filtered noise when `noi
 
 Only one finished piece has a `tick`, so it has no range: start from its default (`phyzome params`, `patch_defaults`).
 
-All six fields are read at the start of each hit: a lane or gesture on them changes the next hit, not a ringing one.
+Lanes and gestures change the next hit, not a ringing one.
 
 ## Pitch, velocity and length
 
@@ -34,6 +34,10 @@ All six fields are read at the start of each hit: a lane or gesture on them chan
   - More `damping` took five to eight off in every case tested, defaults included.
 - Tighter: raise `damping`, lower `decay_ms` or shorten the notes.
 - Attack: `strike` from low to high raised `500_1500` by about eight decibels on a test `thump` and `1500_5000` by about seven on `rim`: the click sits differently on each.
+
+## Replace the pitched modes
+
+Try `{"op":"resonators","layer":"hat","modes":[{"frequency_hz":880,"amplitude":0.4,"decay_ms":600}]}`. One to five fixed-frequency modes replace the pitched bank, ignoring key and patch. Noise stays unchanged. Restore with `{"op":"clear_resonators","layer":"hat"}`.
 
 ## The classic drums
 

@@ -9,7 +9,7 @@ about: Something PHYZOME did wrong, or a refusal whose message did not help
 
 **The exact command you ran, with its JSON arguments:**
 
-```sh
+```
 
 ```
 

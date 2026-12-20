@@ -6,7 +6,7 @@ Every layer has its own effects; there is no shared reverb. There are two ways t
 
 ## `space`: one control for echo and room
 
-`space` sends the layer into two cross-fed echoes, three quarters of a beat and one beat after the note, and an eight-line room. The echoes follow the tempo. The deepest bass is kept out of the send, and on `poly` the same control adds a gentle chorus. At zero the layer is dry; higher values add more of all of it and lengthen the room a little.
+`space` sends the layer into two cross-fed echoes, three quarters of a beat and one beat after the note, and an eight-line room. The echoes use the base tempo, not the tempo map. The deepest bass is kept out of the send, and on `poly` the same control adds a gentle chorus. At zero the layer is dry; higher values add more of all of it and lengthen the room a little.
 
 Values finished pieces made with PHYZOME used: `pad: space 0.17–0.77`, `velvet: space 0.12–0.55`, `poly: space 0.08–0.59`, `round: space 0`, and in two pieces `thump: space 0`.
 

@@ -37,8 +37,8 @@ Names ending in `.phyzome-undo`, `.phyzome-redo` or `.phyzome-takes` are refused
 A take is a named copy of the project's exact bytes. Take names follow the id rule `[a-z][a-z0-9_]{0,31}`: no dots, slashes, capitals or spaces. `@current` is not a take name; it means the project itself in `mix` and `audition` requests.
 
 - **Immutable.** Saving under an existing name is refused (`take a already exists; takes are immutable, so choose a new name`). There is no overwrite and no delete command; a person can remove a file by hand. No PHYZOME command changes a take's bytes.
-- **Validated.** `save` refuses a project that does not load. `restore` and `mix` refuse a take that does not load (`take x is damaged: ...`).
-- **Limits.** At most 64 entries in the takes directory, each take at most 4 MiB (the project limit), 64 MiB in all. Anything in the directory counts toward the limits, including files that are not takes.
+- **Validated.** `save` refuses a project that does not load. `restore` and `mix` require the exact filename shown by `list`: `B.json` cannot supply take `b`, even on a case-insensitive disk. An exact match that cannot be loaded is refused (`take x is damaged: ...`).
+- **Limits.** At most 64 entries in the takes directory, each take at most 4 MiB (the project limit), 64 MiB in all. Everything counts except the separately bounded selection file.
 - **Free for the cache.** Takes share unchanged layers, and the [stem cache](cache.md) is keyed by layer content, so auditioning two takes synthesizes only the layers that differ, and switching back costs nothing while both sets of entries are cached. Take commands never touch the cache.
 - `save` with `--if-match HASH` saves only if the project is still the revision you inspected.
 
@@ -56,12 +56,22 @@ A take is a named copy of the project's exact bytes. Take names follow the id ru
 ```
 
 - `revision` is the same BLAKE3 digest `inspect --revision` prints for those bytes. `current` is true when the take's bytes equal the project's.
-- `differs.layers` names layers present in both whose content differs. `differs.project` names any of `title`, `bpm`, `beats`, `seed` and `memory` that differ. `mixable` is false when tempo, length or seed differ, since such a take cannot lend layers to the project.
+- `differs.layers` names layers present in both whose content differs. `differs.project` names any of `title`, `bpm`, `tempo_map`, `beats`, `seed` and `memory` that differ. `mixable` is false when tempo, length or seed differ, since such a take cannot lend layers to the project.
 - Takes are sorted by name. Anything else in the directory is listed under `damaged` with a reason, never skipped: a file that is not `NAME.json`, a take that does not load, a link or subdirectory, or a `.partial-*` file an interrupted save left (safe to delete).
 
 ### Restore
 
-`take FILE restore NAME` makes the project the take's exact bytes. It is an edit in every other respect: it goes through the undo journal (so `undo` returns to the state before the restore), honors `--if-match`, clears the redo history and returns `changed`, `revision`, and the layers `layers_changed` in place, `layers_added` and `layers_removed`. Restoring the bytes the project already has is a no-op: `changed:false`, nothing written, history untouched.
+`take FILE restore NAME` makes the project the take's exact bytes. Changes go through the undo journal, honor `--if-match`, clear redo and return `changed`, `revision`, `layers_changed`, `layers_added` and `layers_removed`. With identical bytes the guard still applies, but only the selection can change: `changed:false`, history untouched.
+
+### Identity
+
+`summary FILE` returns `summary_version:1` independently of the tool version. `layers` lists IDs in score order. `duration_frames` includes the renderer's tail (none for dry audio); `duration_seconds` divides by `sample_rate`. This reads the score, not the media. See `schema` → `outputs.summary`.
+
+The immutable name identifies a take within this project. `current` remains byte equality, possibly true for several takes. Exactly one match has `active:true`; `active_take` in both list and summary names it, or is null without a match. Save and restore select by name for that revision. Undo, redo and edits returning to those bytes see the latest selection for them. A revision guards project bytes, **not** selection; refresh after save or restore even if the digest did not change.
+
+Legacy projects need no rewrite: absent a matching selection, the first matching name in ASCII order wins. Only the exact on-disk spelling counts, even on case-insensitive volumes. For example, `B.json` is damaged, not a match for `b`. Links cannot be active.
+
+Keep `.active-v1` in the takes directory (up to 8192 bytes, `phyzome_active_v1` maps up to 64 revision hashes to names). Invalid metadata is refused, not overwritten. Selection is published atomically **after** the take or project; if interrupted between writes, the musical change stands and the old preference or fallback applies. Inspect before retrying; restore the desired name rather than saving it again.
 
 ### Mix
 
@@ -72,7 +82,7 @@ A take is a named copy of the project's exact bytes. Take names follow the id ru
 reads "everything from take `a`, except the pad from take `b`". `base` is a take or `@current` (the default). `layers` maps layer ids to the take (or `@current`) each comes from; it needs 1 to 16 entries, each id once.
 
 - A named layer replaces the **whole** layer of the same id in the base: notes, patch, mix settings, lanes, gestures and performance. The id must exist in both. Layer order is the base's.
-- Tempo, length and seed belong to the project, not to a layer, and every layer's sound depends on all three. A source whose `bpm`, `beats` or `seed` differ from the base is refused, naming them (`cannot take bass from fast: its bpm differs from the base a (bpm 96 against bpm 80)`), rather than producing a layer that no longer sounds as it did in that take.
+- Tempo, length and seed belong to the project, not to a layer, and every layer's sound depends on all three. A source whose `bpm`, `tempo_map`, `beats` or `seed` differ from the base is refused, naming them (`cannot take bass from fast: its bpm differs from the base a (bpm 96 against bpm 80)`), rather than producing a layer that no longer sounds as it did in that take.
 - Memory (sections, motifs, locks, preferences) comes from the base.
 - The result is validated and saved like an edit (normalized JSON), then committed as one guarded, reversible step. A mix whose result equals the project is a no-op.
 - The response names the `base` and `from`, and, against the project before the mix, `layers_changed`, `layers_added` and `layers_removed` (a base take may have other layers than the project).

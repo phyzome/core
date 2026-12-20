@@ -8,6 +8,7 @@ const WINDOW: usize = 192; // causal 4 ms boxcar at 48 kHz
 pub struct Cursor {
     frame: usize,
     values: [Option<f32>; Param::ALL.len()],
+    noise_wet: [f32; 2],
     tracks: Vec<Track>,
 }
 
@@ -17,6 +18,7 @@ struct Track {
     next: usize,
     logarithmic: bool,
     smooth: Option<Window>,
+    noise: Option<(usize, usize)>, // filter index and active samples in its window
 }
 
 struct Window {
@@ -96,6 +98,7 @@ impl Cursor {
         let mut result = Self {
             frame: 0,
             values: [None; Param::ALL.len()],
+            noise_wet: [1.; 2],
             tracks: vec![],
         };
         let mut add = |param: Param, points: &[Point], link: Option<(f64, f64)>| {
@@ -117,6 +120,12 @@ impl Cursor {
                     points,
                     next: 0,
                     logarithmic,
+                    noise: match param {
+                        Param::NoiseLowpassHz => Some(0),
+                        Param::NoiseHighpassHz => Some(1),
+                        _ => None,
+                    }
+                    .map(|index| (index, if first > 0. { WINDOW } else { 0 })),
                     smooth: (spec.scope != "onset").then_some(Window {
                         samples: [first; WINDOW],
                         sum: first * WINDOW as f64,
@@ -147,11 +156,29 @@ impl Cursor {
         self.values[param as usize]
     }
 
+    pub(crate) fn noise_wet(&self) -> [f32; 2] {
+        self.noise_wet
+    }
+
     pub fn advance(&mut self) {
         for track in &mut self.tracks {
             let mut value = track.sample(self.frame);
             if let Some(window) = &mut track.smooth {
+                // Zero means bypass, not a cutoff. Average only active Hz and
+                // crossfade by their share of the same causal smoothing window.
+                if let Some((index, count)) = &mut track.noise {
+                    *count -= usize::from(window.samples[self.frame % WINDOW] > 0.);
+                    *count += usize::from(value > 0.);
+                    self.noise_wet[*index] = *count as f32 / WINDOW as f32;
+                }
                 value = window.push(self.frame, value);
+                if let Some((_, count)) = track.noise {
+                    value = if count == 0 {
+                        0.
+                    } else {
+                        value / (count as f64 / WINDOW as f64)
+                    };
+                }
             }
             self.values[track.param as usize] = Some(value as f32);
         }

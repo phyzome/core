@@ -23,7 +23,8 @@ pub(crate) const MAX_REQUEST: usize = 64 << 10;
 /// balance, not rules. Pan is not a property of a voice: finished pieces
 /// spread parts around each other, which a new piece cannot know yet, so
 /// every layer starts in the centre.
-pub(crate) const VOICE_DEFAULTS: [(&str, [f64; 3]); 13] = [
+pub(crate) const VOICE_DEFAULTS: [(&str, [f64; 3]); 14] = [
+    ("audio", [1., 0.5, 0.]),
     ("kick", [0.88, 0.49, 0.03]),
     ("bass", [0.59, 0.27, 0.]),
     ("hat", [0.77, 0.4, 0.25]),
@@ -58,6 +59,17 @@ pub(crate) struct LayerSpec {
 }
 
 impl LayerSpec {
+    pub(crate) fn harmony(id: String, gain: f64, pan: f64) -> Self {
+        Self {
+            id,
+            voice: "audio".into(),
+            gain: Some(gain),
+            pan: Some(pan),
+            tone: None,
+            space: None,
+        }
+    }
+
     /// The layer with no notes, its voice's patch and the documented defaults.
     /// Ranges and the id are checked by `Project::validate`, like any layer.
     pub(crate) fn layer(&self) -> Result<Layer, String> {
@@ -70,6 +82,11 @@ impl LayerSpec {
             ));
         };
         Ok(Layer {
+            clips: vec![],
+            duck: None,
+            voice_processing: None,
+            resonators: None,
+            continuous: None,
             id: self.id.clone(),
             voice: self.voice.clone(),
             gain: self.gain.unwrap_or(*gain),
@@ -194,6 +211,8 @@ pub(crate) fn run(file: &Path, input: &str) -> Result<Value, String> {
         version: 1,
         title: req.title,
         bpm: req.bpm,
+        tempo_map: vec![],
+        video: None,
         beats,
         seed: req.seed.unwrap_or(DEFAULT_SEED),
         layers,
@@ -278,6 +297,8 @@ mod tests {
                 version: 1,
                 title: "t".into(),
                 bpm: 120.,
+                tempo_map: vec![],
+                video: None,
                 beats: 4.,
                 seed: 0,
                 layers: vec![layer],

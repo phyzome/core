@@ -145,6 +145,19 @@ pub(super) fn finish(audio: &mut [Stereo], layer: &Layer, beat: f64) -> Meters {
     if let Some(comp) = finish.comp {
         finish.meters.max_wet_reduction_db = comp.max_reduction_db;
     }
+    if let Some(settings) = &layer.voice_processing {
+        super::processing::process(audio, settings.de_ess_db, settings.ceiling_dbtp);
+        let peak = |frames| {
+            audio
+                .iter()
+                .rev()
+                .take(frames)
+                .flatten()
+                .fold(0_f32, |p, x| p.max(x.abs()))
+        };
+        finish.meters.last_2s_peak = peak(2 * RATE);
+        finish.meters.fade_window_peak = peak(RATE / 4);
+    }
     finish.meters
 }
 
@@ -210,8 +223,14 @@ impl Finish {
         let fade = ((len - 1 - i) as f32 / (0.25 * RATE as f32)).min(1.);
         for ch in 0..2 {
             let x = stereo[ch];
-            filter(&mut self.dc[ch], x, 0.0018);
-            let sample = (x - self.dc[ch]) * pan[ch] * gain;
+            let sample = if layer.voice == "audio" {
+                // Unity at centre, with neither a synth DC blocker nor a
+                // synth tail fade: an unedited clip preserves its PCM words.
+                x * (pan[ch] / std::f32::consts::FRAC_1_SQRT_2) * gain
+            } else {
+                filter(&mut self.dc[ch], x, 0.0018);
+                (x - self.dc[ch]) * pan[ch] * gain
+            };
             // One quiet fade window can lie entirely between two echoes.
             if len - i <= 2 * RATE {
                 self.meters.last_2s_peak = self.meters.last_2s_peak.max(sample.abs());
@@ -219,7 +238,11 @@ impl Finish {
                     self.meters.fade_window_peak = self.meters.fade_window_peak.max(sample.abs());
                 }
             }
-            frame[ch] = sample * fade;
+            frame[ch] = if layer.voice == "audio" {
+                sample
+            } else {
+                sample * fade
+            };
         }
     }
 }

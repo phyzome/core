@@ -2,6 +2,8 @@
 
 Exporting a score as MIDI and importing a MIDI file as a new project.
 
+Export approximates ramps with tempo steps. Keep the JSON: tempo changes cannot be imported.
+
 ## Export
 
 `render` writes `song.mid` beside the audio; `phyzome midi FILE OUT.mid` writes MIDI alone. It is a type 1 file at 480 ticks per quarter note, with one track and channel per layer, notes and CC1 rounded to ticks and to seven-bit values. PHYZOME's own settings (voices, patches, lanes, gestures, performance, memory) travel as metadata that other programs may ignore or strip. MIDI is a score for other tools, not a backup: keep the JSON.

@@ -21,7 +21,7 @@ and three edit ops, `add_layer`, `remove_layer` and `length`, so that every step
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `title` | yes | 1–256 UTF-8 bytes, not only whitespace, no control characters |
-| `bpm` | yes | 30–300; one tempo for the whole piece |
+| `bpm` | yes | 30–300; initial constant tempo. Add a [tempo map](delivery.md) with `edit` after creation. |
 | `beats` | one of `beats` or `bars` | the score's length in beats (quarter notes), at most `2 × bpm` (120 seconds). `fit JSON` proposes `bpm` and `score_beats`: pass them straight in |
 | `bars`, `beats_per_bar` | one of `beats` or `bars` | `beats = bars × beats_per_bar`; `beats_per_bar` 1–16, default 4, only with `bars` |
 | `seed` | no | any unsigned 64-bit integer; default **0**. Never random |

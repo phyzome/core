@@ -1,13 +1,16 @@
 [package]
 name = "phyzome"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 publish = false
+description = "A headless music instrument for agents: you write a score as JSON and it renders WAV audio and MIDI."
+homepage = "https://phyzome.com"
 
 [dependencies]
 blake3 = "1.8"
+getrandom = "0.4"
 midly = { version = "0.5.3", default-features = false, features = ["std", "strict"] }
 rustix = { version = "1", features = ["event", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }

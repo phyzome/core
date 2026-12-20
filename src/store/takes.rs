@@ -5,9 +5,10 @@
 use super::{Output, PROJECT_LIMIT, TAKES, digest, exists, parse, read, sidecar, too_long};
 use crate::model::{Layer, MAX_LAYERS, Object, Project, valid_id};
 use rustix::fs::{Mode, OFlags};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -20,6 +21,76 @@ const MAX_TOTAL: u64 = 64 << 20;
 const MAX_REQUEST: usize = 64 << 10;
 /// Prefix of a take being written. One left behind was never published.
 const PARTIAL: &str = ".partial-";
+const ACTIVE: &str = ".active-v1";
+pub(crate) const SUMMARY_VERSION: u32 = 1;
+
+// Preferences, not musical state. Keying by byte revision lets old undo and
+// redo journals keep working without rewriting any snapshots.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Selection {
+    phyzome_active_v1: BTreeMap<String, String>,
+}
+
+impl Selection {
+    fn read(dir: &Path) -> Result<Self, String> {
+        let path = dir.join(ACTIVE);
+        if !exists(&path)? {
+            return Ok(Self::default());
+        }
+        let data: Self = serde_json::from_slice(&read(&path, 8192)?)
+            .map_err(|e| format!("invalid {ACTIVE}: {e}"))?;
+        if data.phyzome_active_v1.len() > MAX_TAKES
+            || data
+                .phyzome_active_v1
+                .iter()
+                .any(|(hash, name)| blake3::Hash::from_hex(hash).is_err() || !valid_id(name))
+        {
+            return Err(format!("invalid {ACTIVE}"));
+        }
+        Ok(data)
+    }
+
+    pub(super) fn prepare(
+        dir: &Path,
+        revision: &str,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let mut data = Self::read(dir)?;
+        let map = &mut data.phyzome_active_v1;
+        if map.get(revision).is_some_and(|n| n == name) {
+            return Ok(None);
+        }
+        // Forget deleted/reused names, never a different live selection.
+        map.retain(|_, n| n != name);
+        if map.len() >= MAX_TAKES && !map.contains_key(revision) {
+            let mut stale = map.clone();
+            for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let file = entry.map_err(|e| e.to_string())?.file_name();
+                if let Some(name) = take_name(&file) {
+                    stale.retain(|_, old| old != name);
+                }
+            }
+            map.retain(|hash, _| !stale.contains_key(hash));
+        }
+        map.insert(revision.to_owned(), name.to_owned());
+        if map.len() > MAX_TAKES {
+            return Err(format!("too many entries in {ACTIVE}"));
+        }
+        serde_json::to_vec(&data)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn store(dir: &Path, data: Option<Vec<u8>>) -> Result<(), String> {
+        if let Some(data) = data {
+            publish(dir, &dir.join(ACTIVE), &data, true).map_err(|e| {
+                format!("take committed, but selection write failed: {e}; check take list")
+            })?;
+        }
+        Ok(())
+    }
+}
 
 fn check_name(name: &str) -> Result<(), String> {
     if !valid_id(name) {
@@ -65,25 +136,37 @@ pub(super) fn load(dir: &Path, name: &str) -> Result<(Vec<u8>, Project), String>
         return Err(format!("{CURRENT} is the project itself, not a take"));
     }
     check_name(name)?;
-    let path = dir.join(format!("{name}.json"));
-    if !present(dir)? || !exists(&path)? {
-        return Err(format!(
-            "unknown take {name}; `take FILE list` shows the saved takes"
-        ));
+    // A path lookup alone may resolve b.json to a damaged B.json.
+    if present(dir)? {
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if take_name(&entry.file_name()) == Some(name) {
+                return load_entry(&entry.path(), name);
+            }
+        }
     }
-    let bytes = read(&path, PROJECT_LIMIT).map_err(|e| format!("take {name} is damaged: {e}"))?;
+    Err(format!(
+        "unknown take {name}; `take FILE list` shows the saved takes"
+    ))
+}
+
+/// Both callers have admitted the exact spelling from a directory entry.
+fn load_entry(path: &Path, name: &str) -> Result<(Vec<u8>, Project), String> {
+    let bytes = read(path, PROJECT_LIMIT).map_err(|e| format!("take {name} is damaged: {e}"))?;
     let project = parse(&bytes).map_err(|e| format!("take {name} is damaged: {e}"))?;
     Ok((bytes, project))
 }
 
-/// Entries and bytes in the directory, whatever they are.
+/// All directory entries and bytes except the separately bounded selection.
 fn usage(dir: &Path) -> Result<(usize, u64), String> {
     let mut count = 0;
     let mut bytes = 0;
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let meta = entry
-            .and_then(|e| e.metadata())
-            .map_err(|e| e.to_string())?;
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_name() == ACTIVE {
+            continue;
+        }
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
         count += 1;
         bytes += meta.len();
     }
@@ -139,7 +222,9 @@ pub(crate) fn save(path: &Path, name: &str, expected: Option<&str>) -> Result<Va
         })?;
         out.sync()?;
     }
-    publish(&dir, &target, &bytes)?;
+    let selection = Selection::prepare(&dir, &revision, name)?;
+    publish(&dir, &target, &bytes, false)?;
+    Selection::store(&dir, selection)?;
     Ok(json!({
         "ok": true,
         "command": "take save",
@@ -149,8 +234,8 @@ pub(crate) fn save(path: &Path, name: &str, expected: Option<&str>) -> Result<Va
     }))
 }
 
-/// Write a new file atomically and durably, never over an existing one.
-fn publish(dir: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Only selection metadata can replace an existing file.
+fn publish(dir: &Path, target: &Path, bytes: &[u8], replace: bool) -> Result<(), String> {
     let mut tmp = tempfile::Builder::new()
         .prefix(PARTIAL)
         .tempfile_in(dir)
@@ -158,8 +243,12 @@ fn publish(dir: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
     tmp.write_all(bytes)
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(|e| e.to_string())?;
-    tmp.persist_noclobber(target)
-        .map_err(|e| format!("cannot save {}: {}", target.display(), e.error))?;
+    if replace {
+        tmp.persist(target)
+    } else {
+        tmp.persist_noclobber(target)
+    }
+    .map_err(|e| format!("cannot save {}: {}", target.display(), e.error))?;
     File::from(
         rustix::fs::open(
             dir,
@@ -210,6 +299,9 @@ fn timing_differs(a: &Project, b: &Project) -> Vec<&'static str> {
     if a.bpm != b.bpm {
         out.push("bpm");
     }
+    if a.tempo_map != b.tempo_map {
+        out.push("tempo_map");
+    }
     if a.beats != b.beats {
         out.push("beats");
     }
@@ -227,6 +319,9 @@ fn summary(name: &str, bytes: &[u8], take: &Project, current: (&[u8], &Project))
     }
     if take.memory != project.memory {
         fields.push("memory");
+    }
+    if take.video != project.video {
+        fields.push("video");
     }
     json!({
         "name": name,
@@ -249,15 +344,89 @@ fn summary(name: &str, bytes: &[u8], take: &Project, current: (&[u8], &Project))
     })
 }
 
+// A successful path lookup is not proof of spelling on case-folding volumes.
+fn take_name(file: &std::ffi::OsStr) -> Option<&str> {
+    file.to_str()?.strip_suffix(".json").filter(|n| valid_id(n))
+}
+
+#[derive(Default)]
+struct Active {
+    preferred: Option<String>,
+    chosen: Option<String>,
+}
+
+impl Active {
+    fn read(dir: &Path, revision: &str) -> Result<Self, String> {
+        Ok(Self {
+            preferred: Selection::read(dir)?.phyzome_active_v1.remove(revision),
+            chosen: None,
+        })
+    }
+
+    fn candidate(&self, name: &str) -> bool {
+        self.preferred.as_deref() == Some(name)
+            || self
+                .chosen
+                .as_deref()
+                .is_none_or(|old| Some(old) != self.preferred.as_deref() && name < old)
+    }
+
+    fn consider(&mut self, name: &str, bytes: &[u8], current: &[u8]) {
+        if bytes == current && self.candidate(name) {
+            self.chosen = Some(name.to_owned());
+        }
+    }
+}
+
+fn selected(dir: &Path, bytes: &[u8], revision: &str) -> Result<Option<String>, String> {
+    if !present(dir)? {
+        return Ok(None);
+    }
+    let mut active = Active::read(dir, revision)?;
+    // Exact equality with an already validated project needs no second parse.
+    for file in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let file = file.map_err(|e| e.to_string())?.file_name();
+        if let Some(name) = take_name(&file)
+            && active.candidate(name)
+            && let Ok(take) = read(&dir.join(&file), bytes.len())
+        {
+            active.consider(name, &take, bytes);
+            if active.chosen.is_some() && active.chosen == active.preferred {
+                break;
+            }
+        }
+    }
+    Ok(active.chosen)
+}
+
+pub(crate) fn project_summary(path: &Path) -> Result<Value, String> {
+    let bytes = read(path, PROJECT_LIMIT)?;
+    let project = parse(&bytes)?;
+    let revision = digest(&bytes);
+    let active = selected(&dir_of(path)?, &bytes, &revision)?;
+    let (_, frames) = crate::audio::grid(&project);
+    Ok(json!({
+        "summary_version": SUMMARY_VERSION,
+        "revision": revision, "active_take": active,
+        "title": project.title, "bpm": project.bpm, "beats": project.beats,
+        "layers": project.layers.iter().map(|l| &l.id).collect::<Vec<_>>(),
+        "sample_rate": crate::timing::RATE as usize, "duration_frames": frames,
+        "duration_seconds": frames as f64 / crate::timing::RATE,
+    }))
+}
+
 /// `take FILE list`: every take, with what tells it apart from the project.
 /// Anything else in the directory is reported under `damaged`, never skipped.
 pub(crate) fn list(path: &Path) -> Result<Value, String> {
     let current = read(path, PROJECT_LIMIT)?;
     let project = parse(&current)?;
     let dir = dir_of(path)?;
+    let revision = digest(&current);
+    let mut selection = Active::default();
     let mut takes = vec![];
     let mut damaged = vec![];
     if present(&dir)? {
+        selection = Active::read(&dir, &revision)?;
         let mut entries: Vec<_> = fs::read_dir(&dir)
             .map_err(|e| e.to_string())?
             .map(|e| e.map(|e| e.file_name()))
@@ -265,12 +434,11 @@ pub(crate) fn list(path: &Path) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
         entries.sort();
         for file in entries {
+            if file == ACTIVE {
+                continue;
+            }
             let label = file.to_string_lossy().into_owned();
-            let take = file
-                .to_str()
-                .and_then(|f| f.strip_suffix(".json"))
-                .filter(|n| valid_id(n));
-            let Some(name) = take else {
+            let Some(name) = take_name(&file) else {
                 let why = if label.starts_with(PARTIAL) {
                     "an interrupted take save left this temporary file; it is not a take and can be deleted"
                 } else {
@@ -279,16 +447,25 @@ pub(crate) fn list(path: &Path) -> Result<Value, String> {
                 damaged.push(json!({"file": label, "error": why}));
                 continue;
             };
-            match load(&dir, name) {
-                Ok((bytes, take)) => takes.push(summary(name, &bytes, &take, (&current, &project))),
+            match load_entry(&dir.join(&file), name) {
+                Ok((bytes, take)) => {
+                    selection.consider(name, &bytes, &current);
+                    takes.push(summary(name, &bytes, &take, (&current, &project)));
+                }
                 Err(e) => damaged.push(json!({"file": label, "error": e})),
             }
         }
     }
+    // Resolve against the rows actually read, even during a concurrent save.
+    let active = selection.chosen;
+    for row in &mut takes {
+        row["active"] = (row["name"].as_str() == active.as_deref()).into();
+    }
     Ok(json!({
         "ok": true,
         "command": "take list",
-        "revision": digest(&current),
+        "revision": revision,
+        "active_take": active,
         "directory": dir.display().to_string(),
         "takes": takes,
         "damaged": damaged,
@@ -384,6 +561,7 @@ pub(super) fn mix(dir: &Path, project: &Project, input: &str) -> Result<(Project
                     .iter()
                     .map(|f| match *f {
                         "bpm" => format!("bpm {}", p.bpm),
+                        "tempo_map" => format!("tempo_map ({} points)", p.tempo_map.len()),
                         "beats" => format!("beats {}", p.beats),
                         _ => format!("seed {}", p.seed),
                     })
@@ -449,12 +627,14 @@ pub(crate) fn catalog() -> Value {
             "redo FILE [--if-match HASH]"
         ],
         "stored": ".FILE.phyzome-takes/NAME.json beside the project: its exact bytes when saved. Never overwritten; no delete command",
+        "summary": {"usage":"summary FILE","summary_version":SUMMARY_VERSION,"schema":"schema.outputs.summary","duration":"print including tail, in frames and seconds","layers":"ordered layer ids"},
+        "identity": "name is the stable id. current means byte equality; active_take names the active match (last saved/restored for this revision, otherwise first by name), null if none. Selection alone does not change revision or history.",
         "name": "[a-z][a-z0-9_]{0,31}; @current names the project itself in mix and audition requests",
         "limits": {"takes": MAX_TAKES, "bytes_per_take": PROJECT_LIMIT, "bytes_total": MAX_TOTAL},
         "restore": "one guarded, reversible edit to the take's exact bytes; refused where a lock of the current project forbids the change, including dropping a lock",
         "mix": {
             "request": {"base": "a take or @current (default)", "layers": "object: layer id -> take or @current"},
-            "rules": "a named layer replaces the whole base layer of that id; memory, tempo, length and seed are the base's; a version whose bpm, beats or seed differ from the base is refused; locks of the current project are checked; one guarded, reversible edit",
+            "rules": "a named layer replaces the whole base layer of that id; memory, tempo, length and seed are the base's; a version whose bpm, tempo_map, beats or seed differ from the base is refused; locks of the current project are checked; one guarded, reversible edit",
             "example": {"base": "a", "layers": {"bass": "b"}}
         },
         "redo": "re-applies the state the last undo left; any edit, restore or mix clears it; refused as stale if the project changed in between",
@@ -536,8 +716,16 @@ mod tests {
     #[test]
     fn mix_replaces_whole_layers_and_keeps_base_memory_and_timing() {
         let dir = tempfile::tempdir().unwrap();
-        let a = project();
+        let mut a = project();
+        a.video = Some(crate::video::VideoReference {
+            path: "base.mov".into(),
+            offset_ms: -500,
+        });
         let mut b = project();
+        b.video = Some(crate::video::VideoReference {
+            path: "take.mov".into(),
+            offset_ms: 250,
+        });
         b.layers[1].gain = 0.11;
         b.layers[1].notes.truncate(2);
         b.layers[2].tone = 0.2;
@@ -552,6 +740,7 @@ mod tests {
             mix(dir.path(), &a, &format!(r#"{{"layers":{{"{bass}":"b"}}}}"#)).unwrap();
         let mut want = a.clone();
         want.layers[1] = b.layers[1].clone();
+        assert_eq!(got.video, a.video);
         assert_eq!(got, want);
         assert_eq!(report["layers_changed"], json!([bass]));
         // Tempo, length or seed differing from the base: refused, naming them.

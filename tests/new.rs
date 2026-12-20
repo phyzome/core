@@ -37,6 +37,115 @@ fn request() -> Value {
 }
 
 #[test]
+fn video_reference_tracks_elapsed_time_and_round_trips_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let file = dir.join("song");
+    let mut req = request();
+    req["bpm"] = json!(120);
+    ok(dir, &["new", "song", &req.to_string()]);
+    let original = fs::read(&file).unwrap();
+    let cues = || ok(dir, &["cues", "song"]);
+    let legacy = cues();
+    assert!(legacy.get("video").is_none());
+    assert!(legacy["beats"][0].get("video_ms").is_none());
+    let set = r#"{"op":"video","path":"media/Scene 01.mov","offset_ms":-500}"#;
+    assert_eq!(
+        ok(dir, &["diff", "song", set])["changes"][0]["path"],
+        "/video"
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    ok(dir, &["edit", "song", set]);
+    let saved = fs::read(&file).unwrap();
+    assert_eq!(ok(dir, &["edit", "song", set])["changed"], false);
+    let sheet = cues();
+    assert_eq!(
+        sheet["video"],
+        json!({"path":"media/Scene 01.mov","offset_ms":-500})
+    );
+    assert_eq!(sheet["beats"][0].get("video_ms"), Some(&Value::Null));
+    assert_eq!(sheet["beats"][1]["video_ms"], 0);
+    assert_eq!(sheet["beats"][2]["video_ms"], 500);
+    ok(dir, &["undo", "song"]);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    ok(dir, &["redo", "song"]);
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    ok(dir, &["take", "song", "save", "cut"]);
+    ok(dir, &["midi", "song", "score.mid"]);
+    ok(dir, &["import", "score.mid", "copy"]);
+    assert_eq!(ok(dir, &["inspect", "copy"])["video"], sheet["video"]);
+    ok(dir, &["edit", "song", r#"{"op":"clear_video"}"#]);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert_eq!(cues(), legacy);
+    let takes = ok(dir, &["take", "song", "list"]);
+    assert_eq!(takes["takes"][0]["differs"]["project"], json!(["video"]));
+    assert_eq!(takes["takes"][0]["mixable"], true);
+    let batch = json!([
+        {"op":"video","path":"clip.webm","offset_ms":250},
+        {"op":"tempo","bpm":120,"tempo_map":[{"beat":1,"bpm":60}]}
+    ]);
+    ok(dir, &["edit", "song", &batch.to_string()]);
+    let sheet = cues();
+    assert_eq!(sheet["beats"][0]["video_ms"], 250);
+    assert_eq!(sheet["beats"][2]["video_ms"], 1750);
+}
+
+#[test]
+fn video_refusals_are_atomic_on_edit_and_strict_on_load() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["new", "song", &request().to_string()]);
+    let original = fs::read(dir.join("song")).unwrap();
+    let mut project: Value = serde_json::from_slice(&original).unwrap();
+    let mut inspect = |video: &Value| {
+        project["video"] = video.clone();
+        fs::write(dir.join("candidate"), project.to_string()).unwrap();
+        run(dir, &["inspect", "candidate"])
+    };
+    let edit = |mut op: Value| {
+        op["op"] = json!("video");
+        let batch = json!([{"op":"tempo","bpm":120},op]);
+        run(dir, &["edit", "song", &batch.to_string()])
+    };
+    let valid = json!({"path":"video/clip.mp4","offset_ms":100});
+    assert_eq!(inspect(&valid).unwrap()["video"], valid);
+    let traversal = "video path must not contain . or .. components";
+    for (bad, reason) in [
+        (json!({"path":"../outside.mp4","offset_ms":100}), traversal),
+        (
+            json!({"path":"video/../../outside.mov","offset_ms":-100}),
+            traversal,
+        ),
+        (
+            json!({"path":"clip.webm","offset_ms":1.5}),
+            "offset_ms must be an integer",
+        ),
+        (
+            json!({"path":"clip.webm","offset_ms":2147483648_i64}),
+            "offset_ms must be in -2147483648..=2147483647",
+        ),
+        (json!({"path":"clip.webm"}), "missing field `offset_ms`"),
+        (
+            json!({"path":"clip.webm","offset_ms":0,"extra":true}),
+            "unknown field `extra`",
+        ),
+    ] {
+        let load_error = inspect(&bad).unwrap_err();
+        assert!(load_error.contains(reason), "{bad}: {load_error}");
+        let edit_error = edit(bad.clone()).unwrap_err();
+        assert!(edit_error.contains(reason), "{bad}: {edit_error}");
+        assert_eq!(fs::read(dir.join("song")).unwrap(), original);
+    }
+    for bad in [json!(null), json!(["clip.webm", 0])] {
+        inspect(&bad).unwrap_err();
+    }
+    assert_eq!(edit(valid.clone()).unwrap()["changed"], true);
+    let saved = ok(dir, &["inspect", "song"]);
+    assert_eq!(saved["video"], valid);
+    assert_eq!(saved["bpm"].as_f64(), Some(120.));
+}
+
+#[test]
 fn new_writes_the_same_valid_empty_project_every_time() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -306,7 +415,7 @@ fn schema_lists_every_input_and_names_the_two_versions() {
         names,
         [
             "project", "new", "edit", "recipes", "suggest", "preview", "audition", "fit",
-            "fit_file", "deliver", "cues", "take_mix"
+            "fit_file", "deliver", "cues", "take_mix", "snap"
         ]
     );
     assert_eq!(all["limits"]["layers"], 16);

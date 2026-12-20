@@ -4,6 +4,8 @@ use crate::control::Performance;
 use crate::model::{Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
+mod gear;
+mod modulation;
 mod performance;
 #[cfg(test)]
 mod tests;
@@ -154,6 +156,7 @@ struct Controls {
     cutoff: Option<f32>,
     damping: Option<f32>,
     pitch_ratio: f32,
+    modulation: modulation::Settings,
     sweep: f32,
 }
 
@@ -185,6 +188,7 @@ impl Controls {
             cutoff: None,
             damping: None,
             pitch_ratio: 1.,
+            modulation: modulation::Settings::default(),
             sweep: 1.,
         }
     }
@@ -196,7 +200,10 @@ impl Controls {
         } * depth;
         match self.patch.lfo_target {
             Target::Pitch => self.pitch_ratio = (wave * 45. / 1200.).exp2(),
-            Target::Filter => self.sweep = (wave * 1.65).exp2(),
+            Target::Filter => {
+                self.pitch_ratio = 1.;
+                self.sweep = (wave * 1.65).exp2();
+            }
         }
     }
 }
@@ -258,6 +265,8 @@ struct Voice {
     pair: [Osc; 2],
     filters: [LowPass; 2],
     polish: [LowPass; 2],
+    operator: modulation::Operator,
+    gear: gear::Clock,
     lfo: f32,
     phase: f32,
 }
@@ -281,6 +290,8 @@ impl Voice {
             pair: std::array::from_fn(|_| Osc::new(&mut noise, drift)),
             filters: [LowPass::default(); 2],
             polish: [LowPass::default(); 2],
+            operator: modulation::Operator::default(),
+            gear: gear::Clock::default(),
             phase: 0.,
         }
     }
@@ -310,13 +321,18 @@ impl Voice {
         } else {
             base
         };
-        let hz = base * c.pitch_ratio;
-        let tracked = tracking * c.pitch_ratio;
+        // A full upward bend on MIDI 127 would cross Nyquist. Leave room
+        // for detune and scoop; the unbent range never reaches this ceiling.
+        let hz = (base * c.pitch_ratio).min(16_000.);
+        let tracked = (tracking * c.pitch_ratio).min(16_000.);
         let vel = self.velocity.at(i);
         let level = if c.bass { 0.49 } else { 0.32 };
         let tone = c.tone;
         let color = 0.48 * tone + 0.45 * m + 0.07 * vel;
         let gain = level * vel * env;
+        // Only scheduled voices have modulation controls. Their scratch frame
+        // contains this voice alone; crossfade after its nonlinear processing.
+        let wet = self.operator.tick(hz, &c.modulation);
         let detune = c.detune;
         let drift = c.p.drift as f32;
         let scoop = c.p.scoop as f32;
@@ -413,6 +429,18 @@ impl Voice {
             for (ch, osc) in [a, b].into_iter().enumerate() {
                 let filtered = filters[ch].tick(center + sides * osc, g, damping);
                 frame[ch] += level * warm(filtered);
+            }
+        }
+        if let Some((mix, sample)) = wet {
+            for channel in &mut *frame {
+                *channel = (1. - mix) * *channel + gain * sample;
+            }
+        }
+        if c.p.gear_mix > 0. {
+            let mix = c.p.gear_mix as f32;
+            let pair = gain * self.gear.tick(hz, &c.p);
+            for channel in frame {
+                *channel = (1. - mix) * *channel + mix * pair;
             }
         }
     }

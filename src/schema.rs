@@ -62,15 +62,22 @@ pub(crate) const KEYWORDS: [&str; 27] = [
 
 /// Constraints beyond the keyword subset, in words. Each also sits as a
 /// `cross-field:` `$comment` on the field it concerns.
-const NOTES: [&str; 18] = [
+const NOTES: [&str; 25] = [
+    "Harmony: standalone edit on an unlocked project. Use an unsplit forward clip without motion except optional snap. Require min_midi <= max_midi, 1..=256 usable notes and shifts within ±48 semitones. Skipped notes leave gaps.",
+    "Voice processing: only on audio layers. Supply at least one threshold or ceiling. Replacing settings bypasses omitted processors; clear_voice_processing bypasses both.",
+    "Clips: only audio layers may have clips; audio takes no notes, synth, drum or performance. Place each clip with exactly one of start (seconds) or beat; optional beat_offset_frames (beat only) adds 48 kHz frames after the beat. Source from < to. Round source endpoints to 48 kHz frames, divide their span by the integral of speed(t) / stretch(t) over normalized output time t from 0 to 1, then round to frames. Pitch does not affect duration. Playback must span at least one frame and fit the score. Each fade is at most the playback duration. Total playback per layer is at most 600 seconds.",
+    "Clip curves: [] disables the curve and uses the corresponding scalar. Otherwise 2..=64 points override the scalar with linear interpolation. The at fractions of output time must increase strictly from 0 to 1.",
+    "Clip edits: index names an existing clip after earlier edits. Move uses exactly one of start or beat and clears beat_offset_frames. Split strictly inside playback, outside fades. Split and repeat keep a beat-placed clip's beat and set beat_offset_frames, so the pieces stay joined when the tempo changes. Add, split and repeat must leave at most 256 clips. Set changes at least one property.",
+    "Duck: the sidechain must name a different existing layer; its signal is taken pre-duck.",
+    "Continuous: only on poly, round or velvet. Each noise stream counts the full score against the combined gate budget.",
     "Integers: every field of type integer must be written as an integer literal (1, not 1.0 or 1e0). A standard JSON Schema validator accepts 1.0 as an integer; PHYZOME does not.",
     "Patterns use only ^, $, character classes and {m,n} counts, so any regular-expression engine reads them the same way.",
     "maxLength counts characters; the title is limited to 256 UTF-8 bytes and must contain something other than whitespace and no control characters. Reference titles in preferences: 1..=128 bytes, no outer spaces or control characters, distinct.",
     "Ids are unique within their list: layers, gestures of a layer, sections, motifs, locks, preference tags (across prefer and avoid), markers.",
     "References must exist: a layer named by an edit, lock, pattern held, recipe or request; a note index; a lane, gesture, section, motif or lock to remove; a take name.",
-    "Length: beats is at most 2 × bpm (120 seconds). Every note ends by beats (beat + len, on MIDI ticks of 1/480 beat, at least one tick long); automation, lane and gesture points, sections, motifs and lock windows lie within it. Notes on one layer may not overlap on the same key. Summed note lengths are at most 1800 seconds, before and after rounding to ticks.",
-    "Voice: a synth patch only on poly, round or velvet (thickness and pwm on velvet only, and then required); a drum patch only on thump, rim or tick; each lane, gesture link and performance field only on the voices listed for it in `phyzome params`.",
-    "Curves: automation (CC1) points increase on distinct MIDI ticks; lane and gesture points increase on distinct 48 kHz frames, the last point is linear (curve omitted), c1 and c2 come with bezier only and bezier needs both. One writer (lane or gesture link) per parameter per layer. A link's from and to differ.",
+    "Length: at most 120 seconds on the tempo map (2 × bpm beats at constant tempo). Every note ends by beats (beat + len, on MIDI ticks of 1/480 beat, at least one tick long); automation, lane and gesture points, sections, motifs and lock windows lie within it. Notes on one layer may not overlap on the same key. Summed note lengths are at most 1800 seconds, before and after rounding to ticks.",
+    "Voice: a synth patch only on poly, round or velvet (thickness and pwm on velvet only, and then required); a drum patch only on thump, rim or tick. Look up (op,id) in `phyzome params` controls for set fields, lane targets (including gesture links) and non-default performance fields. Audio takes no performance settings.",
+    "Curves: automation (CC1) points increase on distinct MIDI ticks; lane and gesture points increase on distinct 48 kHz frames, the last point is linear (curve omitted), c1 and c2 come with bezier only and bezier needs both. CC1, lanes and gestures use beat anchors and interpolate in elapsed frames between mapped anchors. One writer (lane or gesture link) per parameter per layer. A link's from and to differ.",
     "Totals per project: 8192 notes, 8192 automation points, 8192 lane and gesture points, 1024 motif notes.",
     "Locks: time locks need start and end and may omit layer; layer locks take no start or end; other kinds take both or neither. A lock blocks tempo, length and seed changes and adding or removing layers.",
     "Preferences: at least one of references, prefer or avoid is nonempty.",
@@ -78,7 +85,7 @@ const NOTES: [&str; 18] = [
     "pattern: exactly one source (key, chord or held, held naming another layer); key takes octaves 1; range low <= high and at least one source pitch inside it; start < end <= beats, step and both ends on the 480 PPQ grid, at most 8192 slots; gate × step at least one tick; vary < vel <= 127 - vary; with X in rhythm, accent > vel + vary; euclid hits <= steps, steps >= 1; custom order indexes below the number of sounding keys.",
     "velocity, replay: the resulting vel stays in 1..=127 and transposed keys in 0..=127; replay omit indexes are distinct and leave at least one note.",
     "Windows: start < end in velocity, capture, sections, suggest (from < at < beats), audition and preview (end at most the score's beats); fit bpm_min <= bpm_max; marker at and fade_seconds at most seconds; seconds at least one frame (1/48000 s); preview window 0.1..16 s and at most 32 s with loops, edits in frame order inside the capture, live only with paced.",
-    "audition: match and gap_seconds only with compare; solo and mute name layers of the score once each and leave one to hear.",
+    "audition: match, aligned and gap_seconds only with compare; omit gap_seconds when aligned. Solo and mute name layers of the score once each and leave one to hear.",
     "recipes: layer, start, end, values only with an id; start and end only for timed recipes, 0 <= start < end <= 600; values names depend on the recipe; bpm, ranges and points only for gain_ranges, which also needs layer and either values.gain or points. The query is at most 4096 bytes without points.",
     "take mix: layers maps layer ids of the base to take names (or @current) of the same tempo, length and seed.",
 ];
@@ -151,8 +158,59 @@ fn bass_mono() -> Value {
 fn beats() -> Value {
     cross(
         num(1. / f64::from(model::PPQ), model::MAX_BEATS),
-        "at most 2 × bpm (120 seconds before the tail)",
+        "at most 120 seconds before the tail, including tempo changes",
     )
+}
+fn video_props() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "path",
+            doc(
+                cross(
+                    json!({"type":"string","minLength":1,"maxLength":crate::video::MAX_PATH_BYTES}),
+                    "nonempty components of ASCII letters, digits, . _ - and internal spaces; no trailing dots, traversal or Windows device names",
+                ),
+                "Video path relative to the project directory, using / separators. Metadata only; see guide delivery.",
+            ),
+        ),
+        (
+            "offset_ms",
+            doc(
+                int(i32::MIN.into(), i32::MAX as u64),
+                "Signed milliseconds added to elapsed score time to seek the video.",
+            ),
+        ),
+    ]
+}
+
+fn tempo_map() -> Value {
+    let point = object(
+        vec![
+            (
+                "beat",
+                cross(
+                    num(0., model::MAX_BEATS),
+                    "strictly increasing within the score",
+                ),
+            ),
+            (
+                "bpm",
+                cross(
+                    num(model::BPM[0], model::BPM[1]),
+                    "must match base bpm at beat zero; score at most 120 seconds",
+                ),
+            ),
+            (
+                "curve",
+                cross(
+                    dflt(strings(&["step", "ramp"]), "step"),
+                    "ramp requires a following point",
+                ),
+            ),
+        ],
+        &["beat", "bpm"],
+    );
+    list(point, 0, Some(crate::tempo::MAX_POINTS))
 }
 fn id(text: &str) -> Value {
     cross(rf("id"), text)
@@ -368,6 +426,26 @@ fn defs() -> Map<String, Value> {
             "the patch of a poly, round or velvet layer; omit it for the voice's defaults",
         ),
     );
+    let fields = model::VOICE_PROCESSING_LIMITS
+        .iter()
+        .map(|&(name, min, max)| (name, num(min, max)))
+        .collect();
+    def(
+        "voice_processing",
+        with(object(fields, &[]), "minProperties", 1),
+    );
+    let fields = model::RESONATOR_LIMITS
+        .iter()
+        .map(|&(name, min, max)| (name, num(min, max)))
+        .collect();
+    def(
+        "resonator",
+        object(fields, &["frequency_hz", "amplitude", "decay_ms"]),
+    );
+    def(
+        "resonators",
+        list(rf("resonator"), 1, Some(model::MAX_RESONATORS)),
+    );
     let drum: Vec<(&str, Value)> = model::DRUM_LIMITS
         .iter()
         .map(|(name, min, max)| (*name, num(*min, *max)))
@@ -385,6 +463,10 @@ fn defs() -> Map<String, Value> {
     for (name, spec) in catalog.as_object().unwrap() {
         let voices = spec["voices"].as_array().unwrap();
         let v = match (spec["min"].as_f64(), spec["max"].as_f64()) {
+            _ if spec["unit"] == "integer" => dflt(
+                int(spec["min"].as_i64().unwrap(), spec["max"].as_u64().unwrap()),
+                spec["default"].clone(),
+            ),
             (Some(min), Some(max)) => dflt(num(min, max), spec["default"].clone()),
             _ => dflt(boolean(), false),
         };
@@ -408,6 +490,36 @@ fn defs() -> Map<String, Value> {
         performance.push((name.as_str(), v));
     }
     def("performance", object(performance, &[]));
+    def("clip", clip_def());
+    def("clip_edit", clip_edit_def());
+    def(
+        "continuous",
+        object(
+            vec![
+                ("color", strings(&["white", "pink", "brown"])),
+                ("seed", int(0, u32::MAX.into())),
+            ],
+            &["color", "seed"],
+        ),
+    );
+    def(
+        "duck",
+        object(
+            vec![
+                (
+                    "layer",
+                    doc(
+                        id("a different existing layer, sampled pre-duck"),
+                        "The pre-duck sidechain source.",
+                    ),
+                ),
+                ("drop_db", num(0., 60.)),
+                ("attack_ms", num(0.1, 5000.)),
+                ("release_ms", num(0.1, 10000.)),
+            ],
+            &["layer", "drop_db", "attack_ms", "release_ms"],
+        ),
+    );
     def(
         "layer",
         object(
@@ -417,7 +529,7 @@ fn defs() -> Map<String, Value> {
                     "voice",
                     cross(
                         strings(&model::VOICES),
-                        "decides which of synth, drum, lanes, gestures and performance fields the layer may have",
+                        "decides which patches and controls are allowed; audio takes no notes, synth, drum or performance",
                     ),
                 ),
                 ("gain", limits(model::LAYER_LIMITS, "gain")),
@@ -428,8 +540,28 @@ fn defs() -> Map<String, Value> {
                 ("space", limits(model::LAYER_LIMITS, "space")),
                 ("mute", boolean()),
                 ("synth", cross(rf("synth"), "only on poly, round or velvet")),
+                (
+                    "resonators",
+                    cross(rf("resonators"), "only on thump, rim or tick"),
+                ),
                 ("drum", cross(rf("drum"), "only on thump, rim or tick")),
                 ("performance", rf("performance")),
+                ("duck", rf("duck")),
+                (
+                    "voice_processing",
+                    cross(rf("voice_processing"), "only on audio"),
+                ),
+                (
+                    "continuous",
+                    cross(rf("continuous"), "only on poly, round or velvet"),
+                ),
+                (
+                    "clips",
+                    cross(
+                        list(rf("clip"), 0, Some(256)),
+                        "nonempty only on audio; at most 600 seconds of combined playback",
+                    ),
+                ),
                 (
                     "lanes",
                     cross(list(rf("lane"), 0, None), "one writer per param"),
@@ -599,7 +731,15 @@ fn defs() -> Map<String, Value> {
                     "bpm",
                     cross(
                         num(model::BPM[0], model::BPM[1]),
-                        "beats is at most 2 × bpm",
+                        "base rate before the first tempo point",
+                    ),
+                ),
+                ("tempo_map", tempo_map()),
+                (
+                    "video",
+                    doc(
+                        object(video_props(), &["path", "offset_ms"]),
+                        "Optional video reference; does not change the sound.",
                     ),
                 ),
                 ("beats", beats()),
@@ -652,6 +792,182 @@ fn defs() -> Map<String, Value> {
         describe_fields(v, name);
     }
     d
+}
+
+fn placed(mut schema: Value) -> Value {
+    schema["oneOf"] = json!([{"required": ["start"]}, {"required": ["beat"]}]);
+    cross(schema, "exactly one of start (seconds) or beat")
+}
+
+fn clip_placement() -> [(&'static str, Value); 2] {
+    let rule = "exactly one of start or beat; playback must fit the score";
+    [
+        ("start", cross(num(0., model::MAX_SCORE_SECONDS), rule)),
+        ("beat", cross(num(0., model::MAX_BEATS), rule)),
+    ]
+}
+
+const MAX_CLIP_POINTS: usize = 64;
+
+fn clip_curve(value: Value) -> Value {
+    let point = object(
+        vec![
+            (
+                "at",
+                cross(num(0., 1.), "strictly increasing; first 0 and last 1"),
+            ),
+            ("value", value),
+        ],
+        &["at", "value"],
+    );
+    let mut curve = list(point, 0, Some(MAX_CLIP_POINTS));
+    curve["oneOf"] = json!([{"maxItems": 0}, {"minItems": 2}]);
+    cross(
+        curve,
+        "[] disables the curve; otherwise linearly interpolate over output time, overriding the scalar",
+    )
+}
+
+fn corrections() -> Value {
+    list(int(-150, 150), 0, Some(12_000))
+}
+
+fn clip_controls() -> [(&'static str, Value); 12] {
+    let ratio = || {
+        cross(
+            num(1. / 16., 16.),
+            "playback must span at least one frame, accommodate each fade and fit the score",
+        )
+    };
+    let pitch = || num(-48., 48.);
+    let fade = || {
+        cross(
+            num(0., model::MAX_SCORE_SECONDS),
+            "at most the clip's playback duration",
+        )
+    };
+    [
+        ("gain", num(0., 4.)),
+        ("speed", ratio()),
+        ("pitch", pitch()),
+        ("formant_preservation", num(0., 1.)),
+        ("stretch", ratio()),
+        ("speed_curve", clip_curve(ratio())),
+        ("pitch_curve", clip_curve(pitch())),
+        (
+            "correction_cents",
+            cross(
+                corrections(),
+                "[] disables; otherwise one value per 480 frames of unsplit, forward playback from zero without other motion",
+            ),
+        ),
+        ("stretch_curve", clip_curve(ratio())),
+        ("fade_in", fade()),
+        ("fade_out", fade()),
+        ("reverse", boolean()),
+    ]
+}
+
+fn clip_from() -> Value {
+    cross(
+        num(0., 600.),
+        "below to; the source interval must play for at least one frame, accommodate each fade and fit the score",
+    )
+}
+
+fn clip_end() -> Value {
+    cross(
+        with(above(0.), "maximum", 600.),
+        "above from; playback after speed, stretch and frame rounding must span at least one frame and fit the score",
+    )
+}
+
+fn clip_def() -> Value {
+    let hash = || json!({"type": "string", "pattern": "^[0-9a-f]{64}$"});
+    let mut fields = vec![
+        ("source", hash()),
+        ("converted", hash()),
+        ("from", dflt(clip_from(), 0)),
+        ("to", clip_end()),
+        (
+            "split_frames",
+            cross(
+                int(1, 5760000),
+                "must agree with the source trim and fit the score",
+            ),
+        ),
+        (
+            "tape_offset",
+            cross(
+                int(0, 5759999),
+                "requires split_frames on tape; sum at most 5760000",
+            ),
+        ),
+        (
+            "beat_offset_frames",
+            cross(
+                int(0, 5759999),
+                "requires beat, not start; playback from the beat's frame plus this offset must fit the score",
+            ),
+        ),
+    ];
+    fields.extend(clip_placement());
+    for (name, schema) in clip_controls() {
+        let default = match name {
+            "reverse" => json!(false),
+            "gain" | "speed" | "stretch" => json!(1),
+            "speed_curve" | "pitch_curve" | "stretch_curve" | "correction_cents" => json!([]),
+            _ => json!(0),
+        };
+        fields.push((name, dflt(schema, default)));
+    }
+    placed(object(fields, &["source", "converted", "to"]))
+}
+
+fn clip_edit_def() -> Value {
+    let indexed = |action: &str| {
+        vec![
+            ("action", json!({"const": action})),
+            (
+                "index",
+                cross(int(0, 255), "an existing clip after earlier edits"),
+            ),
+        ]
+    };
+    let required = &["action", "index"];
+    let add = object(
+        vec![("action", json!({"const": "add"})), ("clip", rf("clip"))],
+        &["action", "clip"],
+    );
+    let mut reposition = indexed("move");
+    reposition.extend(clip_placement());
+    let mut trim = indexed("trim");
+    trim.extend([("from", clip_from()), ("to", clip_end())]);
+    let mut split = indexed("split");
+    split.push((
+        "at",
+        cross(above(0.), "strictly inside playback, outside fades"),
+    ));
+    let mut repeat = indexed("repeat");
+    repeat.push((
+        "count",
+        cross(int(1, 255), "at most 256 clips after repeating"),
+    ));
+    let mut set = indexed("set");
+    set.extend(clip_controls());
+    let actions = [
+        add,
+        object(indexed("remove"), required),
+        placed(object(reposition, required)),
+        object(trim, &["action", "index", "from", "to"]),
+        object(split, &["action", "index", "at"]),
+        object(repeat, &["action", "index", "count"]),
+        with(object(set, required), "minProperties", 3),
+    ];
+    cross(
+        json!({"oneOf": actions}),
+        "add and split need room for another clip; set needs at least one control",
+    )
 }
 
 fn pattern_def() -> Value {
@@ -808,6 +1124,13 @@ fn edit_op() -> Value {
     ] {
         for &param in group {
             let value = match param {
+                "gain_db" => {
+                    let (min, max) = edit::gain_db_limits();
+                    doc(
+                        json!({"oneOf": [num(min, max), {"type":"string","const":"silence"}]}),
+                        "Edit alias for layer gain: 20 * log10(amplitude), or silence for zero. Automation uses gain in amplitude.",
+                    )
+                }
                 "bass_mono_hz" => bass_mono(),
                 "mute" => boolean(),
                 "voice" => doc(
@@ -841,6 +1164,48 @@ fn edit_op() -> Value {
     add[0].1 = id("unique among the project's layers");
     let ops = vec![
         set,
+        op(
+            "clip",
+            vec![
+                ("layer", id("an existing audio layer")),
+                ("change", rf("clip_edit")),
+            ],
+            &["layer", "change"],
+        ),
+        op(
+            "duck",
+            vec![
+                ("layer", id("an existing layer to attenuate")),
+                ("settings", rf("duck")),
+            ],
+            &["layer", "settings"],
+        ),
+        op("clear_duck", vec![layer()], &["layer"]),
+        op(
+            "voice_processing",
+            vec![
+                ("layer", id("an existing audio layer")),
+                ("settings", rf("voice_processing")),
+            ],
+            &["layer", "settings"],
+        ),
+        op(
+            "clear_voice_processing",
+            vec![("layer", id("an existing audio layer"))],
+            &["layer"],
+        ),
+        op(
+            "resonators",
+            vec![layer(), ("modes", rf("resonators"))],
+            &["layer", "modes"],
+        ),
+        op("clear_resonators", vec![layer()], &["layer"]),
+        op(
+            "continuous",
+            vec![layer(), ("settings", rf("continuous"))],
+            &["layer", "settings"],
+        ),
+        op("clear_continuous", vec![layer()], &["layer"]),
         op(
             "insert",
             vec![layer(), ("note", rf("note"))],
@@ -922,15 +1287,17 @@ fn edit_op() -> Value {
         ),
         op(
             "tempo",
-            vec![(
-                "bpm",
-                cross(
-                    num(model::BPM[0], model::BPM[1]),
-                    "beats at most 2 × bpm; refused under any lock",
+            vec![
+                (
+                    "bpm",
+                    cross(num(model::BPM[0], model::BPM[1]), "refused under any lock"),
                 ),
-            )],
+                ("tempo_map", tempo_map()),
+            ],
             &["bpm"],
         ),
+        op("video", video_props(), &["path", "offset_ms"]),
+        op("clear_video", vec![], &[]),
         op(
             "length",
             vec![(
@@ -1015,6 +1382,40 @@ fn edit_op() -> Value {
                 &["layer"],
             ),
             "refused under any lock",
+        ),
+        doc(
+            op(
+                "harmony",
+                vec![
+                    ("layer", id("an existing audio layer")),
+                    (
+                        "index",
+                        cross(int(0, 255), "a forward, unsplit clip at original timing"),
+                    ),
+                    ("id", id("a new audio layer")),
+                    ("root", doc(int(0, 11), "Tonic pitch class, C=0.")),
+                    (
+                        "scale",
+                        json!({"type":"string","enum":["major","minor"],"description":"Major or natural minor."}),
+                    ),
+                    (
+                        "interval",
+                        json!({"type":"integer","enum":[-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,2,3,4,5,6,7,8,9,10,11,12,13,14,15],"description":"Signed inclusive degree count; 3 is a third up."}),
+                    ),
+                    (
+                        "min_midi",
+                        doc(int(0, 127), "Lowest target key, inclusive."),
+                    ),
+                    ("max_midi", cross(int(0, 127), "at least min_midi")),
+                    ("gain", limits(model::LAYER_LIMITS, "gain")),
+                    ("pan", limits(model::LAYER_LIMITS, "pan")),
+                ],
+                &[
+                    "layer", "index", "id", "root", "scale", "interval", "min_midi", "max_midi",
+                    "gain", "pan",
+                ],
+            ),
+            "Standalone edit. Generate up to 256 aligned voiced clips; requires verified media and no locks. See guide harmony.",
         ),
     ];
     json!({"oneOf": ops})
@@ -1373,7 +1774,7 @@ fn raw_inputs() -> Vec<Input> {
         },
         Input {
             name: "audition",
-            usage: "audition FILE OUT.wav JSON: a range, optionally soloed or muted; with compare, A, a gap, then B",
+            usage: "audition FILE OUT.wav JSON: a range, optionally soloed or muted; with compare, A, a gap, then B. For aligned:true use audition FILE NEW_DIR JSON",
             root: object(
                 vec![
                     (
@@ -1407,6 +1808,13 @@ fn raw_inputs() -> Vec<Input> {
                     ),
                     ("match", cross(dflt(boolean(), true), "only with compare")),
                     (
+                        "aligned",
+                        cross(
+                            dflt(boolean(), false),
+                            "only with compare; true excludes gap_seconds",
+                        ),
+                    ),
+                    (
                         "gap_seconds",
                         cross(dflt(num(0., 5.), 0.5), "only with compare"),
                     ),
@@ -1433,7 +1841,37 @@ fn raw_inputs() -> Vec<Input> {
             name: "cues",
             usage: "cues FILE [JSON]",
             root: object(
-                vec![("beats_per_bar", int(1, MAX_BEATS_PER_BAR as u64))],
+                vec![
+                    ("beats_per_bar", int(1, MAX_BEATS_PER_BAR as u64)),
+                    (
+                        "export",
+                        doc(
+                            object(
+                                vec![
+                                    (
+                                        "seek_frame",
+                                        doc(
+                                            cross(
+                                                dflt(int(0, u32::MAX as u64), 0),
+                                                "must not exceed print.frames",
+                                            ),
+                                            "Inclusive first frame, at most the print length.",
+                                        ),
+                                    ),
+                                    (
+                                        "offset_frames",
+                                        doc(
+                                            dflt(int(i32::MIN.into(), i32::MAX as u64), 0),
+                                            "Signed frame shift applied after seeking.",
+                                        ),
+                                    ),
+                                ],
+                                &[],
+                            ),
+                            "Include ordered note and clip events for this revision.",
+                        ),
+                    ),
+                ],
                 &["beats_per_bar"],
             ),
         },
@@ -1456,6 +1894,11 @@ fn raw_inputs() -> Vec<Input> {
                 ],
                 &["layers"],
             ),
+        },
+        Input {
+            name: "snap",
+            usage: "audio snap SOURCE.wav JSON",
+            root: snap_options(),
         },
     ]
 }
@@ -1521,8 +1964,12 @@ fn limits_report() -> Value {
     json!({
         "format_version": 1,
         "layers": model::MAX_LAYERS,
+        "clips_per_layer": 256,
+        "clip_seconds_per_layer": 600,
+        "points_per_clip_curve": MAX_CLIP_POINTS,
         "notes": model::MAX_NOTES,
         "automation_points": model::MAX_AUTOMATION,
+        "tempo_points": crate::tempo::MAX_POINTS,
         "native_points": control::MAX_POINTS,
         "points_per_curve": control::MAX_CURVE,
         "held_seconds": model::MAX_HELD_SECONDS,
@@ -1547,6 +1994,236 @@ fn limits_report() -> Value {
     })
 }
 
+fn required(properties: Value) -> Value {
+    json!({"type":"object",
+        "required":properties.as_object().unwrap().keys().collect::<Vec<_>>(),
+        "properties":properties})
+}
+
+fn aligned_output() -> Value {
+    let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    let frames = json!({"type":"integer","minimum":1});
+    let side = required(json!({
+        "version":string(),"revision":hash,"render_id":hash,
+        "file":{"enum":["A.wav","B.wav"]},"wav_start_frame":{"const":0},
+        "frames":frames,"padding_frames":{"type":"integer","minimum":0},
+        "start_frame":{"type":"integer","minimum":0},"end_frame":frames,
+        "layers":list(string(),1,Some(model::MAX_LAYERS)),
+        "gain_db":number(),"print_exact":boolean()
+    }));
+    with(
+        required(json!({
+            "ok":{"const":true},"command":{"const":"audition"},"version":string(),
+            "aligned":{"const":true},"sample_rate":{"const":48000},
+            "compare":list(string(),2,Some(2)),"match":boolean(),
+            "frames":frames,"seconds":above(0.),"versions":list(side,2,Some(2))
+        })),
+        "$schema",
+        DIALECT,
+    )
+}
+
+pub(crate) fn snap_options() -> Value {
+    object(
+        vec![
+            ("root", int(0, 11)),
+            (
+                "scale",
+                json!({"type":"string","enum":["major","minor","chromatic"]}),
+            ),
+            ("hysteresis_cents", dflt(int(0, 49), 10)),
+            ("max_cents", dflt(int(1, 150), 120)),
+            ("retune_ms", dflt(int(0, 500), 0)),
+            ("strength", dflt(num(0., 1.), 1.)),
+            ("vibrato", dflt(num(0., 1.), 0.)),
+        ],
+        &["root", "scale"],
+    )
+}
+
+fn snap_output() -> Value {
+    let mut doc = pitch_output();
+    let props = &mut doc["properties"];
+    props["action"] = json!({"const":"snap"});
+    props["options"] = snap_options();
+    props["options"]["required"] = json!([
+        "root",
+        "scale",
+        "hysteresis_cents",
+        "max_cents",
+        "retune_ms",
+        "strength",
+        "vibrato"
+    ]);
+    props["correction_cents"] = corrections();
+    for row in props["observations"]["items"]["oneOf"]
+        .as_array_mut()
+        .unwrap()
+    {
+        row["properties"]["target_key"] = json!({"oneOf":[int(0,127),{"const":null}]});
+        row["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("target_key"));
+    }
+    doc["required"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("options"), json!("correction_cents")]);
+    doc
+}
+
+fn slices_output() -> Value {
+    let span = || {
+        json!({
+            "start_frame":int(0,1_439_999),"end_frame":int(1,1_440_000),
+            "start_seconds":num(0.,30.),"end_seconds":num(0.,30.),"reason":string(),
+            "confidence":num(0.,1.)
+        })
+    };
+    let mut tone = span();
+    tone["hz"] = num(65., 1100.);
+    tone["midi"] = num(0., 127.);
+    tone["cents"] = num(-50., 50.);
+    let cut = |mut fields: Value| {
+        fields["fade_in_frames"] = int(0, 96);
+        fields["fade_out_frames"] = int(0, 96);
+        with(required(fields), "additionalProperties", false)
+    };
+    let cuts = json!({"oneOf":[cut(span()),cut(tone.clone())]});
+    let mut region = span();
+    region["kind"] = strings(&[
+        "stable_vowel",
+        "unvoiced_consonant",
+        "breath",
+        "percussive",
+        "syllable",
+    ]);
+    with(
+        required(json!({
+            "ok":{"const":true},"command":{"const":"audio"},"version":string(),
+            "action":{"const":"slices"},"slices_version":{"const":1},
+            "source":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "sample_rate":{"type":"integer","minimum":8000},"frames":int(0,60_000_000),
+            "analysis_rate":{"const":48000},"analysis_frames":int(0,1_440_000),
+            "transients":list(required(json!({"frame":int(0,1_439_999),"confidence":num(0.,1.)})),0,Some(64)),
+            "tone":list(required(tone),0,Some(600)),
+            "regions":list(required(region),0,Some(3600)),
+            "cuts":list(cuts,0,Some(32)),
+            "loops":list(required(span()),0,Some(16))
+        })),
+        "$schema",
+        DIALECT,
+    )
+}
+
+fn pitch_output() -> Value {
+    let row = |voiced: bool| {
+        let pitch = |field: Value| if voiced { field } else { json!({"const":null}) };
+        required(json!({
+            "start_frame":int(0,60_000_000),"end_frame":int(1,60_000_000),
+            "start_seconds":num(0.,600.),"end_seconds":num(0.,600.),
+            "confidence":if voiced { num(0.6,1.) } else { json!({"const":0}) },
+            "hz":pitch(num(65.,1100.)),"midi":pitch(num(0.,127.)),
+            "key":pitch(int(0,127)),"cents":pitch(num(-50.,50.))
+        }))
+    };
+    with(
+        required(json!({
+            "ok":{"const":true},"command":{"const":"audio"},"version":string(),
+            "action":{"const":"pitch"},"pitch_version":{"const":1},
+            "sample_rate":{"type":"integer","minimum":8000},"frames":int(0,60_000_000),
+            "source":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "observations":list(json!({"oneOf":[row(true),row(false)]}),0,Some(60_000)),
+            "notes":list(row(true),0,Some(12_000))
+        })),
+        "$schema",
+        DIALECT,
+    )
+}
+
+fn levels_output() -> Value {
+    let silence = json!({"const":"silence"});
+    let (min, max) = edit::gain_db_limits();
+    let window = required(json!({
+        "start_frame":{"type":"integer","minimum":0},
+        "start_seconds":{"type":"integer","minimum":0},
+        "frames":{"type":"integer","minimum":1,"maximum":48000},
+        "seconds":num(0.,1.),"peak":{"type":"number","minimum":0},
+        "peak_dbfs":{"oneOf":[number(),silence]}
+    }));
+    let layer = required(json!({
+        "id":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"},
+        "gain":num(0.,2.),"gain_db":{"oneOf":[num(min,max),silence]},
+        "mute":boolean(),"outline":list(window,0,Some(124))
+    }));
+    with(
+        required(json!({
+            "ok":{"const":true},"command":{"const":"levels"},"version":string(),
+            "levels_version":{"const":1},"sample_rate":{"const":48000},
+            "revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "duration_frames":{"type":"integer","minimum":0},
+            "duration_seconds":{"type":"number","minimum":0},
+            "layers":list(layer,0,Some(model::MAX_LAYERS))
+        })),
+        "$schema",
+        DIALECT,
+    )
+}
+
+fn transport_output() -> Value {
+    let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    let frames = json!({"type":"integer","minimum":0});
+    let seconds = json!({"type":"number","minimum":0});
+    with(
+        required(json!({
+            "ok":{"const":true},"command":{"const":"transport"},"version":string(),
+            "transport_version":{"const":1},"revision":hash,"cursor":hash,"render_id":hash,
+            "sample_rate":{"const":48000},"token":{"type":"string","minLength":1,"maxLength":1024},
+            "playing":boolean(),"elapsed_frames":frames,"total_frames":frames,
+            "elapsed_seconds":seconds,"total_seconds":seconds
+        })),
+        "$schema",
+        DIALECT,
+    )
+}
+
+fn watch_output() -> Value {
+    let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    let event = required(json!({
+        "cursor":hash,"revision":hash,"previous_revision":hash,
+        "command":{"enum":["edit","undo","redo","take restore","take mix"]},
+        "affected_layers":list(string(),0,None)
+    }));
+    with(
+        required(json!({
+            "ok":{"const":true},"command":{"const":"watch"},"version":string(),
+            "watch_version":{"const":1},"revision":hash,"cursor":hash,
+            "resync":boolean(),"events":list(event,0,None)
+        })),
+        "$schema",
+        DIALECT,
+    )
+}
+
+fn summary_output() -> Value {
+    let id = json!({"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"});
+    let properties = json!({
+        "ok":{"const":true}, "command":{"const":"summary"}, "version":string(),
+        "summary_version":{"const":crate::store::SUMMARY_VERSION},
+        "revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "active_take":{"oneOf":[id,{"type":"null"}]},
+        "title":string(), "bpm":number(), "beats":beats(),
+        "layers":list(id,0,Some(model::MAX_LAYERS)),
+        "sample_rate":{"const":timing::RATE as usize},
+        "duration_frames":{"type":"integer","minimum":0},
+        "duration_seconds":{"type":"number","minimum":0}
+    });
+    json!({"$schema":DIALECT,"type":"object",
+        "required":properties.as_object().unwrap().keys().collect::<Vec<_>>(),
+        "properties":properties})
+}
+
 /// `schema` and `schema NAME`.
 pub(crate) fn command(name: Option<&str>) -> Result<Value, String> {
     let defs = defs();
@@ -1563,6 +2240,9 @@ pub(crate) fn command(name: Option<&str>) -> Result<Value, String> {
                 "dialect": DIALECT, "keywords": KEYWORDS, "names": names,
                 "format_version": 1, "limits": limits_report(), "notes": NOTES,
                 "inputs": map,
+                "outputs": {"summary":summary_output(), "watch":watch_output(), "transport":transport_output(),
+                    "pitch":pitch_output(),"slices":slices_output(),"snap":snap_output(),
+                    "levels":levels_output(), "audition_aligned":aligned_output()},
             }))
         }
         Some(name) => {
@@ -1615,23 +2295,57 @@ pub(super) fn same(a: &Value, b: &Value) -> bool {
 /// One line per field: unit and musical meaning. `context.field` (a
 /// definition, an input or an edit op) wins over `field`.
 const MEANINGS: &[(&str, &str)] = &[
+    (
+        "snap.retune_ms",
+        "Linear step response in milliseconds; zero snaps immediately.",
+    ),
+    (
+        "snap.strength",
+        "Linear fraction of correction; zero bypasses.",
+    ),
+    (
+        "snap.vibrato",
+        "Linear blend toward local note-average correction to retain vibrato.",
+    ),
+    ("snap.root", "Tonic pitch class, C=0 through B=11."),
+    (
+        "snap.scale",
+        "Major, natural minor or all twelve semitones.",
+    ),
+    (
+        "snap.hysteresis_cents",
+        "Hold the previous target this far beyond the midpoint; zero disables.",
+    ),
+    (
+        "snap.max_cents",
+        "Largest permitted correction in cents; larger moves stay dry.",
+    ),
+    (
+        "correction_cents",
+        "Signed pitch correction per 10 ms cell; zero is dry, [] disables.",
+    ),
     // The project and its layers.
     ("title", "The piece's name, written into the MIDI export."),
+    ("bpm", "Tempo in beats (quarter notes) per minute."),
     (
-        "bpm",
-        "Tempo in beats (quarter notes) per minute; one tempo for the whole piece.",
+        "tempo_map",
+        "Tempo points replacing the whole map. Omit for constant tempo.",
+    ),
+    (
+        "tempo_map.curve",
+        "Hold this BPM (step) or change it linearly in beats to the next BPM (ramp).",
     ),
     (
         "beats",
-        "The score's length in beats (quarter notes), before the 4 s release tail every render adds.",
+        "The score's length in beats (quarter notes), before the 4 s release tail a render adds (none when every layer is a dry audio layer).",
     ),
     (
         "project.seed",
-        "Seeds every random detail of the sound (drift, noise, variation): the same seed always renders the same audio.",
+        "Seeds note variation, drift and gated noise. Continuous noise uses its own seed.",
     ),
     (
         "new.seed",
-        "Seeds every random detail of the sound (drift, noise, variation): the same seed always renders the same audio.",
+        "Seeds note variation, drift and gated noise. Continuous noise uses its own seed.",
     ),
     (
         "layers",
@@ -1647,7 +2361,118 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "voice",
-        "The instrument: kick, bass, hat, snare, pad, lead and pluck are the original voices; poly, round and velvet are analog-style synths (patch in synth); thump, rim and tick are modelled drums (patch in drum).",
+        "The instrument: kick, bass, hat, snare, pad, lead and pluck are the original voices; poly, round and velvet are analog-style synths (patch in synth); thump, rim and tick are modelled drums (patch in drum); audio plays clips.",
+    ),
+    ("clips", "Audio clips in edit index order."),
+    ("clip.source", "Lowercase BLAKE3 hash of the source."),
+    (
+        "clip.converted",
+        "Lowercase BLAKE3 hash of the converted audio.",
+    ),
+    (
+        "clip.start",
+        "Playback start in seconds from the score start.",
+    ),
+    (
+        "clip.beat",
+        "Playback anchor in beats from the score start, before beat_offset_frames.",
+    ),
+    ("clip.from", "Source interval start in seconds."),
+    ("clip.to", "Source interval end in seconds."),
+    ("clip.gain", "Linear clip level before layer gain."),
+    ("clip.speed", "Playback speed multiplier."),
+    (
+        "clip.formant_preservation",
+        "Vocal envelope correction for pitch, pitch_curve or correction_cents. Zero bypasses.",
+    ),
+    (
+        "clip.pitch",
+        "Pitch shift in semitones, independent of duration.",
+    ),
+    ("clip.stretch", "Time-stretch multiplier."),
+    (
+        "clip.speed_curve",
+        "Linear playback speed curve; [] uses speed.",
+    ),
+    (
+        "clip.pitch_curve",
+        "Linear pitch shift curve in semitones; [] uses pitch.",
+    ),
+    (
+        "clip.stretch_curve",
+        "Linear time-stretch curve; [] uses stretch.",
+    ),
+    ("speed_curve.at", "Fraction of output playback time."),
+    ("pitch_curve.at", "Fraction of output playback time."),
+    ("stretch_curve.at", "Fraction of output playback time."),
+    ("speed_curve.value", "Playback speed multiplier."),
+    ("pitch_curve.value", "Pitch shift in semitones."),
+    ("stretch_curve.value", "Time-stretch multiplier."),
+    ("clip.fade_in", "Fade-in duration in playback seconds."),
+    (
+        "clip.split_frames",
+        "Printed duration retained by a split, in frames.",
+    ),
+    (
+        "clip.tape_offset",
+        "Original playback frame for split tape interpolation.",
+    ),
+    (
+        "clip.beat_offset_frames",
+        "Frames from beat to playback start; split and repeat write it.",
+    ),
+    ("clip.fade_out", "Fade-out duration in playback seconds."),
+    ("clip.reverse", "Play the source interval backwards."),
+    ("clip.change", "One audio clip operation."),
+    ("clip.action", "The change to make to the clip list."),
+    ("clip.clip", "The clip to append."),
+    ("clip.index", "Zero-based clip index after earlier edits."),
+    ("clip.at", "Split time in seconds from the score start."),
+    ("clip.count", "Number of additional consecutive copies."),
+    ("duck", "Sidechain attenuation of this layer."),
+    (
+        "continuous",
+        "Optional score-length noise on poly, round or velvet.",
+    ),
+    (
+        "resonators",
+        "Replace fixed kit tones with absolute-frequency modes.",
+    ),
+    (
+        "resonators.modes",
+        "Replace all modes on thump, rim or tick.",
+    ),
+    ("resonator.frequency_hz", "Absolute sine frequency in Hz."),
+    ("resonator.amplitude", "Linear weight before hit gain."),
+    (
+        "resonator.decay_ms",
+        "Milliseconds to fall by 60 dB under a held gate.",
+    ),
+    (
+        "voice_processing",
+        "Optional audio layer processing. Omit to bypass both processors.",
+    ),
+    (
+        "voice_processing.settings",
+        "Replace all voice processing settings. Omitted processors are bypassed.",
+    ),
+    ("voice_processing.de_ess_db", "De-esser threshold in dB."),
+    (
+        "voice_processing.ceiling_dbtp",
+        "True-peak limiter ceiling in dBTP.",
+    ),
+    ("continuous.color", "Spectrum of the noise source."),
+    ("continuous.seed", "Independent noise stream seed."),
+    (
+        "continuous.settings",
+        "Replace the noise color and seed together.",
+    ),
+    ("duck.drop_db", "Attenuation in decibels."),
+    ("duck.attack_ms", "Ducking attack time in milliseconds."),
+    ("duck.release_ms", "Ducking release time in milliseconds."),
+    (
+        "duck.settings",
+        "Replacement sidechain settings for the target layer.",
     ),
     (
         "gain",
@@ -1825,6 +2650,19 @@ const MEANINGS: &[(&str, &str)] = &[
     ("body", "Weight of the lower modes beneath the attack."),
     // Performance.
     (
+        "gear_num",
+        "Linked oscillator turns per gear_den master turns.",
+    ),
+    (
+        "gear_den",
+        "Master turns per gear_num linked oscillator turns.",
+    ),
+    ("gear_phase", "Linked oscillator phase offset in cycles."),
+    (
+        "gear_mix",
+        "Blend from normal voice to synchronized sine pair.",
+    ),
+    (
         "stable",
         "Drops the note's start time from its small variations (seeded by key, not by time). The synths' LFO still follows the clock, so identical strikes there also need lfo_depth 0.",
     ),
@@ -1942,6 +2780,10 @@ const MEANINGS: &[(&str, &str)] = &[
     (
         "index",
         "A note's place in the layer's notes, counting from 0, after any earlier ops in the batch.",
+    ),
+    (
+        "harmony.index",
+        "The source clip's place in the layer's clips, counting from 0.",
     ),
     (
         "automation.points",
@@ -2161,9 +3003,10 @@ const MEANINGS: &[(&str, &str)] = &[
         "audition.mute",
         "Leave out these layers (the score is unchanged).",
     ),
+    ("compare", "Two versions: take names or @current."),
     (
-        "compare",
-        "Two versions to hear one after the other: take names or @current.",
+        "aligned",
+        "Write A.wav and B.wav to a new directory, padding the shorter with trailing silence.",
     ),
     (
         "match",
@@ -2221,6 +3064,11 @@ const MEANINGS: &[(&str, &str)] = &[
 const INTEGER: &str = "Write an integer literal (1, not 1.0): PHYZOME refuses 1.0 here although JSON Schema accepts it.";
 
 fn meaning(context: &str, field: &str) -> Option<&'static str> {
+    let context = if context == "clip_edit" {
+        "clip"
+    } else {
+        context
+    };
     let key = format!("{context}.{field}");
     MEANINGS
         .iter()
@@ -2365,10 +3213,34 @@ mod tests {
     };
 
     #[test]
+    fn levels_outline_fits_the_longest_print() {
+        let mut p = crate::testing::ensemble();
+        p.beats = p.bpm * 2.;
+        p.validate().unwrap();
+        let (_, frames) = crate::audio::grid(&p);
+        let props = &levels_output()["properties"];
+        let rate = props["sample_rate"]["const"].as_u64().unwrap() as usize;
+        let limit = &props["layers"]["items"]["properties"]["outline"]["maxItems"];
+        assert_eq!(frames, (model::MAX_SCORE_SECONDS as usize + 4) * rate);
+        assert_eq!(limit, &json!(frames.div_ceil(rate)));
+        p.beats = p.beats.next_up();
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
     fn every_object_lists_exactly_the_fields_serde_accepts() {
         let none = json!({});
         assert_fields::<Project>("project", "", none.clone());
+        assert_fields::<crate::video::VideoReference>("project", "/properties/video", none.clone());
+        assert_fields::<crate::tempo::TempoPoint>(
+            "project",
+            "/properties/tempo_map/items",
+            none.clone(),
+        );
         assert_fields::<Layer>("project", "/$defs/layer", none.clone());
+        assert_fields::<model::VoiceProcessing>("project", "/$defs/voice_processing", none.clone());
+        assert_fields::<model::Resonator>("project", "/$defs/resonator", none.clone());
+        assert_fields::<model::Continuous>("project", "/$defs/continuous", none.clone());
         assert_fields::<Synth>("project", "/$defs/synth", none.clone());
         assert_fields::<Drum>("project", "/$defs/drum", none.clone());
         assert_fields::<Note>("project", "/$defs/note", none.clone());
@@ -2537,7 +3409,7 @@ mod tests {
         );
         assert_eq!(
             say("edit", r#"{"op":"sett"}"#),
-            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"insert\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\""
+            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\", \"harmony\""
         );
         assert_eq!(
             say(

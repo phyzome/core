@@ -147,7 +147,11 @@ pub(crate) fn check_locks(
         if !retained && unlock != Some(&lock.id) {
             return Err(format!("explicit unlock required: {}", lock.id));
         }
-        if before.bpm != after.bpm || before.beats != after.beats || before.seed != after.seed {
+        if before.bpm != after.bpm
+            || before.tempo_map != after.tempo_map
+            || before.beats != after.beats
+            || before.seed != after.seed
+        {
             return Err(format!(
                 "lock {} protects tempo, length and seed; {}",
                 lock.id,

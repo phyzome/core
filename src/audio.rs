@@ -15,14 +15,18 @@ mod audition;
 mod cache;
 mod deliver;
 mod effects;
+mod levels;
+pub(crate) use levels::levels;
 mod preview;
+mod processing;
 mod voices;
-pub(crate) use audition::{audition, audition_catalog};
+pub(crate) use audition::{audition, audition_catalog, prepare};
 pub(crate) use cache::{Stems, catalog as cache_catalog, command as cache_command};
 pub(crate) use deliver::{catalog as deliver_catalog, deliver, fit_file};
 pub(crate) use preview::{preview, preview_catalog};
 
 const RATE: usize = 48_000;
+const INSTRUMENT_TAIL_SECONDS: usize = 4;
 const PCM: f32 = 8_388_608.;
 const LIMIT: f32 = 0.94;
 type Stereo = [f32; 2];
@@ -52,7 +56,7 @@ fn layer_seed(layer: &Layer, seed: u64) -> u64 {
 /// A layer that makes no sound at all. The stem cache skips these too.
 pub(crate) fn silent(layer: &Layer, beat: f64) -> bool {
     layer.mute
-        || layer.notes.is_empty()
+        || (layer.continuous.is_none() && layer.notes.is_empty() && layer.clips.is_empty())
         || (layer.gain == 0. && !Cursor::new(layer, beat).active(Param::Gain))
 }
 
@@ -68,7 +72,49 @@ fn layer_audio(
     }
     let curve = automation(layer, frames, beat);
     let seed = layer_seed(layer, seed);
-    if layer.performance.is_some() || !layer.lanes.is_empty() || !layer.gestures.is_empty() {
+    if layer.voice == "audio" {
+        for clip in &layer.clips {
+            let (start, a, b, len) = clip.bounds(beat);
+            let input = &clip.samples[a..b];
+            let transformed = clip.transformed().then(|| clip.transform(input, len));
+            let sample = |i: usize| input[if clip.reverse { input.len() - 1 - i } else { i }];
+            let fade = |n: usize, seconds: f64| {
+                if seconds == 0. {
+                    1.
+                } else {
+                    (n as f64 / (seconds * RATE as f64)).min(1.)
+                }
+            };
+            for (n, frame) in audio[start..start + len].iter_mut().enumerate() {
+                let gain =
+                    (clip.gain * fade(n, clip.fade_in) * fade(len - 1 - n, clip.fade_out)) as f32;
+                if let Some(out) = &transformed {
+                    // Signal path: the indexed loop is kept as written so the arithmetic is unchanged.
+                    #[allow(clippy::needless_range_loop)]
+                    for ch in 0..2 {
+                        frame[ch] += gain * out[n][ch];
+                    }
+                    continue;
+                }
+                let offset = clip.tape_offset.unwrap_or(0);
+                let pos = (offset + n) as f64 * clip.speed - (offset as f64 * clip.speed).floor();
+                let j = (pos as usize).min(input.len() - 1);
+                let x = sample(j);
+                let y = sample((j + 1).min(input.len() - 1));
+                for ch in 0..2 {
+                    frame[ch] += gain * (x[ch] + (y[ch] - x[ch]) * pos.fract() as f32);
+                }
+            }
+        }
+        let mut low = [0.; 2];
+        for (frame, value) in audio.iter_mut().zip(curve) {
+            let tone = (layer.tone as f32 + value - 0.5).clamp(0., 1.) * 2. - 1.;
+            for ch in 0..2 {
+                low[ch] += 0.12 * (frame[ch] - low[ch]);
+                frame[ch] += tone * (frame[ch] - low[ch]);
+            }
+        }
+    } else if layer.performance.is_some() || !layer.lanes.is_empty() || !layer.gestures.is_empty() {
         voices::perform(&mut audio, &curve, layer, beat, seed);
     } else {
         for note in &layer.notes {
@@ -83,6 +129,13 @@ fn layer_audio(
                 seed ^ (start as u64 * 128 + note.key as u64),
                 start,
             );
+        }
+    }
+    if let Some(mut bed) = voices::Bed::new(layer, frames) {
+        let mut cursor = Cursor::new(layer, beat);
+        for (i, frame) in audio[..bed.end].iter_mut().enumerate() {
+            cursor.advance();
+            bed.tick(frame, i, &cursor);
         }
     }
     if layer.voice == "poly" && layer.space > 0. {
@@ -259,10 +312,25 @@ fn trim_db(gain: f32) -> f32 {
     20. * log
 }
 
-/// Frames per beat, and the print length including the fixed 4 s tail.
+pub(crate) fn tail_seconds(project: &Project) -> usize {
+    let dry_audio = !project.layers.is_empty()
+        && project.layers.iter().all(|l| {
+            l.voice == "audio" && l.space == 0. && l.lanes.is_empty() && l.gestures.is_empty()
+        });
+    if dry_audio {
+        0
+    } else {
+        INSTRUMENT_TAIL_SECONDS
+    }
+}
+
+/// Frames per beat and total print length, including any instrument tail.
 pub(crate) fn grid(project: &Project) -> (f64, usize) {
     let beat = 60. * RATE as f64 / project.bpm;
-    (beat, (project.beats * beat).round() as usize + 4 * RATE)
+    (
+        beat,
+        project.clock().frame(project.beats) + tail_seconds(project) * RATE,
+    )
 }
 
 /// The renderer's frames per beat for a project.
@@ -280,8 +348,22 @@ fn print_words(
     cache: &mut Stems,
     mut stem: impl FnMut(&Layer, &[Stereo], usize) -> io::Result<()>,
 ) -> io::Result<Print> {
+    if project
+        .layers
+        .iter()
+        .flat_map(|l| &l.clips)
+        .any(|c| c.bounds(0.).2 > c.samples.len())
+    {
+        return Err(io::Error::other(
+            "unresolved audio source; load the project with its audio directory",
+        ));
+    }
     let (beat, frames) = grid(project);
+    let scheduled = project.scheduled();
     // Keep integer precision even if several hot stems cancel at the end.
+    // One audio stem is also the mix. Preserve *all* valid signed PCM24
+    // words, including -8388608, but never permit positive 8388608.
+    let single_audio = project.layers.len() == 1 && project.layers[0].voice == "audio";
     let mut mix = vec![[0f64; 2]; frames];
     let mut gain = 1.;
     // The first pass's stem peaks and mix peak, when they forced a trim.
@@ -290,10 +372,11 @@ fn print_words(
     // one common trim, leaving a margin for rounding on the second pass.
     for pass in 1..=2 {
         let mut peak = 0f32;
+        let mut signed_ok = single_audio;
         let mut readings = BTreeMap::new();
         let mut stem_peaks = BTreeMap::new();
         mix.fill([0.; 2]);
-        each_layer(project, cache, frames, beat, pass, |layer, audio| {
+        each_layer(&scheduled, cache, frames, beat, pass, |layer, audio| {
             let (mut audio, meters) = audio;
             readings.insert(layer.id.clone(), meters);
             // This stem's own peak word: the same one comparison per sample
@@ -308,11 +391,14 @@ fn print_words(
                     )));
                 }
                 top = top.max(x.abs());
+                if single_audio && !((MIN_WORD as f32)..=(MAX_WORD as f32)).contains(x) {
+                    signed_ok = false;
+                }
                 *sum += f64::from(*x);
             }
             peak = peak.max(top);
             stem_peaks.insert(layer.id.clone(), top);
-            if peak <= LIMIT * PCM {
+            if signed_ok || peak <= LIMIT * PCM {
                 stem(layer, &audio, pass)?;
             }
             Ok(())
@@ -322,7 +408,7 @@ fn print_words(
             mix_peak = mix_peak.max(x.abs() as f32);
         }
         peak = peak.max(mix_peak);
-        if peak <= LIMIT * PCM {
+        if signed_ok || peak <= LIMIT * PCM {
             return Ok(Print {
                 mix,
                 gain,
@@ -330,7 +416,11 @@ fn print_words(
                     common_trim_db: trim_db(gain),
                     tail_risk: readings.values().any(|m| m.last_2s_peak >= 0.0001),
                     stems: readings,
-                    advice: "Fixed 4 s tail. Pad the score with silent beats to check for later echoes.",
+                    advice: if frames == project.clock().frame(project.beats) {
+                        "Dry audio only: no added tail."
+                    } else {
+                        "Fixed 4 s tail. Pad the score with silent beats to check for later echoes."
+                    },
                     stem_peaks,
                     before_trim,
                 },
@@ -361,8 +451,21 @@ fn each_layer(
     pass: usize,
     mut add: impl FnMut(&Layer, (Vec<Stereo>, effects::Meters)) -> io::Result<()>,
 ) -> io::Result<()> {
-    let fetch =
-        |cache: &mut Stems, layer| cache.layer_audio(layer, frames, beat, project.seed, pass);
+    // Cache un-ducked audio only: the key of the bed need not depend on the
+    // other layer. Reading a pre-duck key also makes reciprocal sends finite.
+    let fetch = |cache: &mut Stems, layer: &Layer| -> io::Result<_> {
+        let mut bed = cache.layer_audio(layer, frames, beat, project.seed, pass)?;
+        if let Some(d) = &layer.duck {
+            let key = project
+                .layers
+                .iter()
+                .find(|l| l.id == d.layer)
+                .ok_or_else(|| io::Error::other("unknown duck layer"))?;
+            let (side, _) = layer_audio(key, frames, beat, project.seed);
+            duck(&mut bed.0, &side, d);
+        }
+        Ok(bed)
+    };
     let threaded = std::thread::scope(|scope| {
         // A rendezvous: the fetcher holds at most one layer the sum hasn't taken.
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
@@ -391,6 +494,50 @@ fn each_layer(
         }
     }
     Ok(())
+}
+
+fn duck(bed: &mut [Stereo], side: &[Stereo], d: &crate::model::Duck) {
+    let coefficient = |ms: f64| 1. - (-1. / (48. * ms)).exp();
+    let attack = coefficient(d.attack_ms);
+    let release = coefficient(d.release_ms);
+    let floor = 10f64.powf(-d.drop_db / 20.);
+    let mut gain = 1.;
+    let mut hold = 0;
+    for (frame, key) in bed.iter_mut().zip(side) {
+        // Hold across zero crossings for 10 ms. Fixed -30 dBFS gate.
+        if key[0].abs().max(key[1].abs()) >= 0.031622775 {
+            hold = 480;
+        }
+        if hold > 0 {
+            gain += attack * (floor - gain);
+            hold -= 1;
+        } else {
+            gain += release * (1. - gain);
+        }
+        for x in frame {
+            *x *= gain as f32;
+        }
+    }
+}
+
+#[test]
+fn duck_reaches_requested_level_and_recovers() {
+    let mut bed = vec![[0.25; 2]; RATE];
+    let mut key = vec![[0.; 2]; RATE];
+    key[..RATE / 2].fill([0.1; 2]);
+    duck(
+        &mut bed,
+        &key,
+        &crate::model::Duck {
+            layer: "voice".into(),
+            drop_db: 12.,
+            attack_ms: 5.,
+            release_ms: 20.,
+        },
+    );
+    let db = |i: usize| 20. * (bed[i][0] / 0.25).log10();
+    assert!((db(RATE / 3) + 12.).abs() < 0.001);
+    assert!(db(RATE - 1).abs() < 0.001);
 }
 
 /// The words a print holds over a frame range, for some of its layers.
@@ -746,17 +893,54 @@ mod tests {
         layer
     }
 
+    // Independent oracle for the earlier one-note route: directly invoke
+    // the existing gated voices and inserts, without the new source or bus.
+    #[test]
+    fn continuous_absent_matches_gated_path_bit_for_bit() {
+        let beat = 24000.;
+        let frames = RATE;
+        for voice in crate::model::VOICES.into_iter().filter(|v| *v != "audio") {
+            for perform in [false, true] {
+                let l = onset_layer(voice, perform, &[0.]);
+                let seed = layer_seed(&l, 17);
+                let mut reference = vec![[0.; 2]; frames];
+                let cc = vec![0.5; frames];
+                if perform {
+                    voices::perform(&mut reference, &cc, &l, beat, seed);
+                } else {
+                    let n = &l.notes[0];
+                    voices::sound(&mut reference, &cc, &l, n, 6000, seed ^ u64::from(n.key), 0);
+                }
+                if voice == "poly" {
+                    voices::chorus(&mut reference, l.space as f32);
+                }
+                effects::finish(&mut reference, &l, beat);
+                let (actual, _) = layer_audio(&l, frames, beat, 17);
+                let bits = |x: &f32| x.to_bits();
+                assert!(
+                    reference
+                        .iter()
+                        .flatten()
+                        .map(bits)
+                        .eq(actual.iter().flatten().map(bits)),
+                    "{voice} performance={perform}"
+                );
+            }
+        }
+    }
+
     /// The first frame of the stem that is not exactly zero.
     fn first_sound(audio: &[Stereo]) -> Option<usize> {
         audio.iter().position(|s| *s != [0.; 2])
     }
 
     #[test]
-    fn every_voice_starts_one_frame_after_its_cue_on_both_paths() {
+    fn every_instrument_starts_one_frame_after_its_cue_on_both_paths() {
         // `cues` reports `round(beat × frames per beat)`; every voice's
         // envelope is exactly zero there, so the first sample that is not
         // zero is the next frame. Awkward tempos keep the cue off a whole beat.
-        for voice in crate::model::VOICES {
+        // Clips have no note envelope: their first word is on the cue itself.
+        for voice in crate::model::VOICES.into_iter().filter(|v| *v != "audio") {
             for perform in [false, true] {
                 for bpm in [113.7, 77.77, 241.3] {
                     let beat = 60. * RATE as f64 / bpm;
@@ -799,7 +983,7 @@ mod tests {
     #[test]
     fn a_note_after_silence_starts_one_frame_after_its_cue() {
         // Two notes far apart: the second starts in digital silence.
-        for voice in crate::model::VOICES {
+        for voice in crate::model::VOICES.into_iter().filter(|v| *v != "audio") {
             for perform in [false, true] {
                 let bpm = 97.3;
                 let beat = 60. * RATE as f64 / bpm;
@@ -845,6 +1029,52 @@ mod tests {
         assert_eq!(full_scale(&[[0.; 2], [0., top + 1.]]), Err((1, top + 1.)));
         assert_eq!(full_scale(&[[bottom - 1., 0.]]), Err((0, bottom - 1.)));
         assert_eq!(full_scale(&[]), Ok(vec![]));
+    }
+
+    #[test]
+    fn tempo_map_controls_interpolate_between_mapped_frames() {
+        let mut p = ensemble();
+        p.tempo_map =
+            serde_json::from_str(r#"[{"beat":0,"bpm":120,"curve":"ramp"},{"beat":4,"bpm":240}]"#)
+                .unwrap();
+        let layer = &mut p.layers[0];
+        layer.automation = vec![
+            Point {
+                beat: 0.,
+                value: 0.,
+            },
+            Point {
+                beat: 5.,
+                value: 1.,
+            },
+        ];
+        layer.lanes = serde_json::from_str(
+            r#"[{"param":"gain","points":[{"beat":0,"value":0},{"beat":5,"value":1}]}]"#,
+        )
+        .unwrap();
+        layer.gestures = serde_json::from_str(
+            r#"[{"id":"move","links":[{"param":"pan","from":0,"to":1}],
+                 "points":[{"beat":0,"value":0},{"beat":5,"value":1}]}]"#,
+        )
+        .unwrap();
+        p.validate().unwrap();
+        let score = p.scheduled();
+        let layer = &score.layers[0];
+        let cc = automation(layer, 80_000, 24_000.);
+        assert_eq!(cc[39_271], 0.5);
+        assert_eq!(cc[78_542], 1.);
+        let mut cursor = Cursor::new(layer, 24_000.);
+        for _ in 0..=39_271 {
+            cursor.advance();
+        }
+        // Native controls average the most recent 192 samples.
+        let expected = (39_271. - 95.5) / 78_542.;
+        for param in [Param::Gain, Param::Pan] {
+            assert!((cursor.get(param).unwrap() - expected).abs() < 1e-6);
+        }
+        assert_eq!(p.layers[0].automation[1].beat, 5.);
+        p.layers[0].lanes[0].points[0].beat = 4.99997;
+        assert!(p.validate().unwrap_err().contains("distinct frames"));
     }
 
     #[test]

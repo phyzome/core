@@ -31,6 +31,11 @@ pub(crate) const SKILL: &str = include_str!("guide/skill.md");
 /// Topic name and text. The first line after the heading is the summary
 /// that `guide` lists.
 const TOPICS: &[(&str, &str)] = &[
+    ("audio", include_str!("guide/audio.md")),
+    ("slices", include_str!("guide/slices.md")),
+    ("pitch", include_str!("guide/pitch.md")),
+    ("metal", include_str!("guide/metal.md")),
+    ("stretch", include_str!("guide/stretch.md")),
     ("voices", include_str!("guide/voices.md")),
     ("words", include_str!("guide/words.md")),
     ("synths", include_str!("guide/synths.md")),

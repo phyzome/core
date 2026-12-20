@@ -9,7 +9,7 @@ use std::{ffi::OsString, path::Path};
 /// Every command form, `|`-separated. An installer reads `skill` and
 /// `skill install` from it to learn what a binary can do, so keep each form
 /// starting with its command word.
-pub const USAGE: &str = "phyzome --version | help | skill | skill targets | skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill uninstall AGENT|--dir DIR [--dry-run] | guide [TOPIC] | licences | params | musician | schema [NAME] | new FILE JSON | recipes [JSON] | diagnose FILE [MIX.wav] | suggest FILE JSON | preview FILE OUT.wav JSON | audition FILE OUT.wav JSON | fit JSON | fit FILE JSON | cues FILE [JSON] | deliver FILE OUT.wav JSON | inspect FILE [--revision] | diff FILE JSON | edit FILE JSON [--if-match HASH] | undo FILE [--if-match HASH] | redo FILE [--if-match HASH] | take FILE save NAME [--if-match HASH] | take FILE list | take FILE restore NAME [--if-match HASH] | take FILE mix JSON [--if-match HASH] | render FILE DIR | midi FILE MIDI | import MIDI FILE | cache status|clear";
+pub const USAGE: &str = "phyzome --version | help | skill | skill targets | skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill uninstall AGENT|--dir DIR [--dry-run] | guide [TOPIC] | licences | params | musician | schema [NAME] | new FILE JSON | recipes [JSON] | diagnose FILE [MIX.wav] | suggest FILE JSON | preview FILE OUT.wav JSON | audition FILE OUT.wav JSON | fit JSON | fit FILE JSON | cues FILE [JSON] | deliver FILE OUT.wav JSON | inspect FILE [--revision] | summary FILE | watch FILE [--since CURSOR] | transport FILE prepare OUT.wav | transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME] | levels FILE | diff FILE JSON | edit FILE JSON [--if-match HASH] | undo FILE [--if-match HASH] | redo FILE [--if-match HASH] | take FILE save NAME [--if-match HASH] | take FILE list | take FILE restore NAME [--if-match HASH] | take FILE mix JSON [--if-match HASH] | render FILE DIR | midi FILE MIDI | import MIDI FILE | cache status|clear | audio probe SOURCE.wav | audio pitch SOURCE.wav | audio slices SOURCE.wav | audio snap SOURCE.wav JSON | audio import PROJECT.json SOURCE.wav";
 
 /// The one line an agent that has never met PHYZOME needs: what it is and
 /// where the instructions are. `help` prints it, and every refusal of the
@@ -18,7 +18,8 @@ pub const HELP: &str = "PHYZOME is a headless music instrument: you write a scor
 
 /// The command words, as `help` lists them. `-h` and `--help` are spellings
 /// of `help`.
-pub const COMMANDS: [&str; 27] = [
+pub const COMMANDS: [&str; 32] = [
+    "audio",
     "--version",
     "help",
     "skill",
@@ -37,6 +38,10 @@ pub const COMMANDS: [&str; 27] = [
     "cues",
     "deliver",
     "inspect",
+    "summary",
+    "watch",
+    "transport",
+    "levels",
     "diff",
     "edit",
     "undo",
@@ -167,6 +172,22 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
 /// The JSON commands. `Ok(None)`: no such command, or wrong arguments.
 fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
     match (command, rest) {
+        ("audio", [op, source]) if op == "probe" => {
+            crate::media::probe(Path::new(source)).map(Some)
+        }
+        ("audio", [op, source]) if op == "pitch" => {
+            crate::media::pitch(Path::new(source), None).map(Some)
+        }
+        ("audio", [op, source]) if op == "slices" => {
+            crate::media::slices(Path::new(source)).map(Some)
+        }
+        ("audio", [op, source, options]) if op == "snap" => {
+            let snap = crate::snap::Snap::parse(options)?;
+            crate::media::pitch(Path::new(source), Some(snap)).map(Some)
+        }
+        ("audio", [op, file, source]) if op == "import" => {
+            crate::media::import(Path::new(file), Path::new(source)).map(Some)
+        }
         ("--help" | "-h" | "help", []) => Ok(Some(
             json!({"help": HELP, "usage": USAGE, "commands": COMMANDS}),
         )),
@@ -181,15 +202,34 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         ("guide", []) => Ok(Some(crate::guide::list())),
         ("params", []) => Ok(Some(control::catalog())),
         ("musician", []) => Ok(Some(json!({
+            "pitch":{"usage":"audio pitch SOURCE.wav","pitch_version":1,"read_only":true,
+                "schema":"schema.outputs.pitch","frame_clock":"source","hop_ms":10,
+                "window_ms":60,"range_hz":[65,1100],"a4_hz":440,
+                "confidence_min":0.6,"unvoiced":"null pitch fields; zero confidence"},
+            "slices":{"usage":"audio slices SOURCE.wav","read_only":true,
+                "schema":"schema.outputs.slices","analysis_rate":48000,"max_seconds":30,
+                "frame_clock":"converted clip, inclusive start, exclusive end"},
             "discovery": diagnose::catalog(),
+            "snap":{"usage":"audio snap SOURCE.wav JSON","read_only":true,
+                "options":crate::schema::snap_options(),"schema":"schema.outputs.snap",
+                "confidence_min":0.8,"hop_ms":10,"root_zero":"C","ties":"lower without hysteresis",
+                "apply":"clip set correction_cents"},
             "recipes": recipes::catalog(),
             "preview": crate::audio::preview_catalog(),
             "audition": crate::audio::audition_catalog(),
+            "transport": crate::transport::catalog(),
             "timing": timing::catalog(),
             "deliver": crate::audio::deliver_catalog(),
             "memory": memory::catalog(),
             "pattern": pattern::catalog(),
             "takes": store::takes_catalog(),
+            "watch": {"usage":"watch FILE [--since CURSOR]","watch_version":1,"schema":"schema.outputs.watch",
+                "poll":"Returns once with committed changes after CURSOR. Pass the returned cursor to the next poll.",
+                "cursor":"64 lowercase hexadecimal characters",
+                "resync":"A missing or unknown cursor returns no events and resync=true. Refresh the project snapshot."},
+            "levels": {"usage":"levels FILE","levels_version":1,"schema":"schema.outputs.levels",
+                "window_frames":48000,"measurement":"isolated stereo sample peak before ducking and trim",
+                "gain":"amplitude","gain_db":"20 log10(gain) or silence","cache":"per layer"},
             "cache": crate::audio::cache_catalog()
         }))),
         ("schema", []) => crate::schema::command(None).map(Some),
@@ -215,6 +255,18 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         ("deliver", [file, out, input]) => {
             crate::audio::deliver(Path::new(file), Path::new(out), input).map(Some)
         }
+        ("summary", [file]) => store::project_summary(Path::new(file)).map(Some),
+        ("watch", [file]) => store::watch(Path::new(file), None).map(Some),
+        ("transport", [file, op, out]) if op == "prepare" => {
+            crate::audio::prepare(Path::new(file), Path::new(out)).map(Some)
+        }
+        ("transport", [file, op, id, token, tick, rest @ ..]) => {
+            crate::transport::advance(Path::new(file), op, id, token, tick, rest).map(Some)
+        }
+        ("watch", [file, flag, cursor]) if flag == "--since" => {
+            store::watch(Path::new(file), Some(cursor)).map(Some)
+        }
+        ("levels", [file]) => crate::audio::levels(Path::new(file)).map(Some),
         ("inspect", [file, flag]) if flag == "--revision" => {
             store::snapshot(Path::new(file), None).map(Some)
         }
@@ -280,7 +332,7 @@ fn rendered(
             "peak_dbfs": meters["stem_peak_dbfs"][&l.id],
         })).collect::<Vec<_>>(),
         "format": "WAV, 48000 Hz, stereo, 24-bit PCM; every file the same length",
-        "frames": frames, "seconds": frames as f64 / 48_000., "tail_seconds": 4,
+        "frames": frames, "seconds": frames as f64 / 48_000., "tail_seconds": crate::audio::tail_seconds(&project),
         "common_trim_db": meters["common_trim_db"], "tail_risk": meters["tail_risk"],
         // With a common trim: which stems (and how high the mix) set it.
         "loudest_before_trim": meters["loudest_before_trim"],
@@ -294,7 +346,7 @@ fn wrote(file: &Path, project: &crate::model::Project) -> Result<Value, String> 
     store::create(file, &store::serialize(project)?)?;
     Ok(json!({
         "file": file.display().to_string(), "title": project.title, "bpm": project.bpm,
-        "beats": project.beats, "seconds": (crate::audio::grid(project).1 - 4 * 48_000) as f64 / 48_000., "seed": project.seed,
+        "beats": project.beats, "seconds": project.clock().frame(project.beats) as f64 / 48_000., "seed": project.seed,
         "layers": project.layers.iter().map(|l| json!({
             "id": l.id, "voice": l.voice, "notes": l.notes.len()
         })).collect::<Vec<_>>(),

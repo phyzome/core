@@ -1,5 +1,6 @@
 use super::Performance;
 use crate::model::{Drum, Synth, VOICES};
+use crate::{edit, model, new};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -107,9 +108,155 @@ params! {
     CompReleaseMs: "comp_release_ms", 10., 1500., "ms", "log", "mix", ALL, Fixed(180.);
     MakeupDb: "makeup_db", -12., 12., "dB", "linear", "mix", ALL, Fixed(0.);
     Color: "color", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
+    PitchSemitones: "pitch_semitones", -12., 12., "semitones", "linear", "held", ANALOG, Fixed(0.);
+    NoiseLowpassHz: "noise_lowpass_hz", 0., 20000., "Hz", "linear", "continuous", ANALOG, Fixed(0.);
+    NoiseHighpassHz: "noise_highpass_hz", 0., 20000., "Hz", "linear", "continuous", ANALOG, Fixed(0.);
+    ModRatio: "mod_ratio", 0.25, 16., "ratio", "log", "held", ANALOG, Fixed(2.);
+    AmDepth: "am_depth", 0., 1., "fraction", "linear", "held", ANALOG, Fixed(0.);
+    RingMix: "ring_mix", 0., 1., "fraction", "linear", "held", ANALOG, Fixed(0.);
+    FmIndex: "fm_index", 0., 2., "rad", "linear", "held", ANALOG, Fixed(0.);
+}
+
+// The same wire name may have different defaults and applicability for
+// different operations (e.g. tone, or drum vs performance decay_ms).
+fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Value) -> Vec<Value> {
+    let mut rows = vec![
+        json!({"op":"clip","id":"formant_preservation","default":0,"unit":"fraction",
+            "scale":"linear","min":0,"max":1,"voices":["audio"]}),
+        json!({"op":"clip","id":"correction_cents","default":"bypass","unit":"cents",
+            "scale":"linear","min":-150,"max":150,"voices":["audio"],"time":"10ms","max_cells":12000}),
+        json!({"op":"continuous","id":"color","unit":"color","scale":"choice","choices":["white","pink","brown"],
+            "default":"required","voices":ANALOG,"replaces":"continuous"}),
+        json!({"op":"continuous","id":"seed","unit":"integer","scale":"linear","min":0,"max":u32::MAX,
+            "default":"required","voices":ANALOG,"replaces":"continuous"}),
+        json!({"op":"automation","id":"cc1","unit":"fraction","scale":"linear",
+            "min":0,"max":1,"default":0.5,"voices":ALL,"time":"beats"}),
+        json!({"op":"gesture","id":"position","unit":"fraction","scale":"linear",
+            "min":0,"max":1,"default":"required","voices":ALL,"time":"beats","links":"lane"}),
+    ];
+    for &(id, min, max) in model::VOICE_PROCESSING_LIMITS {
+        let unit = match id {
+            "de_ess_db" => "dB",
+            "ceiling_dbtp" => "dBTP",
+            _ => unreachable!(),
+        };
+        rows.push(
+            json!({"op":"voice_processing","id":id,"unit":unit,"scale":"linear",
+            "min":min,"max":max,"default":"bypass","voices":["audio"],"replaces":"voice_processing"}),
+        );
+    }
+    for &(id, min, max) in model::RESONATOR_LIMITS {
+        let (unit, scale) = match id {
+            "frequency_hz" => ("Hz", "log"),
+            "decay_ms" => ("ms", "log"),
+            "amplitude" => ("amplitude", "linear"),
+            _ => unreachable!(),
+        };
+        rows.push(json!({"op":"resonators","id":id,"unit":unit,"scale":scale,"min":min,"max":max,"default":"required","voices":KIT,"replaces":"resonators","min_modes":1,"max_modes":model::MAX_RESONATORS}));
+    }
+    for (id, source, unit, scale, min, max) in [
+        (
+            "pitch_curve",
+            "clip.pitch",
+            "semitones",
+            "linear",
+            -48.,
+            48.,
+        ),
+        ("speed_curve", "clip.speed", "factor", "log", 1. / 16., 16.),
+        (
+            "stretch_curve",
+            "clip.stretch",
+            "factor",
+            "log",
+            1. / 16.,
+            16.,
+        ),
+    ] {
+        rows.push(
+            json!({"op":"clip","id":id,"default":source,"unit":unit,"scale":scale,
+            "min":min,"max":max,"voices":["audio"],"time":"output_fraction"}),
+        );
+    }
+    for p in Param::ALL {
+        let mut row = json!(p.spec());
+        row["op"] = json!("lane");
+        row["max_writers_per_layer"] = json!(1);
+        row["time"] = json!("beats");
+        row["id"] = row.as_object_mut().unwrap().remove("param").unwrap();
+        rows.push(row);
+    }
+    for (group, names, voices) in [
+        ("layer", &edit::SET_LAYER[..], ALL),
+        ("synth", &edit::SET_SYNTH[..], ANALOG),
+        ("drum", &edit::SET_DRUM[..], KIT),
+    ] {
+        for &name in names {
+            let voices = match name {
+                "thickness" | "pwm" => VELVET,
+                _ => voices,
+            };
+            let mut row = if let Some(spec) = fixed.get(name) {
+                spec.clone()
+            } else {
+                let lane = Param::ALL.iter().find(|p| p.id() == name).unwrap().spec();
+                json!({"min":lane.min,"max":lane.max,"unit":lane.unit,"scale":lane.scale})
+            };
+            row["op"] = json!("set");
+            row["id"] = json!(name);
+            row["group"] = json!(group);
+            row["voices"] = json!(voices);
+            if matches!(name, "thickness" | "pwm") {
+                row["required_in_patch"] = json!(VELVET);
+            }
+            row["default"] = match name {
+                // Voice is mandatory on creation. Setting the current voice is a no-op.
+                "voice" => json!("layer.voice"),
+                "gain_db" => fixed[name]["default"].clone(),
+                "mute" => json!(false),
+                "width" => json!(1.),
+                "bass_mono_hz" => json!(0.),
+                "pan" => json!(new::DEFAULT_PAN),
+                _ => {
+                    let mut values = json!({});
+                    for &voice in voices {
+                        let layer = &defaults["voices"][voice];
+                        values[voice] = match group {
+                            "layer" => layer[name].clone(),
+                            _ => patches[voice][group][name].clone(),
+                        };
+                    }
+                    values
+                }
+            };
+            rows.push(row);
+        }
+    }
+    for (name, spec) in performance.as_object().unwrap() {
+        let mut row = spec.clone();
+        row["op"] = json!("performance");
+        row["replaces"] = json!("performance");
+        row["id"] = json!(name);
+        if row.get("min").is_none() {
+            row["choices"] = json!([false, true]);
+            row["unit"] = json!("boolean");
+            row["scale"] = json!("choice");
+        }
+        if name == "glide_ms" {
+            row["requires_nonzero"] = json!({"legato":true});
+        }
+        rows.push(row);
+    }
+    rows
 }
 
 pub fn catalog() -> Value {
+    let (min_db, max_db) = edit::gain_db_limits();
+    let defaults = new::defaults();
+    let mut gain_db = json!({});
+    for voice in VOICES {
+        gain_db[voice] = json!(20. * defaults["voices"][voice]["gain"].as_f64().unwrap().log10());
+    }
     let mut patches = json!({});
     for voice in VOICES {
         if let Some(p) = Synth::for_voice(voice) {
@@ -119,32 +266,43 @@ pub fn catalog() -> Value {
             patches[voice] = json!({"drum": p});
         }
     }
+    let performance = Performance::catalog();
+    let [low, high] = model::BASS_MONO_HZ;
+    let (attack_min, attack_max) = model::limit(model::SYNTH_LIMITS, "attack_ms");
+    let (release_min, release_max) = model::limit(model::SYNTH_LIMITS, "release_ms");
+    let (space_min, space_max) = model::limit(model::LAYER_LIMITS, "space");
+    let fixed = json!({
+        "gain_db": {"alias_for":"gain","unit":"dB","scale":"linear","min":min_db,"max":max_db,
+            "off":"silence","default":gain_db,"conversion":"20 * log10(gain); silence for zero"},
+        "voice": {"choices": VOICES, "on_change": "reset synth and drum","unit":"voice","scale":"choice",
+            "requires_compatible":["lanes","gestures","performance","notes","clips","continuous","resonators","voice_processing"]},
+        "mute": {"choices": [false,true],"unit":"boolean","scale":"choice"},
+        "space": {"min":space_min,"max":space_max,"unit":"fraction","scale":"linear"},
+        "bass_mono_hz": {"min":low,"max":high,"off":0,"default":0,"unit":"Hz","scale":"log"},
+        "lfo_target": {"choices":model::TARGETS,"unit":"target","scale":"choice"},
+        "lfo_wave": {"choices":model::WAVES,"unit":"waveform","scale":"choice"},
+        "attack_ms": {"min":attack_min,"max":attack_max,"unit":"ms","scale":"log"},
+        "release_ms": {"min":release_min,"max":release_max,"unit":"ms","scale":"log"}
+    });
     json!({
+        "controls": controls(&patches, &performance, &fixed, &defaults),
         "version": env!("CARGO_PKG_VERSION"), "time": "beats", "voices": VOICES,
         "about": {
+            "controls": "Key by (op,id). Inclusive min/max or choices; off is an extra value. Defaults are constants, per-voice maps or fallback sources. Voices permit non-default settings; schema edit gives request forms and cross-field rules.",
             "params": "lane targets: each control a lane or gesture can move over time, and the voices a lane can move it on. It is not the list of what `set` accepts.",
             "set": "what the `set` op accepts: `layer` fields (tone among them) on any layer of any voice; `synth` fields on poly, round and velvet; `drum` fields on thump, rim and tick. `static_only` fields are set, never laned.",
             "fixed_per_layer": "a layer's fixed controls are its `set` fields: the layer fields plus its voice's patch, whose defaults are in `patch_defaults`. `performance` lists the performance options and the voices each applies to."
         },
         "params": Param::ALL.iter().map(|p| p.spec()).collect::<Vec<_>>(),
         "patch_defaults": patches,
-        "performance": Performance::catalog(),
+        "performance": performance,
         "curves": ["linear","smooth","hold","exponential","log","bezier"],
         "limits": {"native_points": super::MAX_POINTS, "points_per_curve": super::MAX_CURVE},
         "set": {
-            "layer": ["gain","pan","width","tone","space","bass_mono_hz","mute","voice"],
+            "layer": ["gain","gain_db","pan","width","tone","space","bass_mono_hz","mute","voice"],
             "synth": ["drive","detune_cents","lfo_depth","lfo_hz","lfo_target","lfo_wave","attack_ms","release_ms","thickness","pwm"],
             "drum": ["noise","strike","damping","body","decay_ms","tune_semitones"],
-            "static_only": {
-                "voice": {"choices": VOICES, "on_change": "reset synth and drum"},
-                "mute": {"choices": [false,true]},
-                "space": {"min":0,"max":1,"unit":"fraction"},
-                "bass_mono_hz": {"min":40,"max":300,"off":0,"default":0,"unit":"Hz"},
-                "lfo_target": {"choices":["pitch","filter"]},
-                "lfo_wave": {"choices":["sine","triangle"]},
-                "attack_ms": {"min":1,"max":2500,"unit":"ms"},
-                "release_ms": {"min":10,"max":3000,"unit":"ms"}
-            }
+            "static_only": fixed
         }
     })
 }

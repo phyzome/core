@@ -12,8 +12,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod feed;
 mod takes;
+pub(crate) use feed::watch;
+const FEED: &str = ".phyzome-feed";
 pub(crate) use takes::{CURRENT, catalog as takes_catalog, list as take_list, save as take_save};
+pub(crate) use takes::{SUMMARY_VERSION, project_summary};
 
 pub(crate) const PROJECT_LIMIT: usize = 4 << 20;
 const LOG_LIMIT: usize = 16 << 20;
@@ -75,15 +79,60 @@ pub fn regular(path: &Path, limit: usize) -> Result<File, String> {
 }
 
 pub fn read(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-    let mut data = vec![];
-    regular(path, limit)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut data)
-        .map_err(|e| e.to_string())?;
-    if data.len() > limit {
+    let file = regular(path, limit)?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    if size > limit as u64 {
         return Err("file exceeds size limit".into());
     }
-    Ok(data)
+    read_snapshot(file, size as usize)
+}
+
+fn read_snapshot(mut file: impl Read, size: usize) -> Result<Vec<u8>, String> {
+    let mut data = vec![];
+    data.try_reserve_exact(size)
+        .map_err(|_| "cannot allocate file buffer")?;
+    // Never grow beyond the fallible reservation, even if a writer appends.
+    data.resize(size, 0);
+    file.read_exact(&mut data).map_err(|e| e.to_string())?;
+    loop {
+        match file.read(&mut [0]) {
+            Ok(0) => return Ok(data),
+            Ok(_) => return Err("file grew while reading".into()),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+#[test]
+fn snapshot_retries_interrupted_growth_probe() {
+    struct InterruptOnce(bool);
+    impl Read for InterruptOnce {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(0)
+        }
+    }
+
+    let input = || (&b"ab"[..]).chain(InterruptOnce(true));
+    let eof = read_snapshot(input(), 2);
+    let grown = read_snapshot(input().chain(&b"c"[..]), 2);
+    assert_eq!(eof.unwrap(), b"ab");
+    assert_eq!(grown.unwrap_err(), "file grew while reading");
+}
+
+#[test]
+fn snapshot_refuses_size_changes_after_metadata() {
+    let mut grown = &b"abcde"[..];
+    assert_eq!(
+        read_snapshot(&mut grown, 2).unwrap_err(),
+        "file grew while reading"
+    );
+    assert_eq!(grown, b"de"); // Only a single byte beyond the reservation.
+    assert!(read_snapshot(&b"a"[..], 2).is_err());
+    assert_eq!(read_snapshot(&b"ab"[..], 2).unwrap(), b"ab");
 }
 
 /// Hold the lock until after sync. Rebuild the path without trailing slashes
@@ -104,7 +153,7 @@ impl Output {
             .ok_or("expected UTF-8 output path")?
             .trim_end_matches('/');
         if text.ends_with("/.")
-            || [UNDO, REDO, TAKES].iter().any(|s| text.ends_with(s))
+            || [UNDO, REDO, TAKES, FEED].iter().any(|s| text.ends_with(s))
             || name == MANIFEST
         {
             return Err("unsafe or reserved output path".into());
@@ -164,6 +213,10 @@ impl Output {
     /// Write through a temporary file created with `mode`, from which the
     /// process umask is taken as for any file a program creates.
     fn write_mode(&self, path: &Path, data: &[u8], replace: bool, mode: u32) -> Result<(), String> {
+        self.publish(self.prepare(data, mode)?, path, replace)
+    }
+
+    fn prepare(&self, data: &[u8], mode: u32) -> Result<tempfile::NamedTempFile, String> {
         let mut tmp = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(mode))
             .tempfile_in(&self.parent)
@@ -171,12 +224,25 @@ impl Output {
         tmp.write_all(data)
             .and_then(|_| tmp.as_file().sync_all())
             .map_err(|e| e.to_string())?;
+        Ok(tmp)
+    }
+
+    fn publish(
+        &self,
+        tmp: tempfile::NamedTempFile,
+        path: &Path,
+        replace: bool,
+    ) -> Result<(), String> {
+        #[cfg(test)]
+        feed::tests::fault(path, false)?;
         if replace {
             tmp.persist(path)
         } else {
             tmp.persist_noclobber(path)
         }
         .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        #[cfg(test)]
+        feed::tests::fault(path, true)?;
         self.sync()
     }
 
@@ -189,12 +255,15 @@ impl Output {
     }
 
     /// A new file must not inherit history left by an earlier file of that name.
-    fn fresh(&self) -> Result<(), String> {
+    pub(crate) fn fresh(&self) -> Result<(), String> {
         // The phrases "undo file already exists", "a redo file or takes
         // directory already exists for this name" and "choose a fresh
         // filename" are what v0.3 and v0.4 printed: scripts match them, so
         // they stay, with the paths and the way on added around them.
         let mut found = vec![];
+        if sidecar_exists(&self.sidecar(FEED))? {
+            found.push("a watch feed already exists".to_owned());
+        }
         if exists(&self.log())? {
             found.push(format!(
                 "undo file already exists (the undo journal {})",
@@ -304,7 +373,9 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Project, String> {
 }
 
 pub fn load(path: &Path) -> Result<Project, String> {
-    parse(&read(path, PROJECT_LIMIT)?)
+    let mut project = parse(&read(path, PROJECT_LIMIT)?)?;
+    crate::media::resolve(path, &mut project)?;
+    Ok(project)
 }
 
 pub fn serialize(project: &Project) -> Result<Vec<u8>, String> {
@@ -466,7 +537,7 @@ pub fn snapshot(path: &Path, proposal: Option<&str>) -> Result<Value, String> {
     let project = parse(&bytes)?;
     let revision = digest(&bytes);
     if let Some(input) = proposal {
-        let next = edit::apply(&project, input)?;
+        let next = edit::apply_at(&project, input, Some(path))?;
         let changed = next != project;
         if changed {
             serialize(&next)?;
@@ -526,11 +597,25 @@ pub(crate) fn change(path: &Path, step: Step, expected: Option<&str>) -> Result<
         return redo(&out, Journal::open(&out, &current)?, current, history);
     }
     let journal = Journal::open(&out, &current)?;
+    let mut selection = None;
     let (command, next, mut response) = match step {
         Step::Undo => return undo(&out, journal, current),
         Step::Redo => unreachable!("handled above"),
         Step::Edit(operations) => {
-            let next = edit::apply(&project, operations)?;
+            let mut next = edit::apply_at(&project, operations, Some(&out.path))?;
+            if next
+                .layers
+                .iter()
+                .flat_map(|l| &l.clips)
+                .any(|c| c.samples.is_empty())
+            {
+                crate::media::resolve(&out.path, &mut next)?;
+            }
+            // Harmony already resolved its sources. Never compare runtime
+            // samples against the unloaded score when reporting layer edits.
+            for clip in next.layers.iter_mut().flat_map(|l| &mut l.clips) {
+                clip.samples = Default::default();
+            }
             let bytes = (next != project).then(|| serialize(&next)).transpose()?;
             // Which layers the edit touched, as take restore reports it.
             ("edit", bytes, takes::layer_changes(&project, &next))
@@ -541,6 +626,7 @@ pub(crate) fn change(path: &Path, step: Step, expected: Option<&str>) -> Result<
                 .map_err(|e| format!("cannot restore take {name}: {e}; nothing was written"))?;
             let mut report = takes::layer_changes(&project, &take);
             report["take"] = name.into();
+            selection = takes::Selection::prepare(&out.sidecar(TAKES), &digest(&bytes), name)?;
             let next = (bytes != current.as_bytes()).then_some(bytes);
             ("take restore", next, report)
         }
@@ -555,8 +641,9 @@ pub(crate) fn change(path: &Path, step: Step, expected: Option<&str>) -> Result<
     let changed = next.is_some();
     let revision = next.as_deref().map_or(revision, digest);
     if let Some(next) = next {
-        commit(&out, journal, current, &next)?;
+        commit(&out, journal, current, &next, command)?;
     }
+    takes::Selection::store(&out.sidecar(TAKES), selection)?;
     let mut receipt = json!({"ok":true,"command":command,"revision":revision,"changed":changed});
     if let (Some(receipt), Some(extra)) = (receipt.as_object_mut(), response.as_object_mut()) {
         receipt.append(extra);
@@ -565,10 +652,17 @@ pub(crate) fn change(path: &Path, step: Step, expected: Option<&str>) -> Result<
 }
 
 /// Journal first, then the project (as in v0.3), then clear the redo history.
-fn commit(out: &Output, mut journal: Journal, current: String, next: &[u8]) -> Result<(), String> {
+fn commit(
+    out: &Output,
+    mut journal: Journal,
+    current: String,
+    next: &[u8],
+    command: &str,
+) -> Result<(), String> {
+    let tmp = feed::stage(out, command, &current, next)?;
     journal.phyzome_undo_v1.push(current);
     journal.save(out, next)?;
-    out.write(&out.path, next, true)?;
+    out.publish(tmp, &out.path, true)?;
     // Best effort, after the change is complete: a redo file left behind no
     // longer matches the project, so `redo` refuses it as stale. An edit pays
     // one failed unlink when there is no redo history.
@@ -611,6 +705,7 @@ fn undo(out: &Output, mut journal: Journal, current: String) -> Result<Value, St
             out.sidecar(REDO).display()
         )
     })?;
+    let tmp = feed::stage(out, "undo", &current, previous.as_bytes())?;
     if journal.reconciled {
         // An interrupted command left a snapshot that `open` dropped in
         // memory. Undo writes the project before the journal, so store the
@@ -621,7 +716,7 @@ fn undo(out: &Output, mut journal: Journal, current: String) -> Result<Value, St
     }
     journal.phyzome_undo_v1.pop();
     Redo::store(out, redo)?;
-    out.write(&out.path, previous.as_bytes(), true)?;
+    out.publish(tmp, &out.path, true)?;
     journal.save(out, previous.as_bytes())?;
     Ok(json!({"ok":true,"command":"undo","revision":revision,"changed":true}))
 }
@@ -661,9 +756,10 @@ fn redo(
     let revision = digest(next.as_bytes());
     let left = redo.phyzome_redo_v1.len();
     let remaining = redo.encode(revision.clone())?;
+    let tmp = feed::stage(out, "redo", &current, next.as_bytes())?;
     journal.phyzome_undo_v1.push(current);
     journal.save(out, next.as_bytes())?;
-    out.write(&out.path, next.as_bytes(), true)?;
+    out.publish(tmp, &out.path, true)?;
     Redo::store(out, remaining).map_err(|e| {
         format!("redo applied (revision {revision}), but the redo file was not updated: {e}")
     })?;
@@ -674,10 +770,13 @@ fn redo(
 pub(crate) fn version(file: &Path, name: &str) -> Result<(Vec<u8>, Project), String> {
     if name == takes::CURRENT {
         let bytes = read(file, PROJECT_LIMIT)?;
-        let project = parse(&bytes)?;
+        let mut project = parse(&bytes)?;
+        crate::media::resolve(file, &mut project)?;
         return Ok((bytes, project));
     }
-    takes::load(&takes::dir_of(file)?, name)
+    let (bytes, mut project) = takes::load(&takes::dir_of(file)?, name)?;
+    crate::media::resolve(file, &mut project)?;
+    Ok((bytes, project))
 }
 
 pub(crate) fn revision(bytes: &[u8]) -> String {

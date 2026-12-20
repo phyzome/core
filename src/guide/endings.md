@@ -4,7 +4,7 @@ How a piece ends: the fixed tail, releases and echoes, and the ending `deliver` 
 
 ## The print's tail
 
-`render` and `audition` print the score plus a fixed tail of four seconds, and fade the last quarter of a second to silence. Releases, echoes and rooms ring into that tail. Everything after the score's last beat belongs to the tail, not to the music: notes must end by the score's length.
+`render` and `audition` print the score plus a fixed tail of four seconds (none when every layer is a dry audio layer), and fade the last quarter of a second to silence. Releases, echoes and rooms ring into that tail. Everything after the score's last beat belongs to the tail, not to the music: notes must end by the score's length.
 
 ## When the tail is too short
 

@@ -44,7 +44,7 @@ const WINDOW: usize = 4 * RATE;
 pub(crate) fn catalog() -> Value {
     json!({
         "diagnose":{"usage":"diagnose FILE [MIX.wav]","window_s":4,
-            "wav":"PHYZOME 48000 Hz stereo PCM24, score plus 4 s tail; origin assumed",
+            "wav":"PHYZOME 48000 Hz stereo PCM24, score plus any render tail; origin assumed",
             "reports":["windows","returns"],"read_only":true},
         "suggest":{"usage":"suggest FILE JSON","read_only":true,
             "example":{"layer":"bed","from":0,"at":4,"range":[48,76]},
@@ -88,7 +88,7 @@ fn classes(mask: u16) -> Vec<u8> {
 
 // Count pitch-class set transitions, not individual note-ons. Simultaneous
 // departures and arrivals are one boundary; same-class retriggers aren't churn.
-fn harmony(gates: &[Gate<'_>], start: f64, end: f64, previous: u16, bpm: f64) -> (Value, u16) {
+fn harmony(gates: &[Gate<'_>], start: f64, end: f64, previous: u16, p: &Project) -> (Value, u16) {
     let mut events = vec![];
     let mut carried = vec![];
     let mut clashes = vec![];
@@ -108,7 +108,11 @@ fn harmony(gates: &[Gate<'_>], start: f64, end: f64, previous: u16, bpm: f64) ->
         for other in [key.checked_sub(1), Some(key + 1)].into_iter().flatten() {
             if clashes.len() < 4
                 && let Some(&Some(a)) = longest.get(other)
-                && (off.min(a.off()) - on) * 60. / bpm >= 0.08
+                && if p.clock().variable() {
+                    p.clock().frames(off.min(a.off())) - p.clock().frames(on) >= 0.08 * RATE as f64
+                } else {
+                    (off.min(a.off()) - on) * 60. / p.bpm >= 0.08
+                }
             {
                 clashes.push(json!({"start_beat":on,"end_beat":off.min(a.off()),
                     "voices":[a.identity(),g.identity()]}));
@@ -226,8 +230,19 @@ fn window(
         total += count;
         layers[&l.id] = json!(count);
         // A single thick chord or short roll is not evidence of a pulse.
-        repeated[i] = attacks.len() >= 4
-            && *attacks.last().unwrap() - *attacks.first().unwrap() >= tick(p.bpm / 40.);
+        repeated[i] = attacks.len() >= 4 && {
+            let first = *attacks.first().unwrap();
+            let last = *attacks.last().unwrap();
+            if p.clock().variable() {
+                let at = |t| {
+                    p.clock()
+                        .frames(f64::from(t) / f64::from(crate::model::PPQ))
+                };
+                at(last) - at(first) >= 1.5 * RATE as f64
+            } else {
+                last - first >= tick(p.bpm / 40.)
+            }
+        };
         if full && prev.repeated[i] && count == 0 {
             lost.push(&l.id);
         }
@@ -260,7 +275,12 @@ fn window(
         "score_rest"
     };
     pitched_gates.sort_by(|a, b| a.note.beat.total_cmp(&b.note.beat));
-    let (harmony, exit) = harmony(&pitched_gates, start, end, prev.exit, p.bpm);
+    let (harmony, exit) = harmony(&pitched_gates, start, end, prev.exit, p);
+    let density = if p.clock().variable() {
+        total as f64 * RATE as f64 / (p.clock().frames(end) - p.clock().frames(start))
+    } else {
+        total as f64 * p.bpm / (60. * (end - start))
+    };
     let level = audio.as_ref().and_then(|a| a.rms_dbfs);
     let delta = level.zip(prev.level).map(|(now, prior)| now - prior);
     let drop = full
@@ -305,7 +325,7 @@ fn window(
     };
     json!({
         "start_beat":start,"end_beat":end,"sections":sections,
-        "starts":total,"starts_by_layer":layers,"starts_per_second":total as f64 * p.bpm / (60.*(end-start)),
+        "starts":total,"starts_by_layer":layers,"starts_per_second":density,
         "held":held,"state":state,"gate_coverage":coverage,
         "longest_rest_beats":before(gap.0,gap.1).then_some([gap.0,gap.1]),
         "layers_losing_attacks":lost,"pulse_drop":pulse_drop,"harmony":harmony,
@@ -315,10 +335,10 @@ fn window(
 
 pub(crate) fn report(path: &Path, mix: Option<&Path>) -> Result<Value, String> {
     let (p, revision) = snapshot(path)?;
-    let beat = 60. * RATE as f64 / p.bpm;
-    let frames = (p.beats * beat).round() as usize;
+    let clock = p.clock();
+    let frames = clock.frame(p.beats);
     let mut meter = mix
-        .map(|file| wav::Meter::open(file, frames + 4 * RATE))
+        .map(|file| wav::Meter::open(file, crate::audio::grid(&p).1))
         .transpose()?;
     let mut prev = Context {
         starts: 0,
@@ -333,12 +353,12 @@ pub(crate) fn report(path: &Path, mix: Option<&Path>) -> Result<Value, String> {
         let last = if end == frames {
             p.beats
         } else {
-            end as f64 / beat
+            clock.beat(end as f64)
         };
         let audio = meter.as_mut().map(|m| m.window(start, end));
         let mut row = window(
             &p,
-            start as f64 / beat,
+            clock.beat(start as f64),
             last,
             end - start == WINDOW,
             audio,
@@ -350,7 +370,7 @@ pub(crate) fn report(path: &Path, mix: Option<&Path>) -> Result<Value, String> {
     }
     Ok(json!({
         "revision":revision,"bpm":p.bpm,"window_s":4,"score_frames":frames,
-        "audio_alignment":mix.map(|_|"Duration and format checked; same origin and matching take assumed, not proven. Four-second tail excluded."),
+        "audio_alignment":mix.map(|_|if crate::audio::tail_seconds(&p)==0 {"Duration and format checked; same origin and matching take assumed, not proven. No tail."}else{"Duration and format checked; same origin and matching take assumed, not proven. Four-second tail excluded."}),
         "scope":"Unmuted score gates, not release tails or audible voice counts. Pitched sets exclude drums. No inferred root, mode or quality score.",
         "loudness":loudness,
         "bands":meter.as_ref().map(|m| json!({

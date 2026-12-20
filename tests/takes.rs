@@ -86,11 +86,19 @@ impl T {
                 if rel == ".phyzome-cache" {
                     continue;
                 }
-                if path.is_dir() {
+                let kind = path.symlink_metadata().unwrap().file_type();
+                if kind.is_dir() {
                     out.insert(rel + "/", vec![]);
                     walk(root, &path, out);
-                } else {
+                } else if kind.is_file() {
                     out.insert(rel, fs::read(&path).unwrap());
+                } else if kind.is_symlink() {
+                    let target = fs::read_link(&path).unwrap();
+                    let bytes = target.as_os_str().as_encoded_bytes().to_vec();
+                    out.insert(rel + "/link", bytes);
+                } else {
+                    // Record special entries without opening a FIFO for reading.
+                    out.insert(rel + "/special", vec![]);
                 }
             }
         }
@@ -119,6 +127,276 @@ impl T {
 
 fn gain(layer: &str, value: f64) -> Value {
     json!({"op":"set","layer":layer,"param":"gain","value":value})
+}
+
+#[test]
+fn summary_is_stable_in_score_order_and_includes_the_print_tail() {
+    let mut p = fixture();
+    p["layers"].as_array_mut().unwrap().swap(0, 2);
+    let t = T::new(&p);
+    let revision = t.revision();
+    let before = t.files();
+    // Eight beats at 90 bpm = 256,000 frames, plus four seconds at 48 kHz.
+    let expected = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "ok": true, "command": "summary", "summary_version": 1, "revision": revision,
+        "title": "Return", "bpm": 90.0, "beats": 8.0, "layers": ["low", "line", "bed"],
+        "sample_rate": 48_000, "duration_frames": 448_000,
+        "duration_seconds": 448_000.0 / 48_000.0, "active_take": null
+    });
+    let summary = || {
+        let out = common::phyzome(t.dir())
+            .args(["summary", "p"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    let bytes = summary();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    assert_eq!(summary(), bytes);
+    let schema = &t.ok(&["schema"])["outputs"]["summary"];
+    assert_eq!(schema["properties"]["summary_version"]["const"], 1);
+    assert_eq!(
+        schema["required"].as_array().unwrap().len(),
+        expected.as_object().unwrap().len()
+    );
+    for key in schema["required"].as_array().unwrap() {
+        assert!(expected.get(key.as_str().unwrap()).is_some());
+    }
+    assert_eq!(t.files(), before);
+}
+
+fn assert_selection(t: &T, current: &[&str], active: Option<&str>) -> Value {
+    let list = t.ok(&["take", "p", "list"]);
+    let summary = t.ok(&["summary", "p"]);
+    assert_eq!(list.get("active_take"), Some(&json!(active)));
+    assert_eq!(summary.get("active_take"), Some(&json!(active)));
+    let mut matches = Vec::new();
+    for take in list["takes"].as_array().unwrap() {
+        let name = take["name"].as_str().unwrap();
+        assert_eq!(take["active"], active == Some(name), "{name}");
+        assert_eq!(take["current"], current.contains(&name), "{name}");
+        if take["current"] == true {
+            matches.push(name);
+        }
+    }
+    assert_eq!(matches, current);
+    list
+}
+
+#[test]
+fn active_take_follows_each_revision_without_editing_history() {
+    let t = T::new(&fixture());
+    t.edit(gain("line", 0.3));
+    for name in ["a", "b", "c"] {
+        t.ok(&["take", "p", "save", name]);
+    }
+    let first = &["a", "b", "c"];
+    assert_selection(&t, first, Some("c"));
+    t.edit(gain("bed", 0.4));
+    assert_selection(&t, &[], None);
+    let second_revision = t.revision();
+    for name in ["d", "e"] {
+        t.ok(&["take", "p", "save", name]);
+    }
+    t.ok(&["undo", "p"]);
+    assert_selection(&t, first, Some("c"));
+
+    // Both undo and redo have entries. Selecting another byte match touches neither.
+    let history = t.history();
+    let err = t.refuse(&["take", "p", "restore", "b", "--if-match", &second_revision]);
+    assert!(err.contains("stale revision"), "{err}");
+    assert_selection(&t, first, Some("c"));
+    let selected = t.ok(&["take", "p", "restore", "b", "--if-match", &t.revision()]);
+    assert_eq!(selected["changed"], false);
+    assert_eq!(t.history(), history);
+    assert_selection(&t, first, Some("b"));
+    t.ok(&["redo", "p"]);
+    assert_selection(&t, &["d", "e"], Some("e"));
+    t.ok(&["undo", "p"]);
+    assert_selection(&t, first, Some("b"));
+    assert_eq!(t.ok(&["take", "p", "restore", "d"])["changed"], true);
+    assert_selection(&t, &["d", "e"], Some("d"));
+}
+
+fn assert_damaged_preference(t: &T, file: &str) {
+    let before = t.files();
+    let list = assert_selection(t, &[], None);
+    assert_eq!(list["takes"], json!([]));
+    assert_eq!(list["damaged"].as_array().unwrap().len(), 1);
+    assert_eq!(list["damaged"][0]["file"], file);
+    assert_eq!(t.files(), before);
+    for args in [
+        ["take", "p", "restore", "b"],
+        ["take", "p", "mix", r#"{"layers":{"line":"b"}}"#],
+    ] {
+        let err = t.refuse(&args);
+        if file == "B.json" {
+            assert!(err.contains("unknown take b"), "{err}");
+        }
+    }
+
+    // A valid byte match sorts after the rejected name. Neither lookup may pick b.
+    fs::copy(t.path("p"), t.path(".p.phyzome-takes/z.json")).unwrap();
+    let list = assert_selection(t, &["z"], Some("z"));
+    assert_eq!(list["damaged"][0]["file"], file);
+    fs::remove_file(t.path(".p.phyzome-takes/.active-v1")).unwrap();
+    assert_selection(t, &["z"], Some("z"));
+}
+
+#[test]
+fn case_only_rename_invalidates_the_preferred_take_with_folding_probe() {
+    use std::io::Write;
+
+    let t = T::new(&fixture());
+    t.ok(&["take", "p", "save", "b"]);
+    let dir = t.path(".p.phyzome-takes");
+    fs::rename(dir.join("b.json"), dir.join("intermediate")).unwrap();
+    fs::rename(dir.join("intermediate"), dir.join("B.json")).unwrap();
+    // Probe the actual takes directory, not the OS default. Keep the result
+    // visible in successful test logs even under libtest output capture.
+    let folding = dir.join("b.json").try_exists().unwrap();
+    if folding {
+        assert_eq!(t.take("b"), t.project());
+    }
+    // Written to stdout directly on purpose (see above): `println!` would be captured.
+    #[allow(clippy::explicit_write)]
+    writeln!(std::io::stdout(), "B.json resolves as b.json: {folding}").unwrap();
+    assert_damaged_preference(&t, "B.json");
+}
+
+fn assert_non_file_take(create: impl FnOnce(&Path)) {
+    let t = T::new(&fixture());
+    t.ok(&["take", "p", "save", "x"]);
+    let path = t.path(".p.phyzome-takes/x.json");
+    fs::rename(&path, t.path("original")).unwrap();
+    create(&path);
+    let before = t.files();
+    let list = assert_selection(&t, &[], None);
+    assert_eq!(list["takes"], json!([]));
+    assert_eq!(list["damaged"].as_array().unwrap().len(), 1);
+    assert_eq!(list["damaged"][0]["file"], "x.json");
+    assert_eq!(t.files(), before);
+    t.refuse(&["take", "p", "restore", "x"]);
+}
+
+#[test]
+fn directory_is_not_a_take() {
+    assert_non_file_take(|path| fs::create_dir(path).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_is_not_a_take() {
+    assert_non_file_take(|path| {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_to_identical_bytes_is_not_a_take() {
+    let t = T::new(&fixture());
+    t.ok(&["take", "p", "save", "b"]);
+    let path = t.path(".p.phyzome-takes/b.json");
+    fs::rename(&path, t.path("original")).unwrap();
+    std::os::unix::fs::symlink(t.path("original"), path).unwrap();
+    assert_eq!(t.take("b"), t.project());
+    assert_damaged_preference(&t, "b.json");
+}
+
+#[test]
+fn interrupted_selection_after_save_and_restore_can_be_repaired_without_edits() {
+    let t = T::new(&fixture());
+    let path = t.path(".p.phyzome-takes/.active-v1");
+    t.ok(&["take", "p", "save", "z"]);
+    for command in ["save", "restore"] {
+        if command == "restore" {
+            t.ok(&["take", "p", "restore", "z"]);
+            t.edit(gain("bed", 0.4));
+            t.ok(&["take", "p", "save", "other"]);
+        }
+        let stale = fs::read(&path).unwrap();
+        let result = t.ok(&["take", "p", command, "a"]);
+        if command == "restore" {
+            assert_eq!(result["changed"], true);
+        }
+        // The musical write landed, but publication of the preference did not.
+        fs::write(&path, &stale).unwrap();
+        let history = t.history();
+        assert_eq!(t.project(), t.take("a"));
+        assert_selection(&t, &["a", "z"], Some("z"));
+        assert_eq!(fs::read(&path).unwrap(), stale);
+        assert_eq!(t.ok(&["take", "p", "restore", "a"])["changed"], false);
+        assert_selection(&t, &["a", "z"], Some("a"));
+        assert_eq!(t.history(), history);
+    }
+}
+
+#[test]
+fn saving_after_deletion_prunes_only_the_missing_preference_from_a_full_map() {
+    let mut project = fixture();
+    let t = T::new(&project);
+    let dir = t.path(".p.phyzome-takes");
+    let mut save_revision = |i| {
+        let name = format!("t{i}");
+        project["title"] = json!(name);
+        fs::write(t.path("p"), project.to_string()).unwrap();
+        let saved = t.ok(&["take", "p", "save", &name]);
+        (saved["revision"].as_str().unwrap().to_owned(), name)
+    };
+    let preferences = || {
+        let bytes = fs::read(dir.join(".active-v1")).unwrap();
+        let metadata: Value = serde_json::from_slice(&bytes).unwrap();
+        metadata["phyzome_active_v1"].clone()
+    };
+    let mut expected: BTreeMap<_, _> = (0..64).map(&mut save_revision).collect();
+    assert_eq!(expected.len(), 64);
+    assert_eq!(preferences(), json!(expected));
+    fs::remove_file(dir.join("t31.json")).unwrap();
+    expected.retain(|_, name| name.as_str() != "t31");
+    let (revision, name) = save_revision(64);
+    expected.insert(revision, name);
+    assert_eq!(expected.len(), 64);
+    assert_eq!(preferences(), json!(expected));
+    assert_selection(&t, &["t64"], Some("t64"));
+}
+
+#[test]
+fn damaged_selection_cannot_clobber_a_project_or_take() {
+    let t = T::new(&fixture());
+    t.ok(&["take", "p", "save", "a"]);
+    t.edit(gain("bed", 0.4));
+    fs::write(t.path(".p.phyzome-takes/.active-v1"), b"unrelated").unwrap();
+    for args in [
+        &["summary", "p"][..],
+        &["take", "p", "list"],
+        &["take", "p", "save", "b"],
+        &["take", "p", "restore", "a"],
+    ] {
+        assert!(t.refuse(args).contains("invalid .active-v1"));
+    }
+}
+
+#[test]
+fn legacy_takes_choose_first_lexical_byte_match_without_migration() {
+    let t = T::new(&fixture());
+    let dir = t.path(".p.phyzome-takes");
+    fs::create_dir(&dir).unwrap();
+    for name in ["z.json", "b.json"] {
+        fs::copy(t.path("p"), dir.join(name)).unwrap();
+    }
+    // Same score but different bytes: not a candidate, even though it sorts first.
+    let pretty = serde_json::to_vec_pretty(&fixture()).unwrap();
+    fs::write(dir.join("a.json"), pretty).unwrap();
+    let before = t.files();
+    assert_selection(&t, &["b", "z"], Some("b"));
+    assert_eq!(t.files(), before);
 }
 
 #[test]
@@ -248,6 +526,21 @@ fn restore_is_one_guarded_reversible_edit() {
         t.run(&["redo", "p"]).unwrap_err()["error"],
         "nothing to redo"
     );
+}
+
+#[test]
+fn tempo_map_alone_makes_a_take_incompatible_until_undo() {
+    let t = T::new(&fixture());
+    t.ok(&["take", "p", "save", "flat"]);
+    t.edit(json!({"op":"tempo","bpm":90,"tempo_map":[{"beat":4,"bpm":120}]}));
+    let list = t.ok(&["take", "p", "list"]);
+    let flat = &list["takes"][0];
+    assert_eq!(flat["differs"]["project"], json!(["tempo_map"]));
+    assert_eq!(flat["mixable"], false);
+    let err = t.refuse(&["take", "p", "mix", r#"{"layers":{"line":"flat"}}"#]);
+    assert!(err.contains("its tempo_map differs"), "{err}");
+    t.ok(&["undo", "p"]);
+    assert_eq!(t.ok(&["take", "p", "list"])["takes"][0]["mixable"], true);
 }
 
 #[test]
@@ -669,6 +962,12 @@ fn ab_audition_writes_a_then_b_at_matched_loudness() {
     let matched = words(&t.path("matched.wav"));
     let b_start = m["b_start_frame"].as_u64().unwrap() as usize;
     let (half_a, half_b) = (&matched[..wa.len()], &matched[2 * b_start..]);
+    req["aligned"] = json!(true);
+    let pair = t.ok(&["audition", "p", "pair", &req.to_string()]);
+    assert_eq!(pair["difference_lu"], m["difference_lu"]);
+    assert!(pair.get("gap_frames").is_none());
+    assert!(words(&t.path("pair/A.wav")) == half_a);
+    assert!(words(&t.path("pair/B.wav")) == half_b);
     let (quiet, gained, source) = if loud == 0 {
         (half_b, half_a, &wa)
     } else {

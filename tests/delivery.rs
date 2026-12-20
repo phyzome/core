@@ -89,6 +89,329 @@ fn render(dir: &Path, env: &[(&str, &str)], out: &str) -> Vec<u8> {
 }
 
 #[test]
+fn tempo_map_continuous_excerpts_and_levels_match_the_print() {
+    for (map, start, end) in [
+        (json!([{"beat":1,"bpm":90}]), 24000, 56000),
+        (
+            json!([{"beat":0,"bpm":120,"curve":"ramp"},{"beat":4,"bpm":240}]),
+            21422,
+            38925,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let new = json!({"title":"Air","beats":4,"bpm":120,
+            "layers":[{"id":"air","voice":"round","space":0}]});
+        ok(dir, &["new", "p", &new.to_string()]);
+        let ops = json!([
+            {"op":"continuous","layer":"air","settings":{"color":"pink","seed":42}},
+            {"op":"lane","layer":"air","lane":{"param":"noise_lowpass_hz",
+                "points":[{"beat":0,"value":400},{"beat":2,"value":12000}]}},
+            {"op":"tempo","bpm":120,"tempo_map":map}
+        ]);
+        ok(dir, &["edit", "p", &ops.to_string()]);
+        let mix = render(dir, &[("PHYZOME_CACHE", "off")], "print");
+        let window = &mix[start * 6..end * 6];
+        assert!(window.iter().any(|&b| b != 0));
+        ok(
+            dir,
+            &["audition", "p", "part.wav", r#"{"start":1,"end":2}"#],
+        );
+        assert!(data(&dir.join("part.wav")) == window);
+        let preview = json!({"layer":"air","start":1,"end":2,"loops":1,"join_ms":0});
+        ok(dir, &["preview", "p", "loop.wav", &preview.to_string()]);
+        assert!(data(&dir.join("loop.wav")) == window);
+        deliver(
+            dir,
+            "cut.wav",
+            json!({"seconds":end as f64/RATE,"fade_seconds":0}),
+        );
+        assert!(data(&dir.join("cut.wav")) == mix[..end * 6]);
+
+        // A dry, untrimmed single layer differs only by PCM quantization.
+        let levels = ok(dir, &["levels", "p"]);
+        assert_eq!(levels["duration_frames"], mix.len() / 6);
+        let outline = levels["layers"][0]["outline"].as_array().unwrap();
+        let seconds = mix.chunks(48000 * 6);
+        assert_eq!(outline.len(), seconds.len());
+        for (bin, pcm) in outline.iter().zip(seconds) {
+            let peak = words(pcm).into_iter().map(i32::abs).max().unwrap();
+            assert!((bin["peak"].as_f64().unwrap() * 8388608. - f64::from(peak)).abs() <= 0.5);
+        }
+    }
+}
+
+#[test]
+fn tempo_map_one_score_tick_can_schedule_below_a_base_tick() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tick = 1. / 480.;
+    let new = json!({"title":"Tick","bpm":30,"beats":tick,
+        "layers":[{"id":"hit","voice":"pluck","space":0}]});
+    ok(dir, &["new", "p", &new.to_string()]);
+    let ops = json!([
+        {"op":"insert","layer":"hit","note":{"beat":0,"len":tick,"key":60,"vel":98}},
+        {"op":"tempo","bpm":30,"tempo_map":[{"beat":0.00001,"bpm":300}]}
+    ]);
+    ok(dir, &["edit", "p", &ops.to_string()]);
+    // 0.96 + (20 - 0.096) frames, versus 200 at the base tempo.
+    let cues = ok(dir, &["cues", "p"]);
+    assert_eq!(cues["score"]["frames"], 21);
+    assert_eq!(cues["layers"][0]["notes"][0]["end_frame"], 21);
+    let mix = render(dir, &[], "tiny");
+    assert_eq!(mix.len(), (21 + 192000) * 6);
+    assert!(mix[..21 * 6].iter().any(|&b| b != 0));
+}
+
+#[test]
+fn tempo_map_pattern_prints_score_notes_and_uses_mapped_attacks() {
+    for (map, start, end) in [
+        (json!([{"beat":1,"bpm":90}]), 56000, 88000),
+        (
+            json!([{"beat":0,"bpm":120,"curve":"ramp"},{"beat":4,"bpm":240}]),
+            38925,
+            53723,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let new = json!({"title":"Pulse","bpm":120,"beats":4,
+            "layers":[{"id":"hit","voice":"pluck","space":0,"gain":0}]});
+        ok(dir, &["new", "p", &new.to_string()]);
+        let ops = json!([
+            {"op":"tempo","bpm":120,"tempo_map":map},
+            {"op":"lane","layer":"hit","lane":{"param":"gain",
+                "points":[{"beat":0,"value":0},{"beat":2,"value":0.5}]}},
+            {"op":"pattern","pattern":{"layer":"hit","key":60,"start":2,"end":4,"step":1,"gate":1}}
+        ]);
+        ok(dir, &["edit", "p", &ops.to_string()]);
+        let cues = ok(dir, &["cues", "p"]);
+        assert_eq!(cues["layers"][0]["audible"], true);
+        let notes = &cues["layers"][0]["notes"];
+        assert_eq!(notes[0]["frame"], start);
+        assert_eq!(notes[0]["end_frame"], end);
+        assert_eq!(notes[1]["frame"], end);
+        let req = json!({"seconds":3,"land":"note","tolerance_ms":0.1,
+            "markers":[{"id":"attack","at":start as f64 / RATE}]});
+        let fit = ok(dir, &["fit", "p", &req.to_string()]);
+        assert!(
+            fit["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == "attack" && c["pass"] == true)
+        );
+        let mix = render(dir, &[("PHYZOME_CACHE", "off")], "pattern");
+        assert!(mix[..start * 6].iter().all(|&b| b == 0));
+        assert!(mix[start * 6..(start + 2) * 6].iter().any(|&b| b != 0));
+    }
+}
+
+#[test]
+fn tempo_map_print_cues_fit_and_undo_agree() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let new = json!({"title":"Mapped","bpm":120,"beats":8,"layers":[{"id":"hit","voice":"pluck","space":0}]});
+    ok(dir, &["new", "p", &new.to_string()]);
+    let insert = json!({"op":"insert","layer":"hit","note":{"beat":3.5,"len":1,"key":60,"vel":98}});
+    ok(dir, &["edit", "p", &insert.to_string()]);
+    let bytes = || fs::read(dir.join("p")).unwrap();
+    let original = bytes();
+    let project: Value = serde_json::from_slice(&original).unwrap();
+    assert!(project.get("tempo_map").is_none());
+    let flat = render(dir, &[("PHYZOME_CACHE", "off")], "flat");
+    let edit = |map: Value| json!({"op":"tempo","bpm":120,"tempo_map":map}).to_string();
+    let same = edit(json!([{"beat":0,"bpm":120},{"beat":4,"bpm":120},{"beat":8,"bpm":120}]));
+    ok(dir, &["edit", "p", &same]);
+    assert!(flat == render(dir, &[("PHYZOME_CACHE", "off")], "same"));
+    assert!(
+        fs::read(dir.join("flat/mix.wav")).unwrap() == fs::read(dir.join("same/mix.wav")).unwrap()
+    );
+    ok(dir, &["undo", "p"]);
+    assert_eq!(original, bytes());
+
+    let step = edit(json!([{"beat":4,"bpm":90}]));
+    ok(dir, &["edit", "p", &step]);
+    let mapped = bytes();
+    ok(dir, &["edit", "p", &step]);
+    // The invalid intermediate map cannot be repaired by the second edit.
+    let batch = json!([
+        {"op":"tempo","bpm":120,"tempo_map":[{"beat":9,"bpm":90}]},
+        {"op":"tempo","bpm":120}
+    ]);
+    run(dir, &[], &["edit", "p", &batch.to_string()]).unwrap_err();
+    assert_eq!(mapped, bytes());
+    ok(dir, &["undo", "p"]);
+    assert_eq!(original, bytes());
+    ok(dir, &["redo", "p"]);
+    assert_eq!(mapped, bytes());
+    let cues = ok(dir, &["cues", "p"]);
+    assert_eq!(cues["score"]["frames"], 224000);
+    let n = &cues["layers"][0]["notes"][0];
+    assert_eq!(n["frame"], 84000);
+    assert_eq!(n["end_frame"], 112000);
+    let events = |seek| {
+        let req = json!({"beats_per_bar":4,"export":{"seek_frame":seek,"offset_frames":-100}});
+        ok(dir, &["cues", "p", &req.to_string()])["export"]["events"].clone()
+    };
+    assert_eq!(
+        events(84000),
+        json!([{"kind":"note","layer":"hit","index":0,"key":60,"vel":98,
+            "absolute_frame":84000,"frame":-100,"end_frame":27900}])
+    );
+    assert_eq!(events(83999)[0]["frame"], -99);
+    // The gate remains open, but a seek must not retrigger its attack.
+    assert_eq!(events(84001), json!([]));
+    assert_eq!(events(416000), json!([]));
+    let part = ok(
+        dir,
+        &["audition", "p", "part.wav", r#"{"start":3.5,"end":4.5}"#],
+    );
+    assert_eq!(part["frames"], 28000);
+    let req = json!({"seconds":6,"tolerance_ms":1,"markers":[{"id":"five","at":128000./RATE}]});
+    let fit = ok(dir, &["fit", "p", &req.to_string()]);
+    assert_eq!(fit["tempo_map"], cues["tempo_map"]);
+    assert_eq!(fit["tempo_map"][0]["bpm"], 90.);
+    let length = &fit["checks"][0];
+    assert_eq!(length["check"], "length");
+    assert_eq!(length["score_frames"], 224000);
+    assert_eq!(length["print_frames"], 416000);
+    assert_eq!(length["frames"], 288000);
+    assert_eq!(length["score_covers_target"], false);
+    assert_eq!(length["pass"], true);
+    assert!(
+        fit["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "five" && c["pass"] == true)
+    );
+    assert_eq!(mapped, bytes());
+    let ramp = json!([
+        {"op":"tempo","bpm":120,"tempo_map":[{"beat":0,"bpm":120,"curve":"ramp"},{"beat":4,"bpm":240}]},
+        {"op":"modify","layer":"hit","index":0,"note":{"beat":3.5009,"len":1,"key":60,"vel":98}}
+    ]);
+    ok(dir, &["edit", "p", &ramp.to_string()]);
+    let ramp_bytes = bytes();
+    let cues = ok(dir, &["cues", "p"]);
+    assert_eq!(cues["beats"][2]["frame"], 38925);
+    assert_eq!(cues["beats"][4]["frame"], 66542);
+    assert_eq!(cues["score"]["frames"], 114542);
+    let mix = render(dir, &[], "ramp");
+    let midi = fs::read(dir.join("ramp/song.mid")).unwrap();
+    let smf = midly::Smf::parse(&midi).unwrap();
+    let mut note_tick = 0;
+    for event in &smf.tracks[1] {
+        note_tick += u64::from(event.delta.as_int());
+        if matches!(
+            event.kind,
+            midly::TrackEventKind::Midi {
+                message: midly::MidiMessage::NoteOn { .. },
+                ..
+            }
+        ) {
+            break;
+        }
+    }
+    assert_eq!(note_tick, 1680);
+    let mut micros = 0_u64;
+    let mut elapsed = 0_u64;
+    let mut tick = 0;
+    let mut note_elapsed = 0;
+    for event in &smf.tracks[0] {
+        let delta = u64::from(event.delta.as_int());
+        note_elapsed += micros * delta.min(note_tick.saturating_sub(tick));
+        elapsed += micros * delta;
+        tick += delta;
+        if let midly::TrackEventKind::Meta(midly::MetaMessage::Tempo(us)) = event.kind {
+            micros = u64::from(us.as_int());
+        }
+    }
+    // The off-grid note rounds to beat 3.5. Check the conductor there,
+    // independently of the score endpoint and the original WAV onset.
+    let midi_onset = note_elapsed as f64 * RATE / 480e6;
+    assert!((midi_onset - 96000. * (3.5_f64 / 4.).ln_1p()).abs() < 0.5);
+    assert_eq!((elapsed as f64 * RATE / 480e6).round(), 114542.);
+    assert!(phyzome::midi::decode(&midi).is_err());
+    assert_eq!(mix.len(), (114542 + 192000) * 6);
+    // Off the MIDI grid: rounding to ticks first would start 12 frames early.
+    let onset = (96000. * (3.5009_f64 / 4.).ln_1p()).round() as usize;
+    assert_eq!(cues["layers"][0]["notes"][0]["frame"], onset);
+    let request = json!({"beats_per_bar":4,"export":{"seek_frame":38925,"offset_frames":100}});
+    let export = ok(dir, &["cues", "p", &request.to_string()]);
+    let event = &export["export"]["events"][0];
+    assert_eq!(event["absolute_frame"], onset);
+    assert_eq!(event["frame"], onset - 38925 + 100);
+    assert!(mix[..onset * 6].iter().all(|&x| x == 0));
+    assert!(mix[onset * 6..(onset + 2) * 6].iter().any(|&x| x != 0));
+    assert!(mix == data(&dir.join("ramp/stems/hit.wav")));
+    ok(
+        dir,
+        &["audition", "p", "note.wav", r#"{"start":2,"end":5}"#],
+    );
+    assert!(data(&dir.join("note.wav")) == mix[38925 * 6..78542 * 6]);
+    assert!(mix == render(dir, &[("PHYZOME_CACHE", "off")], "repeat"));
+    ok(dir, &["undo", "p"]);
+    assert_eq!(mapped, bytes());
+    ok(dir, &["redo", "p"]);
+    assert_eq!(ramp_bytes, bytes());
+    ok(dir, &["undo", "p"]);
+    let proposal = ok(
+        dir,
+        &["fit", r#"{"seconds":6,"bpm_min":120,"bpm_max":120}"#],
+    );
+    assert_eq!(proposal["candidates"][0]["score_beats"], 12.);
+    assert_eq!(mapped, bytes());
+    let clear = json!({"op":"tempo","bpm":proposal["candidates"][0]["bpm"]});
+    ok(dir, &["edit", "p", &clear.to_string()]);
+    assert_eq!(original, bytes());
+    ok(dir, &["undo", "p"]);
+    assert_eq!(mapped, bytes());
+    ok(dir, &["undo", "p"]);
+    assert_eq!(original, bytes());
+}
+
+#[test]
+fn tempo_map_rejects_bad_points_duration_and_locked_edits_atomically() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let new =
+        json!({"title":"Bounds","bpm":120,"beats":100,"layers":[{"id":"hit","voice":"pluck"}]});
+    ok(dir, &["new", "p", &new.to_string()]);
+    let reject = |map| {
+        let before = fs::read(dir.join("p")).unwrap();
+        let op = json!({"op":"tempo","bpm":120,"tempo_map":map});
+        run(dir, &[], &["edit", "p", &op.to_string()]).unwrap_err();
+        assert_eq!(before, fs::read(dir.join("p")).unwrap());
+    };
+    for map in [
+        json!(null),
+        json!([{"beat":1,"bpm":120,"curve":"smooth"}]),
+        json!([{"beat":1,"bpm":120,"typo":1}]),
+        json!([{"beat":-1,"bpm":120}]),
+        json!([{"beat":1,"bpm":29}]),
+        json!(
+            (0..129)
+                .map(|i| json!({"beat":i as f64 / 2.,"bpm":120}))
+                .collect::<Vec<_>>()
+        ),
+        json!([{"beat":0,"bpm":90}]),
+        json!([{"beat":0,"bpm":120,"curve":"ramp"},{"beat":0,"bpm":120}]),
+        json!([{"beat":1,"bpm":30}]),
+        json!([{"beat":101,"bpm":90}]),
+        json!([{"beat":1,"bpm":301}]),
+        json!([{"beat":1,"bpm":120,"curve":"ramp"}]),
+        json!([{"beat":1,"bpm":100},{"beat":1,"bpm":120}]),
+        json!([{"beat":2,"bpm":100},{"beat":1,"bpm":120}]),
+    ] {
+        reject(map);
+    }
+    let lock = json!({"op":"lock","lock":{"id":"keep","kind":"layer","layer":"hit"}});
+    ok(dir, &["edit", "p", &lock.to_string()]);
+    reject(json!([{"beat":4,"bpm":90}]));
+}
+
+#[test]
 fn fit_json_proposes_tempos_on_stdout_only() {
     let temp = tempfile::tempdir().unwrap();
     let req = json!({"seconds": 30, "markers": [{"id": "a", "at": 4.2}, {"id": "b", "at": 9.5},
@@ -112,6 +435,164 @@ fn fit_json_proposes_tempos_on_stdout_only() {
     assert!(err["error"].as_str().unwrap().contains("need a score"));
     // Nothing was written.
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn video_offsets_cue_positions_without_changing_pcm() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let new = json!({"title":"Cut","beats":5,"bpm":90,
+        "layers":[{"id":"bass","voice":"round"}]});
+    ok(dir, &["new", "p", &new.to_string()]);
+    let ops = json!([
+        {"op":"section","section":{"id":"intro","start":0,"end":2}},
+        {"op":"insert","layer":"bass","note":{"beat":1,"len":1,"key":48,"vel":80}}
+    ]);
+    ok(dir, &["edit", "p", &ops.to_string()]);
+    let before = ok(dir, &["cues", "p"]);
+    let uncached = &[("PHYZOME_CACHE", "off")];
+    let mix = render(dir, uncached, "before");
+    assert!(mix.iter().any(|&byte| byte != 0));
+
+    let video = json!({"op":"video","path":"video/clip.mp4","offset_ms":250});
+    ok(dir, &["edit", "p", &video.to_string()]);
+    let after = ok(dir, &["cues", "p"]);
+    // At 90 BPM one beat is 32,000 frames, or 666 2/3 ms, floored to 666.
+    for (pointer, frame, seek) in [
+        ("/beats/1", 32_000, 916),
+        ("/bars/1", 128_000, 2916),
+        ("/sections/0/start", 0, 250),
+        ("/sections/0/end", 64_000, 1583),
+        ("/layers/0/notes/0", 32_000, 916),
+    ] {
+        let original = before.pointer(pointer).unwrap();
+        assert_eq!(original["frame"], frame, "{pointer}");
+        assert!(original.get("video_ms").is_none(), "{pointer}");
+        let position = after.pointer(pointer).unwrap();
+        assert_eq!(position["frame"], frame, "{pointer}");
+        assert_eq!(position["video_ms"], seek, "{pointer}");
+    }
+    assert!(mix == render(dir, uncached, "after"));
+}
+
+#[test]
+fn cue_ties_use_resume_frame_then_layer_order_then_index_even_when_muted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // Import a synthetic print, then put the earlier clip second so sorting
+    // by its original start would break both tie rules.
+    score(dir);
+    ok(dir, &["render", "p", "print"]);
+    let asset = ok(dir, &["audio", "import", "p", "print/mix.wav"]);
+    let clip = |beat| {
+        json!({
+            "source":asset["source"], "converted":asset["converted"],
+            "beat":beat, "to":0.5
+        })
+    };
+    let mut score = json!({
+        "version":1,"title":"Ties","bpm":120,"beats":2,"seed":17,
+        "layers":[
+            {"id":"keys","voice":"velvet","gain":1,"pan":0,"space":0,"tone":0.5,
+             "mute":true,"automation":[],"notes":[
+                {"beat":1,"len":0.25,"key":67,"vel":80},
+                {"beat":1,"len":0.5,"key":60,"vel":90}
+             ]},
+            {"id":"audio","voice":"audio","gain":1,"pan":0,"space":0,"tone":0.5,
+             "mute":false,"notes":[],"automation":[],"clips":[clip(1.0),clip(0.5)]}
+        ]
+    });
+    let path = dir.join("p");
+    fs::write(&path, score.to_string()).unwrap();
+    let req = r#"{"beats_per_bar":4,"export":{"seek_frame":24000,"offset_frames":-10}}"#;
+    let sheet = ok(dir, &["cues", "p", req]);
+    assert_eq!(sheet["layers"][0]["audible"], false);
+    assert_eq!(
+        sheet["export"]["events"],
+        json!([
+            {"kind":"note","layer":"keys","index":0,"absolute_frame":24000,
+             "frame":-10,"end_frame":5990,"key":67,"vel":80},
+            {"kind":"note","layer":"keys","index":1,"absolute_frame":24000,
+             "frame":-10,"end_frame":11990,"key":60,"vel":90},
+            {"kind":"clip","layer":"audio","index":0,"absolute_frame":24000,
+             "frame":-10,"end_frame":23990,"trim_frames":0},
+            {"kind":"clip","layer":"audio","index":1,"absolute_frame":12000,
+             "frame":-10,"end_frame":11990,"trim_frames":12000}
+        ])
+    );
+
+    // An empty span is invalid both before and at its onset.
+    score["layers"][1]["clips"][0]["to"] = json!(0);
+    fs::write(&path, score.to_string()).unwrap();
+    for request in [r#"{"beats_per_bar":4,"export":{}}"#, req] {
+        let err = run(dir, &[], &["cues", "p", request]).unwrap_err();
+        let message = err["error"].as_str().unwrap();
+        assert!(message.contains("at least one frame"), "{message}");
+    }
+}
+
+#[test]
+fn cue_export_reads_a_051_score_directly_and_survives_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    common::copy_score(dir, "ensemble", "p");
+    let bytes = || fs::read(dir.join("p")).unwrap();
+    let original = bytes();
+    // Same ensemble blob as PHYZOME 0.5.1 (b4a3550), score format 1.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&original).unwrap()["version"],
+        1
+    );
+    let output = common::phyzome(dir).args(["cues", "p"]).output().unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    // BLAKE3 of b4a3550's `phyzome cues tests/scores/ensemble.json`
+    // stdout, including the newline. Only the CLI version should differ.
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    let version = format!(r#""version":"{}""#, env!("CARGO_PKG_VERSION"));
+    let normalized = text.replacen(&version, r#""version":"0.5.1""#, 1);
+    assert_eq!(
+        blake3::hash(normalized.as_bytes()).to_hex().as_str(),
+        "b2d4ed3532c0632c443bd139a93225c167d6a5f56ee6a184128c6d4b9a31aec5"
+    );
+    let plain: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plain["version"], env!("CARGO_PKG_VERSION"));
+    let export = || ok(dir, &["cues", "p", r#"{"beats_per_bar":4,"export":{}}"#]);
+    let mut sheet = export();
+    let events = sheet.as_object_mut().unwrap().remove("export").unwrap();
+    assert_eq!(sheet, plain);
+    assert_eq!(
+        events["revision"],
+        blake3::hash(&original).to_hex().as_str()
+    );
+    assert_eq!(events["revision"], ok(dir, &["watch", "p"])["revision"]);
+    let rows = events["events"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .map(|e| e["frame"].as_u64().unwrap())
+            .is_sorted()
+    );
+    for bad in [
+        "null",
+        "[]",
+        r#"{"seek_frame":-1}"#,
+        r#"{"seek_frame":9999999}"#,
+        r#"{"offset_frames":2147483648}"#,
+        r#"{"offset_frames":0,"offset_frames":1}"#,
+        r#"{"seek":0}"#,
+    ] {
+        let req = format!(r#"{{"beats_per_bar":4,"export":{bad}}}"#);
+        run(dir, &[], &["cues", "p", &req]).unwrap_err();
+    }
+    assert_eq!(bytes(), original);
+    let video = r#"{"op":"video","path":"cut.mov","offset_ms":-250}"#;
+    ok(dir, &["edit", "p", video]);
+    let changed = export();
+    assert_ne!(changed["export"]["revision"], events["revision"]);
+    assert_eq!(changed["export"]["events"], events["events"]);
+    ok(dir, &["undo", "p"]);
+    assert_eq!(bytes(), original);
+    assert_eq!(export()["export"], events);
 }
 
 #[test]

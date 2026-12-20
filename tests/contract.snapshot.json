@@ -1,5 +1,6 @@
 {
   "commands": [
+    "audio",
     "--version",
     "help",
     "skill",
@@ -18,6 +19,10 @@
     "cues",
     "deliver",
     "inspect",
+    "summary",
+    "watch",
+    "transport",
+    "levels",
     "diff",
     "edit",
     "undo",
@@ -120,6 +125,203 @@
       },
       "stdout": "json"
     },
+    "audio import PROJECT.json SOURCE.wav | audio import print/mix.wav | #0": {
+      "exit": 0,
+      "keys": {
+        "action": "string",
+        "command": "string",
+        "converted": "string",
+        "frames": "number",
+        "length_seconds": "number",
+        "ok": "boolean",
+        "sample_rate": "number",
+        "source": "string",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
+    "audio pitch SOURCE.wav | audio pitch print/mix.wav | #0": {
+      "exit": 0,
+      "keys": {
+        "action": "string",
+        "command": "string",
+        "frames": "number",
+        "notes": {
+          "[]": {
+            "cents": "number",
+            "confidence": "number",
+            "end_frame": "number",
+            "end_seconds": "number",
+            "hz": "number",
+            "key": "number",
+            "midi": "number",
+            "start_frame": "number",
+            "start_seconds": "number"
+          }
+        },
+        "observations": {
+          "[]": {
+            "cents": "null|number",
+            "confidence": "number",
+            "end_frame": "number",
+            "end_seconds": "number",
+            "hz": "null|number",
+            "key": "null|number",
+            "midi": "null|number",
+            "start_frame": "number",
+            "start_seconds": "number"
+          }
+        },
+        "ok": "boolean",
+        "pitch_version": "number",
+        "sample_rate": "number",
+        "source": "string",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
+    "audio probe SOURCE.wav | audio probe print/mix.wav | #0": {
+      "exit": 0,
+      "keys": {
+        "action": "string",
+        "channels": "number",
+        "command": "string",
+        "integrated_lufs": "number",
+        "leading_silence_seconds": "number",
+        "length_seconds": "number",
+        "loudness_windows": {
+          "[]": {
+            "end_seconds": "number",
+            "integrated_lufs": "null|number",
+            "rms_dbfs": "number",
+            "start_seconds": "number"
+          }
+        },
+        "ok": "boolean",
+        "onsets_seconds": {
+          "[]": "number"
+        },
+        "peak_dbfs": "number",
+        "sample_rate": "number",
+        "trailing_silence_seconds": "number",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
+    "audio slices SOURCE.wav | audio slices print/mix.wav | #0": {
+      "exit": 0,
+      "keys": {
+        "action": "string",
+        "analysis_frames": "number",
+        "analysis_rate": "number",
+        "command": "string",
+        "cuts": {
+          "[]": {
+            "confidence": "number",
+            "end_frame": "number",
+            "end_seconds": "number",
+            "fade_in_frames": "number",
+            "fade_out_frames": "number",
+            "reason": "string",
+            "start_frame": "number",
+            "start_seconds": "number"
+          }
+        },
+        "frames": "number",
+        "loops": {
+          "[]": "empty"
+        },
+        "ok": "boolean",
+        "regions": {
+          "[]": {
+            "confidence": "number",
+            "end_frame": "number",
+            "end_seconds": "number",
+            "kind": "string",
+            "reason": "string",
+            "start_frame": "number",
+            "start_seconds": "number"
+          }
+        },
+        "sample_rate": "number",
+        "slices_version": "number",
+        "source": "string",
+        "tone": {
+          "[]": {
+            "cents": "number",
+            "confidence": "number",
+            "end_frame": "number",
+            "end_seconds": "number",
+            "hz": "number",
+            "midi": "number",
+            "reason": "string",
+            "start_frame": "number",
+            "start_seconds": "number"
+          }
+        },
+        "transients": {
+          "[]": {
+            "confidence": "number",
+            "frame": "number"
+          }
+        },
+        "version": "string"
+      },
+      "stdout": "json"
+    },
+    "audio snap SOURCE.wav JSON | audio snap print/mix.wav | #0": {
+      "exit": 0,
+      "keys": {
+        "action": "string",
+        "command": "string",
+        "correction_cents": {
+          "[]": "number"
+        },
+        "frames": "number",
+        "notes": {
+          "[]": {
+            "cents": "number",
+            "confidence": "number",
+            "end_frame": "number",
+            "end_seconds": "number",
+            "hz": "number",
+            "key": "number",
+            "midi": "number",
+            "start_frame": "number",
+            "start_seconds": "number"
+          }
+        },
+        "observations": {
+          "[]": {
+            "cents": "null|number",
+            "confidence": "number",
+            "end_frame": "number",
+            "end_seconds": "number",
+            "hz": "null|number",
+            "key": "null|number",
+            "midi": "null|number",
+            "start_frame": "number",
+            "start_seconds": "number",
+            "target_key": "null|number"
+          }
+        },
+        "ok": "boolean",
+        "options": {
+          "hysteresis_cents": "number",
+          "max_cents": "number",
+          "retune_ms": "number",
+          "root": "number",
+          "scale": "string",
+          "strength": "number",
+          "vibrato": "number"
+        },
+        "pitch_version": "number",
+        "sample_rate": "number",
+        "source": "string",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
     "audition FILE OUT.wav JSON | audition a.wav | #0": {
       "exit": 0,
       "keys": {
@@ -135,13 +337,16 @@
         },
         "ok": "boolean",
         "print_frames": "number",
+        "render_id": "string",
         "reused": {
           "[]": "string"
         },
+        "revision": "string",
         "seconds": "number",
         "silent": {
           "[]": "empty"
         },
+        "source_version": "string",
         "start": "number",
         "start_frame": "number",
         "synthesized": {
@@ -168,13 +373,16 @@
         },
         "ok": "boolean",
         "print_frames": "number",
+        "render_id": "string",
         "reused": {
           "[]": "string"
         },
+        "revision": "string",
         "seconds": "number",
         "silent": {
           "[]": "empty"
         },
+        "source_version": "string",
         "start": "number",
         "start_frame": "number",
         "synthesized": {
@@ -1291,6 +1499,38 @@
       },
       "stdout": "json"
     },
+    "levels FILE | levels | #0": {
+      "exit": 0,
+      "keys": {
+        "command": "string",
+        "duration_frames": "number",
+        "duration_seconds": "number",
+        "layers": {
+          "[]": {
+            "gain": "number",
+            "gain_db": "number",
+            "id": "string",
+            "mute": "boolean",
+            "outline": {
+              "[]": {
+                "frames": "number",
+                "peak": "number",
+                "peak_dbfs": "number|string",
+                "seconds": "number",
+                "start_frame": "number",
+                "start_seconds": "number"
+              }
+            }
+          }
+        },
+        "levels_version": "number",
+        "ok": "boolean",
+        "revision": "string",
+        "sample_rate": "number",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
     "licences | licences | #0": {
       "exit": 0,
       "stdout": "markdown"
@@ -1320,14 +1560,20 @@
         "command": "string",
         "deliver": "object",
         "discovery": "object",
+        "levels": "object",
         "memory": "object",
         "ok": "boolean",
         "pattern": "object",
+        "pitch": "object",
         "preview": "object",
         "recipes": "object",
+        "slices": "object",
+        "snap": "object",
         "takes": "object",
         "timing": "object",
-        "version": "string"
+        "transport": "object",
+        "version": "string",
+        "watch": "object"
       },
       "stdout": "json"
     },
@@ -1423,6 +1669,7 @@
       "keys": {
         "about": "object",
         "command": "string",
+        "controls": "array",
         "curves": "array",
         "limits": "object",
         "ok": "boolean",
@@ -1846,6 +2093,7 @@
         "names": "array",
         "notes": "array",
         "ok": "boolean",
+        "outputs": "object",
         "version": "string"
       },
       "stdout": "json"
@@ -1947,9 +2195,31 @@
       },
       "stdout": "json"
     },
+    "summary FILE | summary | #0": {
+      "exit": 0,
+      "keys": {
+        "active_take": "null",
+        "beats": "number",
+        "bpm": "number",
+        "command": "string",
+        "duration_frames": "number",
+        "duration_seconds": "number",
+        "layers": {
+          "[]": "string"
+        },
+        "ok": "boolean",
+        "revision": "string",
+        "sample_rate": "number",
+        "summary_version": "number",
+        "title": "string",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
     "take FILE list | take list | #0": {
       "exit": 0,
       "keys": {
+        "active_take": "string",
         "command": "string",
         "damaged": {
           "[]": "empty"
@@ -1965,6 +2235,7 @@
         "revision": "string",
         "takes": {
           "[]": {
+            "active": "boolean",
             "beats": "number",
             "bpm": "number",
             "bytes": "number",
@@ -2073,6 +2344,46 @@
       },
       "stdout": "json"
     },
+    "transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME] | transport play RENDER_ID TOKEN 0 | #0": {
+      "exit": 0,
+      "keys": {
+        "command": "string",
+        "cursor": "string",
+        "elapsed_frames": "number",
+        "elapsed_seconds": "number",
+        "ok": "boolean",
+        "playing": "boolean",
+        "render_id": "string",
+        "revision": "string",
+        "sample_rate": "number",
+        "token": "string",
+        "total_frames": "number",
+        "total_seconds": "number",
+        "transport_version": "number",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
+    "transport FILE prepare OUT.wav | transport prepare cached.wav | #0": {
+      "exit": 0,
+      "keys": {
+        "command": "string",
+        "cursor": "string",
+        "elapsed_frames": "number",
+        "elapsed_seconds": "number",
+        "ok": "boolean",
+        "playing": "boolean",
+        "render_id": "string",
+        "revision": "string",
+        "sample_rate": "number",
+        "token": "string",
+        "total_frames": "number",
+        "total_seconds": "number",
+        "transport_version": "number",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
     "undo FILE [--if-match HASH] | undo | #0": {
       "exit": 0,
       "keys": {
@@ -2082,6 +2393,22 @@
         "ok": "boolean",
         "revision": "string",
         "version": "string"
+      },
+      "stdout": "json"
+    },
+    "watch FILE [--since CURSOR] | watch | #0": {
+      "exit": 0,
+      "keys": {
+        "command": "string",
+        "cursor": "string",
+        "events": {
+          "[]": "empty"
+        },
+        "ok": "boolean",
+        "resync": "boolean",
+        "revision": "string",
+        "version": "string",
+        "watch_version": "number"
       },
       "stdout": "json"
     }
@@ -2122,6 +2449,11 @@
     "cues FILE [JSON]",
     "deliver FILE OUT.wav JSON",
     "inspect FILE [--revision]",
+    "summary FILE",
+    "watch FILE [--since CURSOR]",
+    "transport FILE prepare OUT.wav",
+    "transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME]",
+    "levels FILE",
     "diff FILE JSON",
     "edit FILE JSON [--if-match HASH]",
     "undo FILE [--if-match HASH]",
@@ -2133,7 +2465,12 @@
     "render FILE DIR",
     "midi FILE MIDI",
     "import MIDI FILE",
-    "cache status|clear"
+    "cache status|clear",
+    "audio probe SOURCE.wav",
+    "audio pitch SOURCE.wav",
+    "audio slices SOURCE.wav",
+    "audio snap SOURCE.wav JSON",
+    "audio import PROJECT.json SOURCE.wav"
   ],
-  "version_line": "0.5"
+  "version_line": "0.6"
 }

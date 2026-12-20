@@ -89,6 +89,11 @@ fn original_voice_order_and_cc_survive_fx_and_unity_performance_controls() {
         if let Some(s) = l.synth {
             l.performance = Some(Performance::default());
             l.lanes.extend([
+                lane(Param::PitchSemitones, 0., 0.),
+                lane(Param::AmDepth, 0., 0.),
+                lane(Param::RingMix, 0., 0.),
+                lane(Param::FmIndex, 0., 0.),
+                lane(Param::ModRatio, 16., 16.),
                 lane(Param::LfoHz, s.lfo_hz, s.lfo_hz),
                 lane(Param::DetuneCents, s.detune_cents, s.detune_cents),
                 lane(Param::Tone, l.tone, l.tone),
@@ -108,11 +113,15 @@ fn every_held_control_changes_the_current_voice_only_from_the_edit() {
                 Param::DetuneCents => (0., 30.),
                 Param::CutoffHz => (35., 16000.),
                 Param::LfoHz => (0.01, 12.),
+                Param::ModRatio => (0.25, 16.),
                 _ => (0., 1.),
             };
             l.lanes = vec![lane(param, a, a)];
+            if param == Param::ModRatio {
+                l.lanes.push(lane(Param::RingMix, 1., 1.));
+            }
             let flat = dry(&l);
-            l.lanes = vec![lane(param, a, b)];
+            l.lanes[0] = lane(param, a, b);
             let moved = dry(&l);
             assert!(flat[..BEAT / 2] == moved[..BEAT / 2], "{name} {param:?}");
             assert!(
@@ -417,6 +426,263 @@ fn clean_center_has_no_pitch_modulation_and_no_detuned_side_or_sub() {
 }
 
 #[test]
+fn gear_long_render_against_integer_frame_oracle() {
+    use std::f64::consts::TAU;
+    assert_eq!(RATE, 48_000);
+    let mut l = layer("poly");
+    l.performance = Some(Performance {
+        gear_num: 7,
+        gear_den: 3,
+        gear_phase: 0.125,
+        gear_mix: 1.,
+        ..Performance::default()
+    });
+    let c = Controls::new(&l);
+    let gate = 120 * 48_000;
+    let mut voice = Voice::new(&note(0., 1., 69), gate, 42, &c);
+    let mut worst = 0_f64;
+    let mut drift = 0_f64;
+    let mut control = 0_f64;
+    let now = std::time::Instant::now();
+    for i in 0..gate {
+        let mut frame = [0.; 2];
+        voice.tick(&mut frame, i, 0.5, &c);
+        let n = (i + 1) as u64;
+        let master = (n * 440 % 48_000) as f64 / 48_000.;
+        let slave = (n * 440 * 7 % 144_000) as f64 / 144_000. + 0.125;
+        let (a, b) = voice.gear.phases(&c.p);
+        for delta in [a - master, b - slave] {
+            drift = drift.max((delta - delta.round()).abs());
+        }
+        let gain = 0.32 * (98. / 127.) * f64::from(c.amp.at(i, gate));
+        let pair = |s| gain * 0.5 * ((TAU * master).sin() + f64::sin(TAU * s));
+        let expected = pair(slave);
+        assert_eq!(frame[0], frame[1]);
+        worst = worst.max((f64::from(frame[0]) - expected).abs());
+        // Negative control: even an f64 clock drifts at rounded f32 Hz.
+        let free = n as f64 * f64::from(440_f32 * 7. / 3.) / 48_000. + 0.125;
+        control = control.max((pair(free) - expected).abs());
+    }
+    println!(
+        "120s 7:3 max drift {drift:e} cycles, sample error {worst:e}, free {control:e}, {:?}",
+        now.elapsed()
+    );
+    assert!(drift < 1e-14 && worst < 1e-7 && control > 1e-3);
+}
+
+#[test]
+fn gear_silent_settings_preserve_locked_bass_and_high_ratios_do_not_fold() {
+    let mut l = layer("round");
+    let original = dry(&l);
+    let mut p = Performance {
+        gear_num: 16,
+        gear_phase: 0.25,
+        ..Performance::default()
+    };
+    l.performance = Some(p);
+    assert!(original == dry(&l));
+    p.gear_mix = 1.;
+    l.performance = Some(p);
+    let linked = dry(&l);
+    assert!(linked != original && linked.iter().all(|f| f[0] == f[1]));
+    let mut clock = gear::Clock::default();
+    for n in 1..=480 {
+        let expected = 0.5 * (TAU * n as f32 / 24.).sin();
+        assert!((clock.tick(2000., &p) - expected).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn gear_overlap_is_the_sum_of_independent_voices() {
+    for gear_mix in [0.4, 1.] {
+        let mut l = layer("poly");
+        l.performance = Some(Performance {
+            gear_mix,
+            gear_num: 7,
+            gear_den: 3,
+            ..Performance::default()
+        });
+        l.notes = vec![note(0., 1., 60), note(0.25, 1., 67)];
+        let chord = dry(&l);
+        let second = l.notes.pop().unwrap();
+        let a = dry(&l);
+        l.notes = vec![second];
+        let b = dry(&l);
+        for i in 0..FRAMES {
+            assert_eq!(chord[i], [a[i][0] + b[i][0], a[i][1] + b[i][1]]);
+        }
+    }
+}
+
+#[test]
+fn gear_round_fundamental_across_attacks_and_sustain() {
+    // 33 A1 cycles and 77 linked cycles per window, no spectral leakage
+    // between the two sines. Vary onset seeds as the scheduler does.
+    let window = RATE * 3 / 5;
+    let gate = 20 * window;
+    let n = note(0., 48., 33);
+    for stable in [false, true] {
+        let mut l = layer("round");
+        l.performance = Some(Performance {
+            stable,
+            gear_num: 7,
+            gear_den: 3,
+            gear_phase: 0.125,
+            gear_mix: 0.4,
+            ..Performance::default()
+        });
+        let c = Controls::new(&l);
+        let mut low = f64::INFINITY;
+        let mut high = 0_f64;
+        for attack in 0..4 {
+            let seed = voices::variation(42, &n, attack * (gate + RATE), stable);
+            let mut voice = Voice::new(&n, gate, seed, &c);
+            for block in 0..if attack == 0 { 20 } else { 1 } {
+                let (mut a, mut b) = (0., 0.);
+                for i in 0..window {
+                    let mut frame = [0.; 2];
+                    voice.tick(&mut frame, block * window + i, 0.5, &c);
+                    assert_eq!(frame[0], frame[1]);
+                    let phase = std::f64::consts::TAU * 55. * i as f64 / RATE as f64;
+                    a += f64::from(frame[0]) * phase.sin();
+                    b += f64::from(frame[0]) * phase.cos();
+                }
+                let magnitude = 2. * a.hypot(b) / window as f64;
+                low = low.min(magnitude);
+                high = high.max(magnitude);
+            }
+        }
+        println!("round A1 mix 0.4 stable={stable}: fundamental {low}..{high}");
+        assert!(low > 0.30 && high < 1.05 * low);
+    }
+}
+
+#[test]
+fn gear_linked_fade_subsonic_ratio_and_cancellation() {
+    use std::f64::consts::TAU;
+    for (hz, num, den, offset, level) in [
+        (4500., 4, 1, 0., 1.),
+        (5000., 4, 1, 0., 0.5),
+        (5500., 4, 1, 0., 0.),
+        (41., 1, 16, 0., 1.),
+        (440., 1, 1, 0.5, 1.),
+    ] {
+        let p = Performance {
+            gear_num: num,
+            gear_den: den,
+            gear_phase: offset,
+            gear_mix: 1.,
+            ..Performance::default()
+        };
+        let mut clock = gear::Clock::default();
+        for n in 1..=RATE {
+            let phase = hz * n as f64 / RATE as f64;
+            let linked = phase * f64::from(num) / f64::from(den) + offset;
+            let expected = 0.5 * ((TAU * phase).sin() + level * (TAU * linked).sin());
+            let sample = f64::from(clock.tick(hz as f32, &p));
+            assert!((sample - expected).abs() < 1e-7);
+            if offset == 0.5 {
+                assert!(sample.abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
+fn wet_phase_tracks_pitch_from_attack_through_glide_and_release() {
+    let mut l = layer("poly");
+    l.notes = vec![note(0.25, 0.5, 69), note(0.75, 0.5, 81)];
+    l.performance = Some(Performance {
+        legato: true,
+        glide_ms: 50.,
+        drift: 1.,
+        ..Performance::default()
+    });
+    let synth = l.synth.as_mut().unwrap();
+    synth.detune_cents = 30.;
+    synth.lfo_target = Target::Pitch;
+    synth.lfo_wave = Wave::Sine;
+    synth.lfo_depth = 1.;
+    synth.lfo_hz = 4.;
+    l.lanes = vec![
+        lane(Param::PitchSemitones, 5., 5.),
+        lane(Param::RingMix, 1., 1.),
+    ];
+    let amp = Controls::new(&l).amp;
+    let audio = dry(&l);
+    l.lanes.pop();
+    let p = l.performance.as_mut().unwrap();
+    p.gear_mix = 1.;
+    p.gear_num = 7;
+    p.gear_den = 3;
+    p.gear_phase = 0.125;
+    let gears = dry(&l);
+    let mut cycles = 0.;
+    for (now, frame) in audio.iter().enumerate().skip(3000) {
+        let glide = (now.saturating_sub(9000) as f32 / 2400.).min(1.);
+        let wave = (TAU * (now % BEAT) as f32 * (1. / BEAT as f32)).sin();
+        let hz =
+            frequency(69. + 12. * glide) * ((wave * 45. / 1200.).exp2() * (5_f32 / 12.).exp2());
+        cycles += f64::from(hz) / RATE as f64;
+        let phase = std::f64::consts::TAU * cycles;
+        let gain = 0.32 * (98. / 127.) * amp.at(now - 3000, BEAT);
+        let expected = gain * (phase.sin() * (2. * phase).cos()) as f32;
+        assert!((frame[0] - expected).abs() < 2e-5, "frame {now}");
+        // Compare both audible phases together, including scheduler joins.
+        let linked = phase * 7. / 3. + std::f64::consts::FRAC_PI_4;
+        let pair = gain * 0.5 * (phase.sin() + linked.sin()) as f32;
+        assert!((gears[now][0] - pair).abs() < 2e-5, "gear frame {now}");
+    }
+    assert!(audio[15000..].iter().any(|x| x[0].abs() > 0.01));
+    assert!(gears[15000..].iter().any(|x| x[0].abs() > 0.01));
+}
+
+#[test]
+fn wet_carrier_caps_after_max_bend_and_pitch_lfo() {
+    let mut l = layer("poly");
+    l.notes = vec![note(0., 1., 127)];
+    let synth = l.synth.as_mut().unwrap();
+    synth.lfo_target = Target::Pitch;
+    synth.lfo_depth = 1.;
+    synth.lfo_hz = 12.;
+    synth.attack_ms = 5.;
+    l.performance = Some(Performance {
+        sustain: 1.,
+        ..Performance::default()
+    });
+    l.lanes = vec![
+        lane(Param::PitchSemitones, 12., 12.),
+        lane(Param::ModRatio, 16., 16.),
+        lane(Param::AmDepth, 1., 1.),
+    ];
+    let audio = dry(&l);
+    // Integer cycles on the sustain plateau. 16 + 20 kHz would fold to 12 kHz.
+    let bin = |hz: f64| {
+        let (mut a, mut b) = (0., 0.);
+        for (i, frame) in audio[BEAT / 2..BEAT].iter().enumerate() {
+            let (sin, cos) = (std::f64::consts::TAU * hz * i as f64 / RATE as f64).sin_cos();
+            a += f64::from(frame[0]) * sin;
+            b += f64::from(frame[0]) * cos;
+        }
+        4. * a.hypot(b) / BEAT as f64
+    };
+    let gain = 0.32 * 98. / 127.;
+    assert!((bin(16000.) - gain * 0.5).abs() < 1e-6);
+    assert!((bin(4000.) - gain * 0.25).abs() < 1e-6);
+    assert!(bin(12000.) < 1e-6);
+    println!("max pitch AM folded 12kHz={:e}", bin(12000.));
+    l.lanes.truncate(1);
+    l.performance.as_mut().unwrap().gear_mix = 1.;
+    // Unity ratio, zero offset: the two sines reproduce the capped master.
+    let amp = Controls::new(&l).amp;
+    for (i, frame) in dry(&l).iter().take(BEAT).enumerate() {
+        let phase = std::f64::consts::TAU * (i + 1) as f64 / 3.;
+        let expected = gain * f64::from(amp.at(i, BEAT)) * phase.sin();
+        assert!((f64::from(frame[0]) - expected).abs() < 1e-7);
+    }
+}
+
+#[test]
 fn simultaneous_extreme_sweeps_remain_finite_at_both_pitch_limits() {
     for name in ["velvet", "round", "poly"] {
         let mut l = layer(name);
@@ -428,6 +694,7 @@ fn simultaneous_extreme_sweeps_remain_finite_at_both_pitch_limits() {
             ..Performance::default()
         });
         l.lanes = vec![
+            lane(Param::PitchSemitones, 12., -12.),
             lane(Param::CutoffHz, 35., 16000.),
             lane(Param::Resonance, 1., 1.),
             lane(Param::DetuneCents, 30., 0.),
@@ -438,6 +705,13 @@ fn simultaneous_extreme_sweeps_remain_finite_at_both_pitch_limits() {
         if name == "velvet" {
             l.lanes.push(lane(Param::Pwm, 1., 0.));
         }
+        assert!(dry(&l).iter().flatten().any(|x| x.abs() > 0.001));
+        l.lanes.extend([
+            lane(Param::ModRatio, 16., 0.25),
+            lane(Param::AmDepth, 0., 1.),
+            lane(Param::RingMix, 0., 1.),
+            lane(Param::FmIndex, 2., 0.),
+        ]);
         assert!(dry(&l).iter().flatten().any(|x| x.abs() > 0.001));
     }
 }

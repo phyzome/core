@@ -177,12 +177,24 @@ impl Prepared<'_> {
     ) -> Result<Stereo, String> {
         let w = &self.window;
         let position = frame % w.len;
-        let pass = &mut self.passes[frame / w.len];
-        let i = w.start + position;
-        pass.cursor.advance();
-        let x = pass
-            .state
-            .tick(self.layer, &pass.cursor, i, self.cc[i], tone);
+        let x = if self.passes.is_empty() {
+            // Play the actual printed clip or ducked focus. Its words have
+            // already had common trim applied, and loops reset tone history.
+            if position == 0 {
+                self.printed_low = [0.; 2];
+            }
+            std::array::from_fn(|ch| {
+                let sample = self.reference[position][ch];
+                self.printed_low[ch] += 0.12 * (sample - self.printed_low[ch]);
+                sample + tone * (sample - self.printed_low[ch])
+            })
+        } else {
+            let pass = &mut self.passes[frame / w.len];
+            let i = w.start + position;
+            pass.cursor.advance();
+            pass.state
+                .tick(self.layer, &pass.cursor, i, self.cc[i], tone)
+        };
         // Exact period: fade the edges, don't overlap or read outside the phrase.
         let edge = position.min(w.len - 1 - position);
         let fade = if edge < w.fade {
@@ -192,7 +204,11 @@ impl Prepared<'_> {
         };
         let mut output = [0.; 2];
         for ch in 0..2 {
-            let focus = (x[ch] * gain * self.gain * PCM).round();
+            let focus = if self.passes.is_empty() {
+                (x[ch] * gain).round()
+            } else {
+                (x[ch] * gain * self.gain * PCM).round()
+            };
             if !focus.is_finite() || focus.abs() > LIMIT * PCM {
                 return Err(format!(
                     "preview focus exceeds safe range at frame {frame}; lower gain"

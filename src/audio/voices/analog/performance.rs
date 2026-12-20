@@ -2,7 +2,12 @@
 use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, smooth};
 use crate::control::{Cursor, Param};
 
-pub(in crate::audio::voices) const HELD: [Param; 9] = [
+pub(in crate::audio::voices) const HELD: [Param; 14] = [
+    Param::ModRatio,
+    Param::AmDepth,
+    Param::RingMix,
+    Param::FmIndex,
+    Param::PitchSemitones,
     Param::Tone,
     Param::Drive,
     Param::DetuneCents,
@@ -220,6 +225,11 @@ impl Scheduler {
             .get(Param::LfoDepth)
             .unwrap_or(c.patch.lfo_depth as f32);
         c.lfo(lfo as f32, depth);
+        c.modulation.update(cursor);
+        // lfo() initializes the ratio afresh, even for a filter LFO.
+        if let Some(st) = cursor.get(Param::PitchSemitones) {
+            c.pitch_ratio *= (st / 12.).exp2();
+        }
         c.tone = (cursor.get(Param::Tone).unwrap_or(layer.tone as f32) + tone_offset).clamp(0., 1.);
         c.drive = cursor.get(Param::Drive).unwrap_or(c.drive);
         c.pwm = cursor.get(Param::Pwm).unwrap_or(c.pwm);

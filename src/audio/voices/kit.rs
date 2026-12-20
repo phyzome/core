@@ -1,7 +1,7 @@
 //! Single-impact drums. A small bank of pitched modes and a separately
 //! gated, filtered noise component; no delayed copies of the excitation.
 use super::{DT, Layer, Noise, Note, Phase, RATE, Stereo, bandwidth, decay, smooth};
-use crate::model::Drum;
+use crate::model::{Drum, Resonator};
 use std::f32::consts::TAU;
 
 // frequency ratio, level, decay rate in units of the patch length
@@ -35,6 +35,41 @@ pub(super) fn patch(layer: &Layer) -> Drum {
         .unwrap()
 }
 
+fn resonators(
+    audio: &mut [Stereo],
+    bank: &[Resonator],
+    gate: usize,
+    rise: f32,
+    gain: f32,
+    vel: f32,
+) {
+    let release = RATE / 25;
+    let stop = gate + release;
+    // Absolute phase from sample time; the amplitude falls to 0.001 at T60.
+    let mut modes = [(0., 0., 0.); crate::model::MAX_RESONATORS];
+    let modes = &mut modes[..bank.len()];
+    for (mode, spec) in modes.iter_mut().zip(bank) {
+        *mode = (
+            std::f64::consts::TAU * spec.frequency_hz / RATE as f64,
+            spec.amplitude,
+            (-3. * std::f64::consts::LN_10 * 1000. / (spec.decay_ms * RATE as f64)).exp(),
+        );
+    }
+    for (i, frame) in audio.iter_mut().take(stop).enumerate() {
+        let mut hit = 0.;
+        for (step, amplitude, fall) in &mut *modes {
+            if *amplitude >= f32::MIN_POSITIVE as f64 {
+                hit += (*step * i as f64).sin() * *amplitude;
+                *amplitude *= *fall;
+            }
+        }
+        let envelope = smooth(i as f32 * DT / rise) * smooth((stop - i) as f32 / release as f32);
+        let y = hit as f32 * envelope * gain * vel * (0.78 + 0.22 * vel);
+        frame[0] += y;
+        frame[1] += y;
+    }
+}
+
 pub(super) fn sound(
     audio: &mut [Stereo],
     cc: &[f32],
@@ -55,6 +90,16 @@ pub(super) fn sound(
         "rim" => (WOOD, 0.76, 0.00095, 1050.),
         "tick" => (METAL, 0.55, 0.00078, 1850.),
         _ => unreachable!("validated kit voice"),
+    };
+    // Only replace the pitched bank. Noise keeps its original, shorter gate.
+    let modes: &[Mode] = if let Some(bank) = &layer.resonators {
+        resonators(audio, bank, gate, rise, gain, vel);
+        if drum.noise == 0. {
+            return;
+        }
+        &[]
+    } else {
+        &modes
     };
     let hp = 1. - (-TAU * DT * high_pass).exp();
     let mut phases = [(); 5].map(|_| Phase::default());
@@ -97,5 +142,99 @@ pub(super) fn sound(
         let y = hit * envelope * gain * vel * (0.78 + 0.22 * vel);
         frame[0] += y;
         frame[1] += y;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(frequency_hz: f64, amplitude: f64, decay_ms: f64) -> Resonator {
+        Resonator {
+            frequency_hz,
+            amplitude,
+            decay_ms,
+        }
+    }
+
+    fn render(bank: Vec<Resonator>, gate: usize, frames: usize, noise: f64) -> Vec<Stereo> {
+        let mut layer = crate::testing::ensemble().layers.remove(0);
+        layer.voice = "thump".into();
+        layer.resonators = Some(bank);
+        let mut drum = Drum::for_voice("thump").unwrap();
+        drum.noise = noise;
+        drum.decay_ms = 100.;
+        let note = Note {
+            beat: 0.,
+            len: 1.,
+            key: 37,
+            vel: 127,
+        };
+        let mut audio = vec![[0.; 2]; frames];
+        sound(&mut audio, &vec![0.; frames], &layer, &note, gate, 42, drum);
+        audio
+    }
+
+    #[test]
+    fn absolute_frequencies_and_t60_survive_short_drum_decay() {
+        for (hz, ms) in [(250, 200), (1200, 400)] {
+            let audio = render(vec![mode(hz as f64, 1., ms as f64)], RATE, RATE, 0.);
+            let crossings = audio
+                .windows(2)
+                .filter(|w| w[0][0] <= 0. && w[1][0] > 0.)
+                .count();
+            assert_eq!(crossings, hz);
+            // At 20 ms both tones have completed whole cycles (5 and 24).
+            // A quarter cycle later the sine is +1, past the attack.
+            let peak = RATE / 50 + RATE / (4 * hz);
+            let expected = 0.96 * 0.001_f64.powf(peak as f64 * 1000. / (RATE * ms) as f64);
+            assert!((audio[peak][0] as f64 - expected).abs() < 1e-6);
+            let ratio = audio[peak + RATE * ms / 1000][0] / audio[peak][0];
+            assert!((ratio - 0.001).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn independent_modes_sum_and_noise_stops_at_drum_length() {
+        let gate = RATE / 2;
+        let a = || mode(220., 0.7, 4000.);
+        let b = || mode(731., 0.3, 500.);
+        let first = render(vec![a()], gate, RATE, 0.);
+        let held = render(vec![a()], RATE, RATE, 0.);
+        let mid = gate + RATE / 50;
+        assert!((first[mid][0] - held[mid][0] * 0.5).abs() < 1e-7);
+        let second = render(vec![b()], gate, RATE, 0.);
+        let noise = render(vec![mode(20., 0., 5.)], gate, RATE, 1.);
+        let mixed = render(vec![a(), b()], gate, RATE, 1.);
+        assert!(noise[..RATE / 10].iter().any(|s| s[0] != 0.));
+        assert!(noise[RATE / 10..].iter().all(|s| s[0] == 0.));
+        for i in 0..RATE {
+            assert!((mixed[i][0] - (first[i][0] + second[i][0] + noise[i][0])).abs() < 5e-7);
+        }
+        let end = gate + RATE / 25;
+        assert!(mixed[end - 1][0].abs() > 0.);
+        assert!(mixed[end..].iter().all(|s| *s == [0.; 2]));
+    }
+
+    #[test]
+    fn five_extreme_modes_are_finite_and_buffer_bounded() {
+        let bank = || {
+            (0..5)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        mode(18000., 1., 5.)
+                    } else {
+                        mode(20., 1., 4000.)
+                    }
+                })
+                .collect()
+        };
+        let audio = render(bank(), 4 * RATE, 4 * RATE, 0.);
+        assert!(
+            audio
+                .iter()
+                .all(|s| s[0].is_finite() && s[0].abs() <= 5. && s[0] == s[1])
+        );
+        assert_eq!(render(bank(), 4 * RATE, 1024, 0.), audio[..1024]);
     }
 }

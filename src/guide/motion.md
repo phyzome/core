@@ -1,12 +1,12 @@
 # Motion
 
-Change over time: the CC1 lane, control lanes, gestures, the LFO and the `performance` options.
+Sound that changes over time: CC1, lanes, gestures, the LFO and how notes connect.
 
-Four tools move a sound while the piece plays.
+CC1, lanes and gestures interpolate in elapsed time between beat positions.
 
 ## CC1: the `automation` lane
 
-Every layer has one CC1 curve of points in beats with values from zero to one, joined in straight lines; the first and last values hold outward, and an empty lane is the constant value 0.5. `automation` replaces the whole lane, so keep the points outside the part you change.
+Each layer’s CC1 curve joins values from zero to one with straight lines, holding endpoints outward. Empty means 0.5. `automation` replaces the whole lane; keep points outside your edit.
 
 What CC1 does depends on the voice: on the synths it brightens the filter (and on `poly` and `velvet` it also lifts the level a little); on `pad` it widens and swells; on `lead` it adds brightness and vibrato; on the drums it brightens the hit.
 
@@ -14,11 +14,15 @@ What CC1 does depends on the voice: on the synths it brightens the filter (and o
 
 ## Lanes: one control, in its own units
 
-A `lane` sets one lane target (the `params` list of `phyzome params`) over time, in that control's units: hertz, decibels, a fraction. One point is a fixed value. Each control has at most one writer per layer, and a lane replaces the layer's static value for the whole piece, holding its first and last values outward. Write the return explicitly.
+A `lane` sets one control from `phyzome params` in its own units. One point gives a fixed value. Each control allows one writer per layer. A lane overrides the static value throughout, extending its endpoints outward. Write the return explicitly.
 
 `{"op":"lane","layer":"pad","lane":{"param":"cutoff_hz","points":[{"beat":0,"value":800},{"beat":8,"value":2400,"curve":"smooth"},{"beat":16,"value":1200}]}}`
 
 Each point's `curve` shapes the way to the next point: `linear`, `smooth`, `hold`, `exponential`, `log` or `bezier`. `remove_lane` takes a lane away.
+
+`pitch_semitones` bends sustained synth notes together, adding to glide and vibrato.
+
+Synth lanes `am_depth`, `ring_mix` and `fm_index` blend in audio-rate sine modulation. `mod_ratio` tunes the modulator independently of the LFO.
 
 ## Gestures: one hand on several controls
 
@@ -40,7 +44,8 @@ On the synths, `lfo_hz` and `lfo_depth` cycle the filter or the pitch, on a cloc
 - `decay_ms` and `sustain` (synths): with `sustain` below one, the level falls after the attack to it over `decay_ms` (`phyzome guide bass`).
 - `filter_octaves` with `filter_attack_ms`, `filter_decay_ms`, `filter_sustain`, `filter_release_ms` (synths): a filter envelope.
 - `drift` and `scoop` (synths): slow pitch drift and bend at the attack; `stack` (`poly`, `velvet`): level of the side oscillators and `velvet`'s lower octave.
-- `stable` (all voices): drops the note's start time from its small variations. On the synths the LFO still follows the piece's clock, so identical repeats also need `lfo_depth` at zero.
+- `stable` (except `audio`): removes start-time variation. The synth LFO still follows the piece's clock, so identical repeats also need `lfo_depth` at zero.
+- `gear_mix` blends synchronized sines. `gear_num` and `gear_den` set their ratio; `gear_phase` offsets the second in cycles.
 
 `clear_performance` returns to the defaults.
 

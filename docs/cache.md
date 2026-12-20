@@ -1,5 +1,11 @@
 # Stem cache
 
+The cache log reports engine identification once in `engine_ms`, outside each layer's `ms`. A hit still includes keying, reading and checking the entry. Use `result` and `verified` to distinguish reuse from verification, not a time threshold.
+
+An outline has at most 124 windows: the score limit is 120 seconds (twice the BPM in beats), plus up to four seconds of tail. Even on a hit, `levels` checks the project's audio assets first.
+
+`levels FILE` stores compact one-second stereo peaks separately from audio, using a distinct key derived from the same layer and render inputs. The first request synthesizes active layers even if a full stem is cached. A warm outline hit skips both synthesis and scanning. Silent shortcuts need no entry. The same checks, disk budget and eviction apply; `PHYZOME_CACHE_LOG=1` shows `kind: "outline"` per layer on stderr. In normal mode `synthesized` lists the misses; verify mode also regenerates hits. The measurement excludes ducking and common trim so changing one gain does not change another layer's outline. Changing print length, tempo, seed or engine can invalidate all layers.
+
 `render`, `preview` and [`audition`](audition.md) keep each layer's synthesized audio on disk, so a reprint only synthesizes the layers that changed. A cached print is **the same bytes** as an uncached one: the cache stores what the synthesizer produced for one layer before the common trim, and the trim, 24-bit quantization, stem files and mix are computed again on every print exactly as before.
 
 On a small desktop machine with four threads, reprinting the six-layer example score of [range audition](audition.md#try-it) (eight bars at 96 BPM, a 24-second print) took about 1.1 s with nothing changed, 1.2 s after a bass change and 1.5 s after a change to its pad, its costliest layer; with the cache off it took about 1.6 s. The saving is small on a short, light score like this one and grows with the score's length and the cost of its layers. A four-bar [`audition`](audition.md) of it took about 0.3 s, and 0.4 s after the bass change. [Takes](takes.md) of one score share their unchanged layers here, so an A/B of two takes synthesizes only the layers that differ. Times depend on the machine and the score.

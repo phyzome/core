@@ -9,6 +9,24 @@ An audition is **not an approximation**. It holds exactly the samples a `render`
 
 So what you hear in an audition is what the print contains. There is one sound, not a preview of it.
 
+## Switch between two aligned WAVs
+
+On a new score, saved as take `before` and then edited:
+
+```sh
+phyzome new song.json '{"title":"Pair","bpm":96,"bars":2,"layers":[{"id":"bass","voice":"round"}]}' > /dev/null
+phyzome edit song.json '{"op":"insert","layer":"bass","note":{"beat":0,"len":4,"key":45,"vel":90}}' > /dev/null
+phyzome take song.json save before > /dev/null
+phyzome edit song.json '{"op":"set","layer":"bass","param":"tone","value":0.62}' > /dev/null
+phyzome audition song.json pair '{"compare":["before","@current"],"aligned":true,"match":false}'
+```
+
+Use a fresh directory name. It is used as given, even with an extension: `pair.wav` would become a directory holding `A.wav` and `B.wav`. Both `pair/A.wav` and `pair/B.wav` appear together, never overwriting an existing destination. Start both at frame zero and switch at the same frame index. The same requested start beat is located independently in each version. Tempos can diverge: there is no stretching or truncation. The shorter excerpt receives trailing digital silence. Omit `gap_seconds`. Matching defaults to on and measures the source excerpts **before padding**; use `match:false` for silent or very short excerpts, or to preserve exact source samples.
+
+Top-level `frames` and `seconds` describe **each** 48 kHz file. In `versions` (A then B), `frames` covers the source `[start_frame,end_frame)`; add `padding_frames` to get the file length. `file` names the WAV. Identify a side by `version` (take name or `@current`) and `revision` (project byte hash), not by sound alone: two takes can have identical bytes. `render_id` is the lowercase BLAKE3 hash of the complete WAV including padding. See `schema` → `outputs.audition_aligned`.
+
+Single auditions return `source_version: "@current"`, `revision` and `render_id`; top-level `version` remains the CLI version. Neither mode selects a take, changes the score or consumes undo/redo. An `edit` that changes stored mute **does** create an undo step.
+
 ## Try it
 
 With the installed `phyzome`, on an eight-bar score with six layers built first:
@@ -40,7 +58,7 @@ One JSON object. Unknown fields, `null` values and anything but numbers and list
 | Field | Meaning | Default |
 | --- | --- | --- |
 | `start` | First beat, inclusive. `0 <= start <= beats` | `0` |
-| `end` | Last beat, exclusive. `start < end <= beats` | the end of the print, including the fixed 4 s tail |
+| `end` | Last beat, exclusive. `start < end <= beats` | the end of the print, including its tail: 4 s, or none when every layer is a dry audio layer |
 | `solo` | Layer ids. Only these are summed | every layer |
 | `mute` | Layer ids. These are left out | none |
 
@@ -71,15 +89,17 @@ This cannot happen without `solo` or `mute`. It is rare in practice: it takes la
 One JSON object on stdout. stderr stays empty unless `PHYZOME_CACHE_LOG=1`, which adds the cache's per-layer log line as for `render`.
 
 ```json
-{"ok":true,"command":"audition","version":"0.5.1","start":16.0,"end":32.0,
+{"ok":true,"command":"audition","version":"0.6.0","source_version":"@current",
+ "revision":"7250c30ff5ce605154ecb559b11e1619d900e802e99896cbe2fa555148e99581","start":16.0,"end":32.0,
  "start_frame":480000,"end_frame":960000,"frames":480000,"seconds":10.0,
  "print_frames":1152000,"includes_tail":false,"common_trim_db":0.0,
+ "render_id":"9c2230aa93ade0b9fd84ede154c4366583b8784f477547b4407b013ffcaab475",
  "layers":["pad","bass","lead","kick","snare","hat"],"layer_peaks_dbfs":null,
  "synthesized":["bass"],"reused":["pad","lead","kick","snare","hat"],"silent":[]}
 ```
 
 - `start_frame` and `end_frame` are frames of the print; the WAV holds `frames` frames.
-- `print_frames` is the length of the full print; `includes_tail` says whether the range reaches past the score into the fixed 4 s tail.
+- `print_frames` is the length of the full print; `includes_tail` says whether the range reaches past the score into the 4 s tail. A score whose layers are all dry audio layers (voice `audio`, `space` 0, no lanes or gestures) has no tail.
 - `common_trim_db` is the whole score's trim, the same figure `PHYZOME_METERS=1 render` reports.
 - `layers` are the layers summed, in score order.
 - `layer_peaks_dbfs`, with `solo` or `mute`: each selected layer's sample peak over these frames, in dBFS (null for a layer silent there), so the loudest part of a selection can be named. Null for the whole mix, whose peak is the file's own.

@@ -1,0 +1,499 @@
+//! Check discovery against other wire contracts and projects written by the CLI.
+mod common;
+
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::{fs, path::Path};
+
+fn cli(dir: &Path, args: &[&str], success: bool) -> Value {
+    let out = common::phyzome(dir).args(args).output().unwrap();
+    assert_eq!(
+        out.status.success(),
+        success,
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(if success { &out.stdout } else { &out.stderr }).unwrap()
+}
+
+fn new(dir: &Path, voices: &Value) -> Vec<u8> {
+    let layers: Vec<_> = voices
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| json!({"id":v,"voice":v}))
+        .collect();
+    let score = json!({"title":"Controls","bpm":120,"beats":4,"layers":layers});
+    cli(dir, &["new", "p", &score.to_string()], true);
+    fs::read(dir.join("p")).unwrap()
+}
+
+fn voices(list: &Value) -> BTreeSet<&str> {
+    let items = list.as_array().unwrap();
+    let names: BTreeSet<_> = items.iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(!names.is_empty());
+    assert_eq!(names.len(), items.len(), "{list}");
+    names
+}
+
+fn check_domain(row: &Value) {
+    assert!(!row["unit"].as_str().unwrap().trim().is_empty(), "{row}");
+    let default = &row["default"];
+    assert!(
+        default.is_number()
+            || default.is_boolean()
+            || default.as_str().is_some_and(|s| !s.trim().is_empty())
+            || default.is_object(),
+        "{row}"
+    );
+    if let Some(map) = default.as_object() {
+        assert_eq!(
+            map.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            voices(&row["voices"]),
+            "{row}"
+        );
+    }
+    match row["scale"].as_str().unwrap() {
+        "choice" => {
+            assert!(row["choices"].as_array().unwrap().len() >= 2, "{row}");
+            assert!(row.get("min").is_none() && row.get("max").is_none());
+        }
+        "linear" | "log" => {
+            assert!(row.get("choices").is_none());
+            let min = row["min"].as_f64().unwrap();
+            let max = row["max"].as_f64().unwrap();
+            assert!(min < max && (row["scale"] != "log" || min > 0.), "{row}");
+            if let Some(n) = default.as_f64() {
+                assert!(
+                    (min..=max).contains(&n) || row["off"].as_f64() == Some(n),
+                    "{row}"
+                );
+            }
+        }
+        _ => panic!("unknown scale: {row}"),
+    }
+}
+
+fn check_set_domain(row: &Value, schema: &Value) {
+    let mut off = None;
+    let mut domain = schema;
+    if let Some(branches) = schema["oneOf"].as_array() {
+        assert_eq!(branches.len(), 2);
+        off = branches.iter().find_map(|v| v.get("const"));
+        domain = branches
+            .iter()
+            .find(|v| v.get("minimum").is_some())
+            .unwrap();
+    }
+    if let Some(n) = off.and_then(Value::as_f64) {
+        assert_eq!(row["off"].as_f64(), Some(n));
+    } else {
+        assert_eq!(row.get("off"), off, "{row}");
+    }
+    match domain["type"].as_str().unwrap() {
+        "boolean" => assert_eq!(row["choices"], json!([false, true])),
+        "string" => assert_eq!(row["choices"], domain["enum"]),
+        "number" => {
+            assert_eq!(row["min"].as_f64(), domain["minimum"].as_f64(), "{row}");
+            assert_eq!(row["max"].as_f64(), domain["maximum"].as_f64(), "{row}");
+        }
+        _ => panic!("unhandled set domain: {schema}"),
+    }
+}
+
+#[test]
+fn every_wire_control_has_one_complete_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let params = cli(dir, &["params"], true);
+    let schema = cli(dir, &["schema", "edit"], true);
+    let all = voices(&params["voices"]);
+    let defs = &schema["schema"]["$defs"];
+    let project_schema = cli(dir, &["schema", "project"], true);
+    assert_eq!(
+        all,
+        voices(&project_schema["schema"]["$defs"]["layer"]["properties"]["voice"]["enum"])
+    );
+    let mut rows = BTreeMap::new();
+    for row in params["controls"].as_array().unwrap() {
+        check_domain(row);
+        assert!(voices(&row["voices"]).is_subset(&all), "{row}");
+        let key = (row["op"].as_str().unwrap(), row["id"].as_str().unwrap());
+        assert!(rows.insert(key, row).is_none(), "duplicate {key:?}");
+    }
+
+    // Pin the inventory independently: schema and discovery share Param::ALL.
+    let lanes: BTreeSet<_> = "tone drive detune_cents pitch_semitones lfo_depth lfo_hz thickness pwm cutoff_hz resonance
+        strike damping noise body decay_ms tune_semitones gain pan width delay_send room_send chorus_send
+        delay_ms delay_feedback delay_hz room_decay room_damping eq_db eq_hz eq_q comp_mix threshold_db
+        ratio comp_attack_ms comp_release_ms makeup_db color noise_lowpass_hz noise_highpass_hz
+        mod_ratio am_depth ring_mix fm_index".split_whitespace().collect();
+    for id in ["de_ess_db", "ceiling_dbtp"] {
+        let row = rows.remove(&("voice_processing", id)).unwrap();
+        assert_eq!(row["voices"], json!(["audio"]));
+        assert_eq!(row["default"], "bypass");
+        let field = &defs["voice_processing"]["properties"][id];
+        assert_eq!(row["min"], field["minimum"]);
+        assert_eq!(row["max"], field["maximum"]);
+    }
+    for id in ["frequency_hz", "amplitude", "decay_ms"] {
+        let row = rows.remove(&("resonators", id)).unwrap();
+        assert_eq!(row["voices"], json!(["thump", "rim", "tick"]));
+        assert_eq!(row["default"], "required");
+        let field = &defs["resonator"]["properties"][id];
+        assert_eq!(row["min"], field["minimum"]);
+        assert_eq!(row["max"], field["maximum"]);
+        assert_eq!(row["max_modes"], defs["resonators"]["maxItems"]);
+        assert_eq!(row["min_modes"], defs["resonators"]["minItems"]);
+    }
+    for id in ["seed", "color"] {
+        let row = rows.remove(&("continuous", id)).unwrap();
+        assert_eq!(row["voices"], json!(["poly", "round", "velvet"]));
+        assert_eq!(row["default"], "required");
+        let field = &defs["continuous"]["properties"][id];
+        if id == "seed" {
+            assert_eq!(row["min"], field["minimum"]);
+            assert_eq!(row["max"], field["maximum"]);
+        } else {
+            assert_eq!(row["choices"], field["enum"]);
+        }
+    }
+    for def in ["lane", "link"] {
+        let branches = defs[def]["oneOf"].as_array().unwrap();
+        assert_eq!(branches.len(), lanes.len());
+        let ids = branches
+            .iter()
+            .map(|b| b["properties"]["param"]["const"].as_str().unwrap());
+        assert_eq!(ids.collect::<BTreeSet<_>>(), lanes);
+    }
+    for &id in &lanes {
+        assert_eq!(rows[&("lane", id)]["max_writers_per_layer"], 1);
+    }
+    assert_eq!(params["params"].as_array().unwrap().len(), lanes.len());
+    for lane in params["params"].as_array().unwrap() {
+        let id = lane["param"].as_str().unwrap();
+        let row = rows
+            .remove(&("lane", id))
+            .unwrap_or_else(|| panic!("lane {id}"));
+        for field in ["min", "max", "default", "unit", "scale", "voices"] {
+            assert_eq!(row[field], lane[field], "lane {id}.{field}");
+        }
+    }
+    for (op, id, min, max, default) in [
+        ("automation", "cc1", 0., 1., json!(0.5)),
+        ("gesture", "position", 0., 1., json!("required")),
+        ("clip", "speed_curve", 1. / 16., 16., json!("clip.speed")),
+        (
+            "clip",
+            "stretch_curve",
+            1. / 16.,
+            16.,
+            json!("clip.stretch"),
+        ),
+        ("clip", "pitch_curve", -48., 48., json!("clip.pitch")),
+    ] {
+        let row = rows
+            .remove(&(op, id))
+            .unwrap_or_else(|| panic!("{op} {id}"));
+        assert_eq!(row["min"].as_f64(), Some(min), "{id}");
+        assert_eq!(row["max"].as_f64(), Some(max), "{id}");
+        assert_eq!(row["default"], default, "{id}");
+        if op == "clip" {
+            assert_eq!(row["voices"], json!(["audio"]));
+            let source = default.as_str().unwrap().strip_prefix("clip.").unwrap();
+            let scalar = &defs["clip"]["properties"][source];
+            assert_eq!(scalar["minimum"].as_f64(), Some(min), "{source}");
+            assert_eq!(scalar["maximum"].as_f64(), Some(max), "{source}");
+        } else {
+            assert_eq!(voices(&row["voices"]), all, "{id}");
+        }
+    }
+    let preservation = rows.remove(&("clip", "formant_preservation")).unwrap();
+    let amount = &defs["clip"]["properties"]["formant_preservation"];
+    assert_eq!(preservation["voices"], json!(["audio"]));
+    assert_eq!(preservation["default"], amount["default"]);
+    assert_eq!(preservation["min"].as_f64(), amount["minimum"].as_f64());
+    assert_eq!(preservation["max"].as_f64(), amount["maximum"].as_f64());
+    let correction = rows.remove(&("clip", "correction_cents")).unwrap();
+    let curve = &defs["clip"]["properties"]["correction_cents"];
+    let items = &curve["items"];
+    assert_eq!(correction["voices"], json!(["audio"]));
+    assert_eq!(correction["unit"], "cents");
+    assert_eq!(correction["scale"], "linear");
+    assert_eq!(correction["time"], "10ms");
+    assert_eq!(correction["max_cells"], 12_000);
+    assert_eq!(correction["max_cells"], curve["maxItems"]);
+    assert_eq!(items["type"], "integer");
+    assert_eq!(correction["min"], items["minimum"]);
+    assert_eq!(correction["max"], items["maximum"]);
+    assert_eq!(correction["default"], "bypass");
+    let mut instruments = all.clone();
+    assert!(instruments.remove("audio"));
+    assert_eq!(
+        voices(&params["performance"]["stable"]["voices"]),
+        instruments
+    );
+    let fields: BTreeSet<_> =
+        "stable legato glide_ms decay_ms sustain filter_attack_ms filter_decay_ms
+        filter_sustain filter_release_ms filter_octaves drift scoop stack
+        gear_num gear_den gear_phase gear_mix"
+            .split_whitespace()
+            .collect();
+    for inventory in [&params["performance"], &defs["performance"]["properties"]] {
+        assert_eq!(
+            inventory
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            fields
+        );
+    }
+    assert_eq!(
+        rows[&("performance", "glide_ms")]["requires_nonzero"],
+        json!({"legato":true})
+    );
+    for (id, unit, kind, min, max) in [
+        ("gear_num", "integer", "integer", json!(1), json!(16)),
+        ("gear_den", "integer", "integer", json!(1), json!(16)),
+        ("gear_phase", "cycles", "number", json!(0.), json!(1.)),
+        ("gear_mix", "fraction", "number", json!(0.), json!(1.)),
+    ] {
+        let row = rows[&("performance", id)];
+        assert_eq!(row["voices"], json!(["poly", "round", "velvet"]));
+        assert_eq!(row["scale"], "linear");
+        assert_eq!(row["unit"], unit);
+        assert_eq!(row["min"], min);
+        assert_eq!(row["max"], max);
+        assert_eq!(row["default"], min);
+        for schema in [defs, &project_schema["schema"]["$defs"]] {
+            let field = &schema["performance"]["properties"][id];
+            assert_eq!(field["type"], kind);
+            assert_eq!(field["minimum"], row["min"]);
+            assert_eq!(field["maximum"], row["max"]);
+            assert_eq!(field["default"], row["default"]);
+        }
+    }
+    for (id, spec) in params["performance"].as_object().unwrap() {
+        let row = rows
+            .remove(&("performance", id.as_str()))
+            .unwrap_or_else(|| panic!("performance {id}"));
+        assert_eq!(row["default"], spec["default"], "{id}");
+        assert_eq!(row["replaces"], "performance");
+        assert_eq!(voices(&row["voices"]), voices(&spec["voices"]), "{id}");
+        if spec["default"].is_boolean() {
+            assert_eq!(row["choices"], json!([false, true]));
+        } else {
+            for field in ["min", "max", "unit", "scale"] {
+                assert_eq!(row[field], spec[field], "performance {id}.{field}");
+            }
+        }
+    }
+
+    // Use actual serialized patches, including fields present on velvet alone.
+    for group in ["layer", "synth", "drum"] {
+        let ids = rows
+            .iter()
+            .filter(|(_, row)| row["group"] == group)
+            .map(|((_, id), _)| *id);
+        assert_eq!(ids.collect::<BTreeSet<_>>(), voices(&params["set"][group]));
+    }
+    for id in ["thickness", "pwm"] {
+        assert_eq!(rows[&("set", id)]["required_in_patch"], json!(["velvet"]));
+    }
+    assert_eq!(
+        rows[&("set", "voice")]["requires_compatible"],
+        json!([
+            "lanes",
+            "gestures",
+            "performance",
+            "notes",
+            "clips",
+            "continuous",
+            "resonators",
+            "voice_processing"
+        ])
+    );
+    assert_eq!(
+        rows[&("set", "gain_db")]["default"],
+        params["set"]["static_only"]["gain_db"]["default"]
+    );
+    let bytes = new(dir, &params["voices"]);
+    let project: Value = serde_json::from_slice(&bytes).unwrap();
+    // Read sparse fields via the actual loader, not guessed wire defaults.
+    let loaded: phyzome::model::Project = serde_json::from_slice(&bytes).unwrap();
+    for missing in ["thickness", "pwm"] {
+        let mut bad = project.clone();
+        let velvet = bad["layers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|l| l["voice"] == "velvet")
+            .unwrap();
+        velvet["synth"]
+            .as_object_mut()
+            .unwrap()
+            .remove(missing)
+            .unwrap();
+        let patch: phyzome::model::Project = serde_json::from_value(bad).unwrap();
+        assert!(
+            patch
+                .validate()
+                .unwrap_err()
+                .contains("velvet patch needs thickness and pwm")
+        );
+    }
+    let mut patches = BTreeMap::<&str, BTreeMap<&str, &Value>>::new();
+    for layer in project["layers"].as_array().unwrap() {
+        let voice = layer["voice"].as_str().unwrap();
+        for kind in ["synth", "drum"] {
+            assert_eq!(layer[kind], params["patch_defaults"][voice][kind]);
+            if let Some(fields) = layer[kind].as_object() {
+                for (id, value) in fields {
+                    patches.entry(id).or_default().insert(voice, value);
+                }
+            }
+        }
+    }
+    let ops = schema["schema"]["$defs"]["edit_op"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let set = ops
+        .iter()
+        .find(|op| op["properties"]["op"]["const"] == "set")
+        .unwrap();
+    for branch in set["oneOf"].as_array().unwrap() {
+        let fields = &branch["properties"];
+        let id = fields["param"]["const"].as_str().unwrap();
+        let row = rows
+            .remove(&("set", id))
+            .unwrap_or_else(|| panic!("set {id}"));
+        check_set_domain(row, &fields["value"]);
+        if let Some(defaults) = patches.remove(id) {
+            assert_eq!(
+                voices(&row["voices"]),
+                defaults.keys().copied().collect(),
+                "{id}"
+            );
+            for (voice, value) in defaults {
+                let default = &row["default"];
+                assert_eq!(default.get(voice).unwrap_or(default), value, "{voice}.{id}");
+            }
+        } else {
+            assert_eq!(voices(&row["voices"]), all, "{id}");
+            for (layer, decoded) in project["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(&loaded.layers)
+            {
+                let voice = layer["voice"].as_str().unwrap();
+                let default = &row["default"];
+                let value = default.get(voice).unwrap_or(default);
+                match id {
+                    "voice" => assert_eq!(default, "layer.voice"),
+                    "width" => assert_eq!(value.as_f64(), Some(decoded.width)),
+                    "bass_mono_hz" => assert_eq!(value.as_f64(), Some(decoded.bass_mono_hz)),
+                    "gain_db" => {
+                        let db = 20. * layer["gain"].as_f64().unwrap().log10();
+                        assert!((value.as_f64().unwrap() - db).abs() < 1e-12);
+                    }
+                    _ => assert_eq!(value, &layer[id], "{voice}.{id}"),
+                }
+            }
+        }
+    }
+    assert!(
+        patches.is_empty(),
+        "patch fields missing from set: {patches:?}"
+    );
+    assert!(rows.is_empty(), "unmatched controls: {:?}", rows.keys());
+}
+
+#[test]
+fn control_edits_are_atomic_and_undoable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let original = new(dir, &json!(["velvet", "round", "thump", "audio"]));
+    let bytes = || fs::read(dir.join("p")).unwrap();
+    let set = json!({"op":"set","layer":"velvet","param":"pwm","value":1});
+    let lane = json!({"op":"lane","layer":"thump","lane":{
+        "param":"decay_ms","points":[{"beat":0,"value":20},{"beat":1,"value":600}]}});
+    let performance = json!({"op":"performance","layer":"velvet","performance":{
+        "decay_ms":5000,"gear_num":16,"gear_den":3,"gear_phase":0.25,"gear_mix":1.0}});
+    for id in ["gear_num", "gear_den"] {
+        for value in [1.5, 3.0] {
+            let bad = json!({"op":"performance","layer":"round","performance":{(id):value}});
+            let err = cli(dir, &["edit", "p", &bad.to_string()], false);
+            assert_eq!(err["ok"], false, "{bad}");
+            assert_eq!(bytes(), original, "{bad}");
+        }
+    }
+    let bad_edits = [
+        json!({"op":"set","layer":"round","param":"pwm","value":1}),
+        json!({"op":"set","layer":"velvet","param":"pwm","value":1.01}),
+        json!({"op":"set","layer":"velvet","param":"lfo_wave","value":"square"}),
+        json!({"op":"lane","layer":"velvet","lane":lane["lane"]}),
+        json!({"op":"lane","layer":"thump","lane":{"param":"decay_ms","points":[{"beat":0,"value":601}]}}),
+        json!({"op":"performance","layer":"velvet","performance":{"decay_ms":5001}}),
+        json!({"op":"performance","layer":"audio","performance":{"stable":true}}),
+        json!({"op":"performance","layer":"velvet","performance":{"glide_ms":1}}),
+        json!({"op":"performance","layer":"round","performance":{"gear_num":17}}),
+        json!({"op":"performance","layer":"round","performance":{"gear_den":0}}),
+        json!({"op":"performance","layer":"thump","performance":{"gear_num":2}}),
+    ];
+    let reasons = [
+        "require velvet",
+        "synth.pwm must be in",
+        "lfo_wave expected",
+        "unavailable on velvet",
+        "points[0].value",
+        "performance.decay_ms must be in",
+        "no notes, instrument patch or performance",
+        "glide_ms requires legato",
+        "performance.gear_num must be in",
+        "performance.gear_den must be in",
+        "performance.gear_num unavailable on thump",
+    ];
+    assert_eq!(bad_edits.len(), reasons.len());
+    for (bad, reason) in bad_edits.into_iter().zip(reasons) {
+        let batch = json!([set, bad]);
+        let err = cli(dir, &["edit", "p", &batch.to_string()], false);
+        assert_eq!(err["ok"], false, "{bad}");
+        assert!(err["error"].as_str().unwrap().contains(reason), "{err}");
+        assert_eq!(bytes(), original, "{bad}");
+    }
+    for (bad, reason) in [
+        (
+            json!({"op":"set","layer":"thump","param":"voice","value":"velvet"}),
+            "unavailable on velvet",
+        ),
+        (
+            json!({"op":"gesture","layer":"thump","gesture":{"id":"move","points":[{"beat":0,"value":0}],
+            "links":[{"param":"decay_ms","from":20,"to":600}]}}),
+            "duplicate writer",
+        ),
+    ] {
+        let err = cli(dir, &["edit", "p", &json!([lane, bad]).to_string()], false);
+        assert!(err["error"].as_str().unwrap().contains(reason), "{err}");
+        assert_eq!(bytes(), original);
+    }
+    let batch = json!([set, lane, {"op":"performance","layer":"velvet","performance":{"stable":true}}, performance]);
+    let result = cli(dir, &["edit", "p", &batch.to_string()], true);
+    assert_eq!(result["changed"], true);
+    let edited: Value = serde_json::from_slice(&bytes()).unwrap();
+    let layers = &edited["layers"];
+    assert_eq!(layers[0]["synth"]["pwm"].as_f64(), Some(1.));
+    assert!(layers[0]["performance"].get("stable").is_none());
+    assert_eq!(layers[0]["performance"]["decay_ms"].as_f64(), Some(5000.));
+    for id in ["gear_num", "gear_den", "gear_phase", "gear_mix"] {
+        assert_eq!(layers[0]["performance"][id], performance["performance"][id]);
+    }
+    assert_eq!(
+        layers[2]["lanes"][0]["points"][1]["value"].as_f64(),
+        Some(600.)
+    );
+    cli(dir, &["undo", "p"], true);
+    assert_eq!(bytes(), original);
+}

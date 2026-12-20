@@ -6,7 +6,7 @@ Sometimes a piece has to last an exact time and hit certain moments: 30 s, with 
 | --- | --- | --- |
 | `fit JSON` | Proposes tempos and bar grids that put the markers on grid lines | nothing; reads no project |
 | `fit FILE JSON` | Checks a score against the same request: length, every marker, and the loudness of the file `deliver` would write | nothing but [cache](cache.md) entries |
-| `cues FILE [JSON]` | Lists sections, bars, beats and every note start in beats, seconds and sample frames | nothing |
+| `cues FILE [JSON]` | Lists sections, bars, beats and note starts; optionally exports note and clip events in sample frames | nothing |
 | `deliver FILE OUT.wav JSON` | Writes the finished file: exact length, a controlled ending, gain to a target loudness | one new WAV |
 
 Shaping levels over ranges given in seconds is a recipe, `gain_ranges` (`phyzome guide recipes`, `phyzome schema recipes`), which prints ordinary edit operations.
@@ -32,7 +32,7 @@ The [30-second recipe in COMMANDS.md](../COMMANDS.md#deliver-30-seconds-that-hit
 | `target_lufs` | Integrated loudness to reach with one constant gain, −70 to 0 | none: no gain | `fit FILE JSON`, `deliver` |
 | `ceiling_dbfs` | Sample peak the delivery must not exceed, −60 to 0 | −1 when `target_lufs` is given; otherwise none | `fit FILE JSON`, `deliver` |
 
-**Frames.** A length in seconds is `round(seconds × 48000)` frames, halves rounded away from zero: 30 s is 1,440,000 frames and ⅓ s is 16,000. A beat position is `round(beat × 60 × 48000 / bpm)`, exactly the renderer's rounding of a note start. Every time PHYZOME reports in seconds is a frame divided by 48,000, so it is exact for the file.
+**Frames.** A length in seconds is `round(seconds × 48000)` frames, halves rounded away from zero: 30 s is 1,440,000 frames and ⅓ s is 16,000. At constant tempo a beat position is `round(beat × 60 × 48000 / bpm)`. With a tempo map, round the accumulated elapsed frames at the requested beat, not each segment separately. Every time PHYZOME reports in seconds is a frame divided by 48,000, so it is exact for the file.
 
 **Errors are whole frames.** A marker's frame is `round(at × 48000)`, as `deliver` counts; where it lands (a grid line or a note start) is a frame by the renderer's rounding. The error is the difference in frames, `error_frames`, and `error_ms` is that divided by 48, so errors are multiples of 1/48 ms. A marker is **within** the tolerance when `|error_frames| <= tolerance_ms × 48`: at 10 ms, 480 frames is within and 481 is not, whatever floating-point noise the times in seconds carry. `fit JSON` and `fit FILE JSON` decide it the same way.
 
@@ -60,7 +60,22 @@ A calculation, not a composition. For every tempo from `bpm_min` to `bpm_max` in
 
 That request (4.2, 9.5 and 21 s on half beats within 10 ms) cannot be met by a whole tempo from 60 to 180 BPM, and `fit` says so: `all_land` is false and `lift` is named in `misses`. With `"subdivision":4` the same three markers and two more land exactly at 150 BPM. `score_beat` counts beats from 0; `bar` and `beat` count from 1, so beat 1.5 is the "and" of the first beat.
 
-**One tempo per score.** `fit` never proposes a tempo change, and a score has one tempo. Some sets of markers will not all land on one grid; then the misses are listed and the choice is yours: a finer `subdivision`, a finer `bpm_step`, a wider tolerance, or a note placed off the grid with `land:"note"` (below).
+**Tempo maps.** `fit JSON` searches constant tempos without reading a score. Applying a candidate with `{"op":"tempo","bpm":120}` (for a 120 BPM candidate) clears any map but does not resize the score to the proposed bar count. `fit FILE JSON` checks the actual score without editing it. To change the grid, replace the whole map in one undoable edit. On a new four-bar score (the map needs at least eight beats):
+
+```sh
+phyzome new song.json '{"title":"Tempo map","bpm":120,"bars":4,"layers":[{"id":"lead","voice":"pluck"}]}' > /dev/null
+phyzome edit song.json '{"op":"tempo","bpm":120,"tempo_map":[{"beat":0,"bpm":120,"curve":"ramp"},{"beat":4,"bpm":240},{"beat":8,"bpm":90}]}'
+phyzome cues song.json
+phyzome undo song.json
+```
+
+This rises from 120 to 240 BPM over four beats, holds until beat eight, then steps to 90. The optional `curve` describes the interval **after** a point; the default is `step`. A ramp needs a next point and is linear in **beats**, not seconds. Before the first point the base `bpm` holds; a point at zero must match it. Use at most 128 strictly increasing positions inside the score, including its endpoints. Each tempo must be 30–300 BPM. A `tempo` edit without `tempo_map` returns to one tempo. Locks protect the entire map.
+
+For a mapped score the constant frame formula above applies only before the first change. Integrate `2880000 / BPM(beat)` from beat zero, then round once per endpoint. A gate crossing a change lasts the difference of those rounded frames. `bpm` and `frames_per_beat` describe the base rate; use `cues` for positions.
+
+The WAV is authoritative: MIDI approximates ramps with step events at ten-tick intervals and marker ticks. Import remains constant-tempo only. A step exactly at the end affects no samples and can round-trip in the embedded score. Changing the MIDI end tick or tempo discards that inert map on import.
+
+CC1, lane and gesture points land at their mapped frames. Curves interpolate in elapsed time between those points, not in beats. Add a point at a tempo boundary if the control should change slope there. Space echoes use the base BPM, one constant tempo. A beat-anchored clip moves with the map but does not change playback speed; second-based anchors stay fixed. Splitting or repeating a beat-anchored clip keeps its beat and stores the rest as `beat_offset_frames`, so the pieces move together and stay joined. The right-hand pieces and repeat copies that earlier builds wrote stay placed in seconds and are not repaired. Separately beat-placed clips that touch can gap or overlap after a tempo change, because clip audio does not stretch with tempo. The `gain_ranges` recipe takes one `bpm` and reads no project, so it assumes a constant tempo.
 
 ## `fit FILE JSON`: check a score
 
@@ -105,6 +120,24 @@ The project has no time signature. Bars are 4 beats unless you pass `{"beats_per
  "layers":[{"id":"accent","voice":"pluck","audible":true,"notes":[
    {"index":0,"key":74,"vel":100,"len":0.5,"beat":0.0,"bar":1,"beat_in_bar":1.0,"frame":0,"seconds":0.0,"end_frame":9600,"end_seconds":0.2},"…"]},"…"]}
 ```
+
+### Export events for a playback client
+
+On a new score with two notes:
+
+```sh
+phyzome new song.json '{"title":"Events","bpm":120,"bars":2,"layers":[{"id":"lead","voice":"pluck"}]}' > /dev/null
+phyzome edit song.json '[{"op":"insert","layer":"lead","note":{"beat":0,"len":1,"key":60,"vel":90}},{"op":"insert","layer":"lead","note":{"beat":4,"len":1,"key":64,"vel":90}}]' > /dev/null
+phyzome cues song.json '{"beats_per_bar":4,"export":{}}'
+phyzome cues song.json '{"beats_per_bar":4,"export":{"seek_frame":24000,"offset_frames":100}}'
+```
+
+Only these opt-in requests add `export` to the JSON reply. It contains `version: 1`, the project byte `revision`, both requested settings (default zero), and `events`. Match the revision to [transport prepare](transport.md) and use the prepared WAV's 48 kHz clock. After a seek, request events at the returned `elapsed_frames`. Discard stale transport tokens even if undo restores the revision. No device clock, latency compensation or audio trimming is involved.
+
+Each row identifies `kind` (`note` or `clip`), `layer` id and zero-based `index` within that layer's notes or clips. `absolute_frame` is the original start in the full render. Rows include muted material and are ordered by output start, then project layer order and index. `frame` is inclusive and `end_frame` exclusive. For each endpoint subtract `seek_frame` and add `offset_frames` (signed 32-bit); keep negative results. This changes neither the regular sheet nor `video_ms`. The seek must be between zero and `print.frames` inclusive.
+
+- Notes include `key` and `vel`. Skip earlier onsets, even for held notes. The end is gate-off, not the end of a release. Round both absolute endpoints on the score's tempo map before subtracting.
+- Clips use the renderer's placement and playback length, not a beat-scaled source duration. Skip clips ending at or before the seek. Resume crossing clips at the seek: `trim_frames` counts skipped **rendered** frames, not raw source samples for reversed or transformed clips. For example, a clip at [23990,24010) in the second request yields [100,110) with trim 10.
 
 ### What "note start" means in the audio
 
@@ -152,7 +185,7 @@ Levels compared in a refusal are printed with enough decimals (2 to 6) to differ
 **Output.** As for [`audition`](audition.md#output-file): `OUT.wav` must end in `.wav`, must not exist, must not be inside an export, and these checks run before any synthesis, so a refused request writes nothing, not even a cache entry. Refusals for loudness come after the stems are read, so they may leave cache entries but never an output file, and the project and its journal are never touched.
 
 ```json
-{"ok":true,"command":"deliver","version":"0.5.1","seconds":30.0,"frames":1440000,"file_seconds":30.0,"score_frames":1382400,"print_frames":1574400,
+{"ok":true,"command":"deliver","version":"0.6.0","seconds":30.0,"frames":1440000,"file_seconds":30.0,"score_frames":1382400,"print_frames":1574400,
  "ending":{"kind":"fade","fade_frames":48000,"fade_seconds":1.0,"cut_frames":134400,"padded_frames":0,"print_tail_audible":false,"print_tail_in_file":false,
            "last_second_peak_dbfs":-20.890159471732147,"last_100ms_peak_dbfs":-66.67703914248216,"ends_at_zero":true},
  "target_lufs":-18.0,"gain":4.340411272227309,"gain_db":12.75061765382825,"integrated_lufs":-17.99999999720166,"sample_peak_dbfs":-2.18529519374512,
@@ -185,13 +218,32 @@ It was checked against libebur128 1.2.6 on the `mix.wav` of each of the test sco
 
 PHYZOME and libebur128 differ by less than 0.000001 LU on every print, and agree on the sample peak, on excerpts of 0.3 s and 0.399 s (both undefined), 0.4 s (one block), 1, 3 and 10 s, and on silent files.
 
+## Video reference
+
+To line up a score with a cut, store one optional `video` object in the project. On a new score:
+
+```sh
+phyzome new song.json '{"title":"Picture","bpm":120,"bars":2,"layers":[{"id":"lead","voice":"pluck"}]}' > /dev/null
+phyzome edit song.json '{"op":"video","path":"media/Scene 01.mov","offset_ms":-500}'
+phyzome cues song.json
+phyzome edit song.json '{"op":"clear_video"}'
+```
+
+Both fields are required. `offset_ms` is a signed 32-bit integer. **Video seek time = elapsed timeline time + offset**, in milliseconds. With −500, the first half-second of music precedes the picture; at 500 ms seek to zero. With +250, start 250 ms into the picture. This never shifts the music.
+
+`cues` includes `video` and adds `video_ms` to bar and beat positions, section endpoints and note starts. It takes whole elapsed milliseconds from the tempo-aware frame position (round down), then adds the offset. A negative result is `null`, not frame zero. There is no end-of-video check. Without a reference these fields are absent.
+
+The path is relative to the score's directory. PHYZOME records the name, not the file: it never opens, copies or plays the video. Move the relative media tree with the project. Like other project metadata, the name travels in native MIDI patch data and takes. `take mix` keeps the base reference. Use `diff`, `undo` and `redo` as for other edits.
+
+Use 1–255 ASCII bytes total. Separate nonempty names with `/`. Each name allows letters, digits, `.`, `_`, `-` and internal spaces. No trailing dots, `.` or `..` segments, absolute paths, backslashes or Windows device names (including COM0–9 and LPT0–9, even with extensions). No extension is required.
+
 ## What it does not do
 
 - **No true peak**, only sample peak. Inter-sample peaks can exceed the ceiling slightly after conversion.
 - **No dither** when a gain is applied: words are rounded.
 - **No limiter, compressor or clipping.** A target that does not fit is refused.
-- **No tempo changes.** One tempo per score; `fit` never proposes a change.
-- **No video, scenes, narration or pictures**, and no brief format. Markers are ids and times.
+- **No automatic tempo changes.** `fit` checks a mapped score but never writes a map.
+- **No video processing or playback**, and no brief format. Markers are ids and times.
 - **No composing.** `fit` proves timing and loudness, not that the music suits its purpose. That still needs a person.
 - **A note is not a sound.** `fit FILE JSON` and `cues` read the score; a note silenced by a gain lane still counts as a note start.
 

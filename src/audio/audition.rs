@@ -18,7 +18,7 @@ use std::{collections::BTreeSet, io::Write, ops::Range, path::Path};
 /// Compared with `schema audition` by this module's tests.
 const MAX_REQUEST: usize = 64 << 10;
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     #[serde(default)]
@@ -33,6 +33,8 @@ struct Request {
     /// Two versions, each a take of FILE or `@current`: an A/B audition.
     #[serde(default, deserialize_with = "model::present")]
     compare: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "model::present")]
+    aligned: Option<bool>,
     /// A/B only: bring the louder version down to the quieter (default true).
     #[serde(default, rename = "match", deserialize_with = "model::present")]
     matched: Option<bool>,
@@ -57,7 +59,7 @@ struct Plan {
 
 impl Request {
     fn plan(&self, project: &Project) -> Result<Plan, String> {
-        let (beat, total) = grid(project);
+        let (_, total) = grid(project);
         let beats = project.beats;
         let end_ok = self
             .end
@@ -69,7 +71,7 @@ impl Request {
             ));
         }
         // Exactly the renderer's rounding of a beat position to a frame.
-        let frame = |at: f64| (at * beat).round() as usize;
+        let frame = |at: f64| project.clock().frame(at);
         let frames = frame(self.start)..self.end.map_or(total, frame);
         if frames.is_empty() {
             return Err("the range is shorter than one frame".into());
@@ -124,7 +126,14 @@ pub(crate) fn audition(file: &Path, out: &Path, input: &str) -> Result<Value, St
                 crate::schema::explain("audition", input, &e)
             )
         })?;
-    if out.extension().and_then(|x| x.to_str()) != Some("wav") {
+    if req.aligned.is_some() && req.compare.is_none() {
+        return Err("aligned requires compare".into());
+    }
+    if req.aligned == Some(true) {
+        if req.gap_seconds.is_some() {
+            return Err("gap_seconds cannot be used with aligned outputs".into());
+        }
+    } else if out.extension().and_then(|x| x.to_str()) != Some("wav") {
         return Err("choose a new .wav file for the audition".into());
     }
     if let Some(names) = &req.compare {
@@ -133,9 +142,20 @@ pub(crate) fn audition(file: &Path, out: &Path, input: &str) -> Result<Value, St
     if req.matched.is_some() || req.gap_seconds.is_some() {
         return Err("match and gap_seconds apply only to an A/B audition with compare".into());
     }
+    single(file, out, &req, false)
+}
+
+pub(crate) fn prepare(file: &Path, out: &Path) -> Result<Value, String> {
+    if out.extension().and_then(|x| x.to_str()) != Some("wav") {
+        return Err("choose a new .wav file for transport".into());
+    }
+    single(file, out, &Request::default(), true)
+}
+
+fn single(file: &Path, out: &Path, req: &Request, transport: bool) -> Result<Value, String> {
     // Refuse a bad destination before any synthesis or cache write.
     let output = store::check_new(out)?;
-    let project = store::load(file)?;
+    let (source_bytes, project) = store::version(file, store::CURRENT)?;
     let plan = req.plan(&project)?;
     let source = file.canonicalize().map_err(|e| e.to_string())?;
     let mut cache = Stems::open(&[&source, &output])?;
@@ -151,12 +171,25 @@ pub(crate) fn audition(file: &Path, out: &Path, input: &str) -> Result<Value, St
     let cache_log = cache.finish();
     let mut bytes = Vec::with_capacity(44 + excerpt.words.len() * 6);
     write_wav(&mut bytes, &excerpt.words).map_err(|e| e.to_string())?;
+    let position = if transport {
+        Some(crate::transport::start(
+            file,
+            &source_bytes,
+            &bytes,
+            excerpt.words.len(),
+        )?)
+    } else {
+        None
+    };
     store::create_export(out, &bytes)?;
     // Only on success: an error response must stay the only line on stderr.
     if let Some(line) = cache_log {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
     }
-    let (beat, total) = grid(&project);
+    if let Some(position) = position {
+        return Ok(position);
+    }
+    let (_, total) = grid(&project);
     let layers: Vec<&str> = project
         .layers
         .iter()
@@ -168,6 +201,9 @@ pub(crate) fn audition(file: &Path, out: &Path, input: &str) -> Result<Value, St
     Ok(json!({
         "ok": true,
         "command": "audition",
+        "source_version": store::CURRENT,
+        "revision": store::revision(&source_bytes),
+        "render_id": blake3::hash(&bytes).to_hex().as_str(),
         "start": req.start,
         "end": req.end,
         "start_frame": plan.frames.start,
@@ -175,7 +211,7 @@ pub(crate) fn audition(file: &Path, out: &Path, input: &str) -> Result<Value, St
         "frames": frames,
         "seconds": frames as f64 / RATE as f64,
         "print_frames": total,
-        "includes_tail": plan.frames.end > (project.beats * beat).round() as usize,
+        "includes_tail": plan.frames.end > project.clock().frame(project.beats),
         "common_trim_db": excerpt.common_trim_db,
         "layers": layers,
         // With solo or mute: each selected layer's sample peak over these
@@ -255,35 +291,18 @@ fn compare(file: &Path, out: &Path, req: &Request, names: &[String]) -> Result<V
     if matching {
         match_levels(&mut halves)?;
     }
-    let (first, second) = (&halves[0], &halves[1]);
-    let b_start = first.excerpt.words.len() + gap;
-    let mut words = Vec::with_capacity(b_start + second.excerpt.words.len());
-    words.extend_from_slice(&first.excerpt.words);
-    words.resize(b_start, [0; 2]);
-    words.extend_from_slice(&second.excerpt.words);
-    let mut bytes = Vec::with_capacity(44 + words.len() * 6);
-    write_wav(&mut bytes, &words).map_err(|e| e.to_string())?;
-    store::create_export(out, &bytes)?;
-    if let Some(line) = cache_log {
-        let _ = writeln!(std::io::stderr().lock(), "{line}");
-    }
     let after: Vec<Reading> = halves.iter().map(|h| h.excerpt.loudness()).collect();
     let difference = |r: [&Reading; 2]| match (r[0].integrated_lufs, r[1].integrated_lufs) {
         (Some(x), Some(y)) => Some((x - y).abs()),
         _ => None,
     };
     let exact = halves.iter().all(|h| h.gain == 1.);
-    let mut at = 0;
-    let reports: Vec<Value> = halves
+    let mut reports: Vec<Value> = halves
         .iter()
         .zip(&after)
-        .map(|(h, after)| {
-            let report = half_json(h, after, at);
-            at = b_start;
-            report
-        })
+        .map(|(h, after)| half_json(h, after, 0))
         .collect();
-    Ok(json!({
+    let mut reply = json!({
         "ok": true,
         "command": "audition",
         "compare": [a, b],
@@ -296,15 +315,64 @@ fn compare(file: &Path, out: &Path, req: &Request, names: &[String]) -> Result<V
         } else {
             "matched: one half was turned down, so it is not print-exact; \"match\":false gives two print-exact halves"
         },
-        "gap_frames": gap,
-        "gap_seconds": gap as f64 / RATE as f64,
-        "b_start_frame": b_start,
-        "frames": words.len(),
-        "seconds": words.len() as f64 / RATE as f64,
         "difference_lu_before": difference([&halves[0].before, &halves[1].before]),
         "difference_lu": difference([&after[0], &after[1]]),
-        "versions": reports,
-    }))
+    });
+    let frames = if req.aligned == Some(true) {
+        reply["aligned"] = json!(true);
+        reply["sample_rate"] = json!(RATE);
+        write_pair(&output, &mut halves, &mut reports)?
+    } else {
+        let (first, second) = (&halves[0], &halves[1]);
+        let b_start = first.excerpt.words.len() + gap;
+        let mut words = Vec::with_capacity(b_start + second.excerpt.words.len());
+        words.extend_from_slice(&first.excerpt.words);
+        words.resize(b_start, [0; 2]);
+        words.extend_from_slice(&second.excerpt.words);
+        let mut bytes = Vec::with_capacity(44 + words.len() * 6);
+        write_wav(&mut bytes, &words).map_err(|e| e.to_string())?;
+        store::create_export(out, &bytes)?;
+        reports[1]["wav_start_frame"] = json!(b_start);
+        reply["gap_frames"] = json!(gap);
+        reply["gap_seconds"] = json!(gap as f64 / RATE as f64);
+        reply["b_start_frame"] = json!(b_start);
+        words.len()
+    };
+    if let Some(line) = cache_log {
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+    }
+    reply["frames"] = json!(frames);
+    reply["seconds"] = json!(frames as f64 / RATE as f64);
+    reply["versions"] = Value::Array(reports);
+    Ok(reply)
+}
+
+/// Match and meter the actual excerpts, then pad only the shorter tail.
+/// Stage both outputs together so even a late failure cannot expose half a pair.
+fn write_pair(path: &Path, halves: &mut [Half], reports: &mut [Value]) -> Result<usize, String> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let out = store::Output::lock(path)?;
+    out.fresh()?;
+    let stage = tempfile::Builder::new()
+        .prefix(".phyzome-stage-")
+        .tempdir_in(&out.parent)
+        .map_err(|e| e.to_string())?;
+    let frames = halves[0].plan.frames.len().max(halves[1].plan.frames.len());
+    for ((half, report), file) in halves.iter_mut().zip(reports).zip(["A.wav", "B.wav"]) {
+        let words = &mut half.excerpt.words;
+        report["padding_frames"] = json!(frames - words.len());
+        words.resize(frames, [0; 2]);
+        let mut bytes = Vec::with_capacity(44 + frames * 6);
+        write_wav(&mut bytes, words).map_err(|e| e.to_string())?;
+        store::create_export(&stage.path().join(file), &bytes)?;
+        report["file"] = json!(file);
+        report["render_id"] = json!(blake3::hash(&bytes).to_hex().as_str());
+    }
+    renameat_with(CWD, stage.path(), CWD, &out.path, RenameFlags::NOREPLACE)
+        .map_err(|e| e.to_string())?;
+    let _ = stage.keep();
+    out.sync()?;
+    Ok(frames)
 }
 
 /// Bring the louder half down to the quieter one's measured loudness: never
@@ -378,7 +446,7 @@ fn level(r: &Reading) -> Value {
 }
 
 fn half_json(h: &Half, after: &Reading, wav_start: usize) -> Value {
-    let (beat, total) = grid(&h.project);
+    let (_, total) = grid(&h.project);
     let layers: Vec<&str> = h
         .project
         .layers
@@ -398,7 +466,7 @@ fn half_json(h: &Half, after: &Reading, wav_start: usize) -> Value {
         "frames": frames,
         "seconds": frames as f64 / RATE as f64,
         "print_frames": total,
-        "includes_tail": h.plan.frames.end > (h.project.beats * beat).round() as usize,
+        "includes_tail": h.plan.frames.end > h.project.clock().frame(h.project.beats),
         "common_trim_db": h.excerpt.common_trim_db,
         "layers": layers,
         "synthesized": h.sources["synthesized"],
@@ -418,7 +486,8 @@ pub(crate) fn audition_catalog() -> Value {
         "writes": "a new 48 kHz stereo 24-bit WAV: frames [start,end) of the print, built from cached stems",
         "range": "score beats, start inclusive (default 0), end exclusive; 0 <= start < end <= beats; omit end to run to the end of the print including the 4 s tail",
         "solo": "layer ids: sum only these",
-        "mute": "layer ids: leave these out",
+        "mute": "leave these layers out of this audition only; edit set mute changes the project and is undoable",
+        "identity": "source_version @current and revision identify the source; render_id is BLAKE3 of the complete WAV",
         "exact": "no solo or mute: the same bytes as those frames of render's mix.wav. Otherwise the integer sum of those frames of the selected stems. The common trim is always the whole score's",
         "refuses": "a selection that sums beyond 24-bit full scale, instead of clipping",
         "reports": "frames, seconds, common_trim_db, layers, and which layers were synthesized, reused or silent",
@@ -426,6 +495,7 @@ pub(crate) fn audition_catalog() -> Value {
         "compare": {
             "request": "compare: [A, B], each a take of FILE or \"@current\" (the project); the same start, end, solo and mute apply to both",
             "writes": "A, then gap_seconds of digital silence (default 0.5, 0 to 5), then B; each half covers the same beats of its own version, so tempos may differ",
+            "aligned": "true: audition FILE NEW_DIR JSON writes A.wav and B.wav starting at frame zero, shorter padded with silence after matching; omit gap_seconds. versions report file, version, revision, render_id, source frames and padding_frames; see schema.outputs.audition_aligned",
             "match": "default true: the louder half is turned down to the quieter one's BS.1770 loudness (no boost, no dither, within 0.1 LU) and is then not print-exact; false: two print-exact halves",
             "refuses": "matching a half with no measurable loudness (under 400 ms, silent, below -70 LUFS)",
             "reports": "b_start_frame, difference_lu, and per version the frames, layers, synthesized and reused, loudness before and after and gain_db",

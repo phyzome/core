@@ -1,15 +1,18 @@
 ---
 name: phyzome
-description: Make, change and deliver music with PHYZOME, a command-line instrument that turns a JSON score into WAV audio (a mix, one stem per layer and MIDI) from built-in synthesizers and drum voices. Use it when asked to compose, arrange, edit, mix, render, audition or compare a piece with the phyzome command, to fit music to an exact length or to moments given in seconds, to deliver a WAV at a loudness, or to work on an existing PHYZOME score or MIDI file. It does not edit recordings, samples or other audio files.
+description: Make, change and deliver music with PHYZOME, a command-line instrument for WAV recordings, synthesizers and drums. Use it to compose, arrange, edit, mix, render, audition or compare a piece, fit music to an exact length or to moments in seconds, deliver a WAV at a target loudness, edit samples or work on a PHYZOME score or MIDI file.
 ---
 
 # PHYZOME
 
-PHYZOME is an instrument played from the command line. A piece is one JSON project file. Each command prints one JSON object on stdout, or one error object on stderr and exits non-zero; `phyzome skill` and `phyzome guide TOPIC` print Markdown. Audio is 48 kHz stereo 24-bit WAV. No sound card, network or model is needed.
+Each command prints JSON on stdout, or an error object on stderr and exits non-zero; `phyzome skill` and `phyzome guide TOPIC` print Markdown. Output is 48 kHz stereo 24-bit WAV.
 
 Start with `phyzome --version`. `phyzome guide` lists deeper topics; `phyzome schema` describes every input with its fields, limits and examples.
 
 ## Ground rules
+
+- For recordings, stems, clip edits and music under speech, start with `phyzome guide audio`. Keep the sibling audio folder with the score and its takes.
+- For bends and independent timing see `phyzome guide stretch`; for printed strikes and drones see `phyzome guide metal`.
 
 - Never write or hand-edit the project file. `phyzome new` creates it, `phyzome edit` changes it, `phyzome inspect` reads it.
 - Pass each JSON argument as one shell argument, in single quotes; for long or nested JSON, write it to a file and pass "$(cat FILE)" as that argument.
@@ -17,7 +20,7 @@ Start with `phyzome --version`. `phyzome guide` lists deeper topics; `phyzome sc
 - Every changing edit is one undo step: `phyzome undo FILE`. Never undo a response whose `changed` is false.
 - Guard edits to files you share: `phyzome edit FILE JSON --if-match REVISION` with the `revision` of your last response. If it is stale, inspect again instead of retrying.
 - An agent cannot listen. Report what you measured and where the files are; the person listens.
-- Rendering caches each layer's audio in $XDG_CACHE_HOME/phyzome, by default ~/.cache/phyzome (at most 1 GB, safe to delete; `phyzome guide cache`).
+- Rendering caches stems in $XDG_CACHE_HOME/phyzome, by default ~/.cache/phyzome (at most 1 GB, safe to delete; `phyzome guide cache`).
 
 ## 1. Start a piece from nothing
 
@@ -75,7 +78,9 @@ phyzome edit cue.json '[{"op":"insert","layer":"hit","note":{"beat":16,"len":1,"
 phyzome fit cue.json '{"seconds":30,"markers":[{"id":"drop","at":12,"land":"note"}],"subdivision":4}'
 ```
 
-One tempo per piece: if no tempo lands every marker, `fit` names the misses; try a finer `subdivision`, or place a note off the grid. Deeper: `phyzome guide delivery`; `phyzome schema fit`, `phyzome schema fit_file`.
+`fit` proposes constant tempos. For steps and ramps, replace `tempo_map` with a `tempo` edit, then check with `phyzome fit FILE JSON`. See `phyzome guide delivery`.
+
+`phyzome cues cue.json '{"beats_per_bar":4,"export":{}}'` exports note and clip timing in 48 kHz frames.
 
 ## 4. Deliver
 
@@ -117,8 +122,6 @@ The response gives `difference_lu_before` (how far apart the two were) and `diff
 5. A refusal that names a lock means someone protected that part: ask before `unlock`.
 
 Deeper: `phyzome guide errors`, `phyzome guide memory`, `phyzome guide midi`.
-
-The binary carries no example scores: the quickest first sound is a short piece from nothing (section 1), rendered.
 
 ## The sound in one page
 

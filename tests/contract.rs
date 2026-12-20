@@ -211,6 +211,31 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
         ("recipes [JSON]", v(&["recipes"])),
         ("recipes [JSON]", v(&["recipes", r#"{"id":"soft_anchor"}"#])),
         ("render FILE DIR", v(&["render", "song.json", "print"])),
+        (
+            "audio pitch SOURCE.wav",
+            v(&["audio", "pitch", "print/mix.wav"]),
+        ),
+        (
+            "audio slices SOURCE.wav",
+            v(&["audio", "slices", "print/mix.wav"]),
+        ),
+        (
+            "audio snap SOURCE.wav JSON",
+            v(&[
+                "audio",
+                "snap",
+                "print/mix.wav",
+                r#"{"root":0,"scale":"major"}"#,
+            ]),
+        ),
+        (
+            "audio probe SOURCE.wav",
+            v(&["audio", "probe", "print/mix.wav"]),
+        ),
+        (
+            "audio import PROJECT.json SOURCE.wav",
+            v(&["audio", "import", "song.json", "print/mix.wav"]),
+        ),
         ("diagnose FILE [MIX.wav]", v(&["diagnose", "song.json"])),
         (
             "diagnose FILE [MIX.wav]",
@@ -259,6 +284,17 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
             v(&["deliver", "song.json", "d.wav", r#"{"seconds":2}"#]),
         ),
         ("inspect FILE [--revision]", v(&["inspect", "song.json"])),
+        ("summary FILE", v(&["summary", "song.json"])),
+        ("watch FILE [--since CURSOR]", v(&["watch", "song.json"])),
+        (
+            "transport FILE prepare OUT.wav",
+            v(&["transport", "song.json", "prepare", "cached.wav"]),
+        ),
+        (
+            "transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME]",
+            v(&["transport", "song.json", "play", "RENDER_ID", "TOKEN", "0"]),
+        ),
+        ("levels FILE", v(&["levels", "song.json"])),
         (
             "inspect FILE [--revision]",
             v(&["inspect", "song.json", "--revision"]),
@@ -380,6 +416,63 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
 }
 
 #[test]
+fn watch_polls_once_and_distinguishes_undo_from_no_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let success = |args: &[&str]| {
+        let r = run(dir, args, &[]);
+        assert_eq!(r.code, Some(0), "{}", String::from_utf8_lossy(&r.stderr));
+        assert!(r.stderr.is_empty());
+        one_json_line(&r.stdout, args[0])
+    };
+    let piece = r#"{"title":"Poll","bpm":120,"bars":1,"layers":[{"id":"pad","voice":"poly"}]}"#;
+    success(&["new", "song.json", piece]);
+    let initial = success(&["watch", "song.json"]);
+    let cursor = initial["cursor"].as_str().unwrap();
+    let poll = |since: &str| success(&["watch", "song.json", "--since", since]);
+    assert_eq!(initial["command"], "watch");
+    assert_eq!(initial["watch_version"], 1);
+    assert_eq!(initial["resync"], true);
+    assert_eq!(initial["events"], json!([]));
+    assert_eq!(poll(&"f".repeat(64)), initial);
+
+    let edit = r#"{"op":"set","layer":"pad","param":"tone","value":0.3}"#;
+    let edited = success(&["edit", "song.json", edit]);
+    success(&["undo", "song.json"]);
+    let changes = poll(cursor);
+    assert_eq!(changes["resync"], false);
+    assert_eq!(changes["revision"], initial["revision"]);
+    assert_ne!(changes["cursor"], initial["cursor"]);
+    let events = &changes["events"];
+    assert_eq!(
+        events,
+        &json!([
+            {"command":"edit","affected_layers":["pad"],"cursor":events[0]["cursor"],
+             "previous_revision":initial["revision"],"revision":edited["revision"]},
+            {"command":"undo","affected_layers":["pad"],"cursor":changes["cursor"],
+             "previous_revision":edited["revision"],"revision":initial["revision"]}
+        ])
+    );
+    let middle = events[0]["cursor"].as_str().unwrap();
+    assert_eq!(poll(middle)["events"], json!([events[1]]));
+    let idle = poll(changes["cursor"].as_str().unwrap());
+    assert_eq!(idle["resync"], false);
+    assert_eq!(idle["events"], json!([]));
+    assert_eq!(idle["cursor"], changes["cursor"]);
+
+    for args in [
+        &["watch", "song.json", "--since"][..],
+        &["watch", "song.json", "--since", "bad"],
+        &["watch", "song.json", "--from", cursor],
+    ] {
+        let r = run(dir, args, &[]);
+        assert_eq!(r.code, Some(1));
+        assert!(r.stdout.is_empty());
+        assert_eq!(one_json_line(&r.stderr, "watch")["ok"], false);
+    }
+}
+
+#[test]
 fn the_contract_holds_and_matches_its_snapshot() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -411,9 +504,20 @@ fn the_contract_holds_and_matches_its_snapshot() {
 
     let mut outputs = Map::new();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut prepared = Value::Null;
     for (form, args) in &calls {
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let argv: Vec<&str> = args
+            .iter()
+            .map(|arg| match arg.as_str() {
+                "RENDER_ID" => prepared["render_id"].as_str().unwrap(),
+                "TOKEN" => prepared["token"].as_str().unwrap(),
+                other => other,
+            })
+            .collect();
         let r = run(dir, &argv, &[]);
+        if *form == "transport FILE prepare OUT.wav" {
+            prepared = one_json_line(&r.stdout, form);
+        }
         let label = format!(
             "{form} :: {}",
             args[..args.len().min(3)]
@@ -555,7 +659,7 @@ fn the_contract_holds_and_matches_its_snapshot() {
     }
 
     let snapshot = json!({
-        "version_line": "0.5",
+        "version_line": "0.6",
         "commands": help["commands"],
         "usage_forms": forms,
         "outputs": outputs,

@@ -171,6 +171,52 @@ fn cached_prints_are_clean_prints_and_report_every_layer() {
 }
 
 #[test]
+fn continuous_seed_color_and_filter_lane_invalidate_a_noted_stem() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let score = json!({"title":"Air","beats":2,"bpm":120,
+        "layers":[{"id":"air","voice":"round","space":0}]});
+    run(dir, &[], &["new", "p", &score.to_string()]).unwrap();
+    let note = json!({"op":"insert","layer":"air","note":{"beat":0,"len":1,"key":60,"vel":72}});
+    run(dir, &[], &["edit", "p", &note.to_string()]).unwrap();
+
+    let bed = |color: &str, seed: u32| json!({"op":"continuous","layer":"air","settings":{"color":color,"seed":seed}});
+    let filter = json!({"op":"lane","layer":"air","lane":{"param":"noise_lowpass_hz",
+        "points":[{"beat":0,"value":400},{"beat":2,"value":12000}]}});
+    let mut previous = None;
+    for (case, edit) in [
+        ("pink42", bed("pink", 42)),
+        ("pink43", bed("pink", 43)),
+        ("white43", bed("white", 43)),
+        ("filtered", filter),
+    ] {
+        run(dir, &[], &["edit", "p", &edit.to_string()]).unwrap();
+        let cold = format!("{case}-cold");
+        let warm = format!("{case}-warm");
+        let off = format!("{case}-off");
+        let miss = render(dir, &[], &cold);
+        assert_eq!(results(&miss), [("air".into(), "miss".into())], "{case}");
+        let hit = render(dir, &[], &warm);
+        assert_eq!(results(&hit), [("air".into(), "hit".into())], "{case}");
+        let disabled = render(dir, &[("PHYZOME_CACHE", "off")], &off);
+        assert_eq!(disabled["mode"], "off");
+
+        let mut clean = tree(&dir.join(off));
+        assert!(
+            tree(&dir.join(cold)) == clean,
+            "{case}: cold differs from off"
+        );
+        assert!(
+            tree(&dir.join(warm)) == clean,
+            "{case}: warm differs from off"
+        );
+        let stem = clean.remove("stems/air.wav").unwrap();
+        assert!(previous.as_ref() != Some(&stem), "{case}: unchanged stem");
+        previous = Some(stem);
+    }
+}
+
+#[test]
 fn bad_settings_and_unsafe_locations_are_refused() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

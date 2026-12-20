@@ -59,6 +59,86 @@ fn capture() -> Value {
     json!({"op":"capture","id":"echo","layer":"line","start":0,"end":4})
 }
 
+#[cfg(target_os = "linux")]
+fn allocation_error(t: &Take, kib: &str, args: &[&str], expected: &str) {
+    let before = t.bytes();
+    let out = std::process::Command::new("sh")
+        .current_dir(t.0.path())
+        .env("PHYZOME_CACHE", "off")
+        .args([
+            "-c",
+            r#"ulimit -v "$1" && shift && exec "$@""#,
+            "limited",
+            kib,
+            env!("CARGO_BIN_EXE_phyzome"),
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(
+        error["error"].as_str().unwrap().contains(expected),
+        "{error}"
+    );
+    assert_eq!(t.bytes(), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn import_file_buffer_failure_is_recoverable() {
+    let t = Take::new();
+    fs::File::create(t.0.path().join("large.wav"))
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    allocation_error(
+        &t,
+        "65536",
+        &["audio", "import", "p", "large.wav"],
+        "cannot allocate file buffer",
+    );
+    assert!(!t.0.path().join("p.audio").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn import_pcm_and_reload_sample_failures_are_recoverable() {
+    use std::io::Write;
+    let t = Take::new();
+    let dir = t.0.path();
+    // Sparse 48 kHz mono silence: 8 MiB input, 32 MiB stereo samples,
+    // then another 32 MiB for serialization. No resampling allocation.
+    let len = 8_u32 << 20;
+    let mut wav = fs::File::create(dir.join("silence.wav")).unwrap();
+    wav.write_all(b"RIFF").unwrap();
+    wav.write_all(&(36 + len).to_le_bytes()).unwrap();
+    wav.write_all(b"WAVEfmt \x10\0\0\0\x01\0\x01\0").unwrap();
+    wav.write_all(&48000_u32.to_le_bytes()).unwrap();
+    wav.write_all(&96000_u32.to_le_bytes()).unwrap();
+    wav.write_all(b"\x02\0\x10\0data").unwrap();
+    wav.write_all(&len.to_le_bytes()).unwrap();
+    wav.set_len(u64::from(len) + 44).unwrap();
+    drop(wav);
+
+    let import = ["audio", "import", "p", "silence.wav"];
+    allocation_error(&t, "65536", &import, "cannot allocate converted PCM");
+    assert!(!dir.join("p.audio").exists());
+    let info = t.run(&import, true);
+    assert_eq!(info["frames"], len / 2);
+    let mut project = fixture();
+    project["layers"][0]["voice"] = json!("audio");
+    project["layers"][0]["notes"] = json!([]);
+    project["layers"][0]["clips"] = json!([{
+        "source":info["source"], "converted":info["converted"], "start":0, "to":1
+    }]);
+    fs::write(dir.join("p"), project.to_string()).unwrap();
+    let edit = json!({"op":"set","layer":"bed","param":"gain","value":0.5}).to_string();
+    let args = ["edit", "p", &edit];
+    allocation_error(&t, "32768", &args, "cannot allocate converted samples");
+    assert_eq!(t.run(&args, true)["changed"], true);
+}
+
 #[test]
 fn discoverable_examples_work_and_removal_restores_absence() {
     let t = Take::new();

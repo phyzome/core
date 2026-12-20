@@ -1,8 +1,12 @@
 # PHYZOME
 
-PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes, each played by a built-in synthesizer or drum voice) and PHYZOME renders it to WAV: a stereo mix, one stem per layer, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text; every other command prints one JSON object.
+PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes played by built-in synthesizer and drum voices, or of WAV clips) and PHYZOME renders it to WAV: a stereo mix, one stem per layer, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text; every other command prints one JSON object.
 
-Version 0.5.1, the first public version. Licensed under MIT or Apache-2.0.
+Version 0.6.0. Licensed under MIT or Apache-2.0.
+
+Use `phyzome guide stretch` to change a clip's duration without retuning it, or retune it without moving the end. On solo vocals, try `formant_preservation` to keep vowel resonances closer to their original frequencies. `phyzome guide metal` turns a printed synth note into a layered strike, drone and reverse sweep. The more extreme settings deliberately allow grain and smearing.
+
+For WAV recordings or printed stems run `phyzome guide audio`. `phyzome audio probe SOURCE.wav` measures a recording. `phyzome audio import PROJECT.json SOURCE.wav` stages immutable assets beside the project. Use `edit` to place clips and duck music under speech. Keep the sibling `PROJECT.audio/` folder with the project, undo history and takes. See [Audio layers](src/guide/audio.md).
 
 ## Install
 
@@ -40,7 +44,7 @@ phyzome render song.json first-render
 phyzome diagnose song.json first-render/mix.wav > first-render/diagnose.json
 ```
 
-Play `first-piece.wav` in that folder. `first-render/` holds `mix.wav`, one WAV per layer in `stems/` and the notes in `song.mid`; a render is the score plus a four-second tail for echoes to die away (24 s here), while `deliver` writes exactly the seconds you ask for, with a fade. Every edit was one undo step (`phyzome undo song.json`), and every command printed what it wrote. To change one part, edit and audition again: only the changed layer is synthesized again, so that takes about a second.
+Play `first-piece.wav` in that folder. `first-render/` holds `mix.wav`, one WAV per layer in `stems/` and the notes in `song.mid`; a render is the score plus a four-second tail for echoes to die away (24 s here; a score of dry WAV clips alone gets no tail), while `deliver` writes exactly the seconds you ask for, with a fade. Every edit was one undo step (`phyzome undo song.json`), and every command printed what it wrote. To change one part, edit and audition again: only the changed layer is synthesized again, so that takes about a second.
 
 That speed comes from the stem cache, which keeps each layer's audio in `$XDG_CACHE_HOME/phyzome`, by default `~/.cache/phyzome`. One long render can put hundreds of megabytes there; it never grows past 1 GB (`PHYZOME_CACHE_MAX_BYTES` changes the cap), and `phyzome cache clear` empties it at any time. See [the stem cache](docs/cache.md).
 
@@ -60,9 +64,9 @@ To try it, tell your agent: "Use the phyzome command to make a 30-second piece a
 
 ## What it does and does not do
 
-- **Does:** synthesized voices only (three analogue-style synths, a bass, pads, plucks, leads and two drum kits; `phyzome params` lists 13), patterns and recipes for writing parts, automation, per-layer effects, undo and redo, named takes, loudness-matched A/B auditions, exact-length deliveries at a target loudness, and MIDI export and import.
-- **Does not:** take audio in, play samples or recordings, edit existing audio files, write MP3 or any format but WAV (48 kHz, 24-bit, stereo), change tempo within a piece, play live to a sound card, or show a user interface. It does not compose: you or your agent write the notes.
-- **What is measured, and what is not.** Loudness is ITU-R BS.1770 integrated loudness and levels are sample peak, not true peak; `deliver` refuses rather than clip. Renders are deterministic: the same score gives the same bytes on the same build and machine, and a cached reprint gives the same bytes as a full one. Nobody has run formal listening tests: the guidance gives measured starting points, not judgements of how good something sounds. An agent cannot listen, so the person should.
+- **Does:** synthesized voices and WAV clips (cut, stretched, retuned, ducked under speech), patterns and recipes for writing parts, automation, per-layer effects, tempo changes within a piece, undo and redo, named takes, loudness-matched A/B auditions, exact-length deliveries at a target loudness, MIDI export and import, and for a recording: loudness and cut-point measurements, sung-pitch detection, scale correction and harmony parts.
+- **Does not:** overwrite source recordings, write MP3 or any audio format but WAV (48 kHz, 24-bit, stereo), play live to a sound card, or show a user interface.
+- **What is measured, and what is not.** Loudness is ITU-R BS.1770 integrated loudness and reported levels are sample peak, not true peak; `deliver` refuses rather than clip. The optional per-layer limiter (`voice_processing`) estimates true peak; its ceiling is an estimate rather than a bound. Renders are deterministic: the same score gives the same bytes with the same build on the same machine, and a cached reprint gives the same bytes as a full one. Nobody has run formal listening tests: the guidance gives measured starting points, not judgements of how good something sounds. An agent cannot listen, so the person should.
 
 ## Platforms
 
@@ -84,7 +88,7 @@ The tests need nothing but Rust and the crate's locked dependencies. A debug bui
 
 ## The contract
 
-The promises start with 0.5.1. Through 0.5.x, command names and their arguments, the JSON fields of every input and output (none removed, renamed or retyped; new ones may appear) and the exit statuses stay as they are, and every JSON output carries `version`. A project file saved by 0.5.1 or later opens and renders in every later 0.x version; if the format has to change before 1.0, the newer version converts the old file rather than refuse it. The same version renders the same file to the same bytes on the same machine; later versions aim to keep files sounding the same, not bit for bit, and say so when they don't. Exported WAV and MIDI files are standard. Error wording, the text of the skill and guides, timing and the exact bytes of audio across machines are not promised. [docs/contract.md](docs/contract.md) is the full statement; a test pins the commands and outputs.
+The promises start with 0.5.1 and hold through 0.6.x: command names and their arguments, the JSON fields of every input and output (none removed, renamed or retyped; new ones may appear) and the exit statuses stay as they are, and every JSON output carries `version`. A project file saved by 0.5.1 or later opens and renders in every later 0.x version; if the format has to change before 1.0, the newer version converts the old file rather than refuse it. The same version renders the same file to the same bytes on the same machine; later versions aim to keep files sounding the same, not bit for bit, and say so when they don't. Exported WAV and MIDI files are standard. Error wording, the text of the skill and guides, timing and the exact bytes of audio across machines are not promised. [docs/contract.md](docs/contract.md) is the full statement; a test pins the commands and outputs. [CHANGELOG.md](CHANGELOG.md) lists what each version changed and how to upgrade.
 
 ## Licence
 

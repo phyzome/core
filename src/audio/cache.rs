@@ -192,7 +192,17 @@ fn key(engine: &[u8; 32], layer: &Layer, frames: usize, beat: f64, seed: u64) ->
     // tells `None` from `Some(default)` and -0.0 from 0.0. It prints floats with
     // the shortest digits that read back to the same bits. Its format may change
     // with the compiler, whose version is part of the engine.
-    let layer = format!("{layer:?}");
+    let layer = if layer.clips.is_empty() {
+        format!("{layer:?}")
+    } else {
+        // The verified conversion hash already identifies every sample.
+        // Never expand the shared PCM buffers as decimal text.
+        let mut key_layer = layer.clone();
+        for clip in &mut key_layer.clips {
+            clip.samples = Default::default();
+        }
+        format!("{key_layer:?}")
+    };
     let mut hash = blake3::Hasher::new();
     hash.update(b"phyzome stem key\0");
     hash.update(&FORMAT.to_le_bytes());
@@ -804,6 +814,19 @@ fn millis(since: Instant) -> f64 {
     (since.elapsed().as_secs_f64() * 1e4).round() / 10.
 }
 
+fn window_peak(chunk: &[Stereo]) -> io::Result<Stereo> {
+    let mut peak = [0f32; 2];
+    for frame in chunk {
+        for c in 0..2 {
+            if !frame[c].is_finite() {
+                return Err(io::Error::other("non-finite layer level"));
+            }
+            peak[c] = peak[c].max(frame[c].abs());
+        }
+    }
+    Ok(peak)
+}
+
 impl Stems {
     /// The exact v0.3 path: no cache, no environment.
     pub(crate) fn off() -> Self {
@@ -922,8 +945,46 @@ impl Stems {
         seed: u64,
         pass: usize,
     ) -> io::Result<(Vec<Stereo>, Meters)> {
+        self.cached(layer, frames, beat, seed, Some(pass))
+    }
+
+    /// A distinct key domain lets compact stereo peaks share the checked
+    /// entry format, size cap, locks, verification and eviction policy.
+    pub(super) fn outline(
+        &mut self,
+        layer: &Layer,
+        frames: usize,
+        beat: f64,
+        seed: u64,
+    ) -> io::Result<Vec<Stereo>> {
+        self.cached(layer, frames, beat, seed, None).map(|x| x.0)
+    }
+
+    fn cached(
+        &mut self,
+        layer: &Layer,
+        frames: usize,
+        beat: f64,
+        seed: u64,
+        pass: Option<usize>,
+    ) -> io::Result<(Vec<Stereo>, Meters)> {
         // Muted, empty or zero-gain layers cost nothing and would waste an entry.
         let quiet = silent(layer, beat);
+        let windows = frames.div_ceil(super::RATE);
+        let generate = || {
+            if pass.is_none() && quiet {
+                return Ok((vec![[0.; 2]; windows], Meters::default()));
+            }
+            let (audio, meters) = layer_audio(layer, frames, beat, seed);
+            if pass.is_some() {
+                return Ok((audio, meters));
+            }
+            let peaks = audio
+                .chunks(super::RATE)
+                .map(window_peak)
+                .collect::<io::Result<_>>()?;
+            Ok((peaks, meters))
+        };
         if self.mode == Mode::Off {
             let source = if quiet {
                 Source::Silent
@@ -931,22 +992,42 @@ impl Stems {
                 Source::Synthesized
             };
             self.source(layer, source);
-            return Ok(layer_audio(layer, frames, beat, seed));
+            return generate();
         }
+        // Engine identity is a command cost, not part of the first layer.
+        let engine = if !quiet && self.dir.is_some() {
+            self.engine()
+        } else {
+            None
+        };
         let started = Instant::now();
-        let mut event = json!({"layer": layer.id, "pass": pass});
+        let mut event = match pass {
+            Some(pass) => json!({"layer": layer.id, "pass": pass}),
+            None => json!({"layer": layer.id, "kind":"outline"}),
+        };
         if quiet {
             self.source(layer, Source::Silent);
             self.record(event, "silent", started);
-            return Ok(layer_audio(layer, frames, beat, seed));
+            return generate();
         }
-        let Some((dir, engine)) = self.dir.clone().and_then(|d| Some((d, self.engine()?))) else {
-            let fresh = layer_audio(layer, frames, beat, seed);
+        let Some((dir, engine)) = self.dir.clone().zip(engine) else {
+            let fresh = generate()?;
             self.source(layer, Source::Synthesized);
             self.record(event, "uncached", started);
             return Ok(fresh);
         };
         let key = key(&engine, layer, frames, beat, seed);
+        let (key, count) = if pass.is_none() {
+            (
+                Hash::from_bytes(blake3::derive_key(
+                    "phyzome isolated stereo peaks v1",
+                    key.as_bytes(),
+                )),
+                windows,
+            )
+        } else {
+            (key, frames)
+        };
         let name = name(&key);
         let path = dir.join(&name);
         event["key"] = key.to_hex().as_str().into();
@@ -954,7 +1035,7 @@ impl Stems {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => Some(Err(format!("open: {e}"))),
             Ok(mut file) => {
-                let found = read_entry(&mut file, &key, frames);
+                let found = read_entry(&mut file, &key, count);
                 if found.is_ok() {
                     self.used.insert(name.clone());
                     if let Err(e) = file.set_modified(SystemTime::now()) {
@@ -967,7 +1048,7 @@ impl Stems {
         match found {
             Some(Ok(cached)) => {
                 if self.mode == Mode::Verify {
-                    let fresh = layer_audio(layer, frames, beat, seed);
+                    let fresh = generate()?;
                     if let Some(diff) = difference(&cached, &fresh) {
                         return Err(io::Error::other(format!(
                             "cache verify failed: layer {} entry {} differs from a fresh synthesis ({diff}) in {}",
@@ -989,7 +1070,7 @@ impl Stems {
                 let _ = fs::remove_file(&path);
             }
         }
-        let fresh = layer_audio(layer, frames, beat, seed);
+        let fresh = generate()?;
         let stored = match self.store(&dir, &key, &name, &fresh) {
             Ok(stored) => stored,
             Err(e) => {
@@ -1539,6 +1620,10 @@ mod tests {
             perf(|p| up(&mut p.drift)),
             perf(|p| up(&mut p.scoop)),
             perf(|p| up(&mut p.stack)),
+            perf(|p| p.gear_num = 7),
+            perf(|p| p.gear_den = 3),
+            perf(|p| p.gear_phase = 0.25),
+            perf(|p| p.gear_mix = 0.5),
             // Lane and its point (gestures use the same point type)
             lane(|l| l.param = Param::Width),
             lane(|l| up(&mut l.points[0].beat)),
@@ -1666,6 +1751,72 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), good);
         let hit = get(&mut stems(dir.path(), Mode::On, u64::MAX), &p, 0);
         assert_eq!(hit.2["result"], "hit");
+    }
+
+    #[test]
+    fn outline_rejects_nonfinite_samples_in_either_channel() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for frame in [[bad, 0.], [0., bad]] {
+                assert_eq!(
+                    window_peak(&[[1., -1.], frame]).unwrap_err().to_string(),
+                    "non-finite layer level"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn outline_hits_exclude_engine_time_and_check_size_and_content() {
+        let dir = private_temp();
+        let p = short();
+        let (beat, frames) = grid(&p);
+        let open = |mode| stems(dir.path(), mode, u64::MAX);
+        let read = |s: &mut Stems| s.outline(&p.layers[0], frames, beat, p.seed);
+        let mut cold = open(Mode::On);
+        let peaks = read(&mut cold).unwrap();
+        let event = &cold.layers[0];
+        let path = path_of(dir.path(), event);
+        let key = Hash::from_hex(event["key"].as_str().unwrap()).unwrap();
+        let mut warm = open(Mode::On);
+        let start = Instant::now();
+        let hit = read(&mut warm).unwrap();
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(hit, peaks);
+        assert_eq!(warm.layers[0]["result"], "hit");
+        let ms = warm.layers[0]["ms"].as_f64().unwrap();
+        // Both reported intervals round independently to the nearest 0.1 ms.
+        assert!(
+            warm.engine_ms + ms <= elapsed + 0.1,
+            "engine={} hit={ms} wall={elapsed}",
+            warm.engine_ms
+        );
+
+        let plant = |samples: &[Stereo]| {
+            write_entry(
+                &mut File::create(&path).unwrap(),
+                &key,
+                samples,
+                &Meters::default(),
+            )
+            .unwrap();
+        };
+        plant(&peaks[1..]);
+        let mut repair = open(Mode::On);
+        assert_eq!(read(&mut repair).unwrap(), peaks);
+        assert_eq!(repair.layers[0]["result"], "rejected");
+        assert!(
+            repair.layers[0]["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("size ")
+        );
+        assert_eq!(read(&mut open(Mode::Verify)).unwrap(), peaks);
+        let mut wrong = peaks;
+        wrong[0][0] += 1.;
+        plant(&wrong);
+        assert_eq!(read(&mut open(Mode::On)).unwrap(), wrong);
+        let err = read(&mut open(Mode::Verify)).unwrap_err().to_string();
+        assert!(err.contains("cache verify failed"), "{err}");
     }
 
     #[test]

@@ -441,6 +441,44 @@ Three independent layer fields use the same flat `set` syntax. `pan` (−1 left,
 
 The renderer combines dry sound, Space and any independent returns before optional EQ, compression and color. It preserves the mid signal, reduces low frequencies in the side signal and scales the remaining side by `width`. DC filtering, pan, gain and the end fade follow. A panned layer can still lean to one side at low frequencies. Compare the same passage in the mix and the changed stem at matched playback levels. Check bass side energy, left/right balance, correlation, mono fold and peaks before accepting a move. Don't widen or center everything automatically.
 
+### Frame-aligned comparison
+
+`phyzome audition song.json pair '{"compare":["a","@current"],"aligned":true,"match":false}'` writes two equal-length WAVs in a new directory. See [range audition](docs/audition.md) for identity, padding and matching semantics.
+
+## Discover controls
+
+Read `phyzome params` → `controls` without opening a score. Key rows by **(op, id)**,
+not by id alone: `set` accepts `tone` on every layer, but a `lane` can move it
+only on `poly`, `round` and `velvet`. Drum `set` and synth `performance` have
+different `decay_ms` ranges. `voices` lists where a control can be adjusted,
+not a guarantee that it will be audible in the current patch.
+
+- Use inclusive `min`/`max` in `unit`, or the exact JSON `choices`. `off`
+  is an additional legal value. `scale` (`linear`, `log`, `choice`) describes
+  display, not interpolation. Keep off values outside a logarithmic slider.
+- `default` is a constant, a map keyed by voice for new layers and patches,
+  or a source. `layer.voice` means keep the required current voice. A missing
+  lane falls back to its named layer, synth or drum field, a constant, or
+  `voice-derived` filtering. Empty clip curves use the named clip scalar.
+  Clip scalars are clip placement/playback fields, not synth or curve
+  controls; see `schema edit` for their bounds. Gesture `position` uses
+  the point's `value` field.
+- For `set` and `lane`, use `id` as `param`. Gesture `position` is required
+  on each point; its links use lane ids, voices and ranges. `automation`
+  replaces CC1 directly. Clip curves use `id` as the field and `at` in
+  fractions of output duration, not beats. `performance` replaces the whole
+  object (`replaces`); omitted keys reset. Nonzero glide requires
+  `legato:true` (`requires_nonzero`).
+- `required_in_patch` names voices where an explicit synth patch must
+  include that field, not extra fields to send with a single `set`.
+  `max_writers_per_layer` counts lanes and gesture links together for
+  that target. When changing voice, `requires_compatible` lists retained
+  layer fields that must still validate; remove incompatible writers first.
+- Check `phyzome schema edit` for request shapes and additional constraints.
+  Wrong types, unknown targets, unsupported settings, duplicate writers and
+  out-of-range values fail without committing the batch. `undo FILE` reverses
+  a committed batch. Discovery itself creates no history.
+
 ## Interface
 
 | Arguments after `phyzome` | Result |
@@ -461,8 +499,18 @@ The renderer combines dry sound, Space and any independent returns before option
 | `suggest FILE JSON` | Compare the notes a layer holds at two beat positions and propose a voicing for the second that keeps common tones, or `no_change`. `phyzome guide harmony`. |
 | `preview FILE OUT.wav JSON` | Write a **new** WAV of a short window (0.1–16 s, 1–8 loops) of one `poly`, `round` or `velvet` layer over the cached backing, with scripted tone and gain changes that never touch the score. `phyzome schema preview`. |
 | `new FILE JSON` | Write a **new**, empty project from `{"title","bpm","beats" (or "bars"),"layers":[{"id","voice"}…]}`; returns the resolved length and the `revision` for `--if-match`. |
+| `audio probe SOURCE.wav` | Measure WAV format, duration, levels, silence, windows and onset times. |
+| `audio pitch SOURCE.wav` | Estimate the pitch of one sung line in 10 ms `observations` (`hz`, `midi`, `key`, `cents`, `confidence`) and summarize steady `notes`, on the source's own clock. Reads no project and writes nothing; see `guide pitch`. |
+| `audio slices SOURCE.wav` | Find transients, probable vocal regions, notes, low-click cuts with suggested fades and loops in the 48 kHz clip clock. Read-only; see `guide slices`. |
+| `audio snap SOURCE.wav JSON` | Propose a key and scale correction for the same kind of line: `{"root","scale"}`, optionally `retune_ms`, `strength`, `vibrato`, `max_cents` and `hysteresis_cents`. Returns the observations with each `target_key` and `correction_cents`, one integer per 480 converted frames, to check and then set on the clip. Writes nothing; see `guide pitch`, `schema snap` and [pitch correction](docs/snap.md). |
+| `audio import PROJECT.json SOURCE.wav` | Stage immutable WAV and 48 kHz conversion in PROJECT.audio. `phyzome guide audio` explains placement, clip edits and ducking. |
+| `guide stretch`, `guide metal` | Independent clip pitch and length, curves over output time and measured experiments with printed stems. |
 | `inspect FILE` | Validate and print the complete project object, without a wrapper. |
 | `inspect FILE --revision` | Return `{project,revision}` from one read. |
+| `summary FILE` | Compact read-only summary v1: revision, title, bpm, beats, ordered layer IDs, active take name or null, sample rate and print duration in frames and seconds. See `schema` → `outputs.summary` and [take identity](docs/takes.md#identity). |
+| `watch FILE [--since CURSOR]` | [Poll committed project changes](docs/watch.md) once. Start without a cursor; reconnect with the last processed cursor. See `schema` → `outputs.watch`. A poll takes the writer lock on the project's folder ([saving and recovery](#saving-and-recovery)). |
+| `transport FILE prepare OUT.wav` · `transport FILE ACTION RENDER_ID TOKEN TICK_US [FRAME]` | [Cached render position](docs/transport.md): play, pause, position or seek against a client clock. No audio device. `prepare` also starts change tracking, as `watch` does. See `schema` → `outputs.transport`. Every call takes the writer lock on the project's folder ([saving and recovery](#saving-and-recovery)). |
+| `levels FILE` | Read-only v1 isolated layer peaks and base gain, in amplitude and dB. See `schema` → `outputs.levels` and `guide mixing`. |
 | `diff FILE JSON` | Preview the same operations as `edit` without saving; returns `{revision,changed,changes}`. |
 | `edit FILE JSON [--if-match HASH]` | Apply one operation or an array of 1–256 in order; save once if changed. |
 | `undo FILE [--if-match HASH]` | Restore the preceding saved project bytes. Does not rerender. |
@@ -475,7 +523,7 @@ The renderer combines dry sound, Space and any independent returns before option
 | `audition FILE OUT.wav JSON` | Write a **new** WAV of beats `[start,end)` of the print (default: all of it, tail included), optionally with `solo` or `mute` layer lists. Byte-identical to those frames of `render`'s `mix.wav`, or the sum of those stems. See [range audition](docs/audition.md). With `"compare":["a","b"]`: A, a gap, then B over the same beats, loudness-matched by turning the louder one down (`"match":false` for print-exact halves). |
 | `fit JSON` | Propose tempos and bar grids that put markers given in seconds on grid lines, or name the ones that miss. Reads no project. See [timing and delivery](docs/delivery.md). |
 | `fit FILE JSON` | Check a score against the same request: length, each marker (on the grid or on a note start) and the loudness of the file `deliver` would write. A failed check exits 0 with `"pass":false`. |
-| `cues FILE [JSON]` | Sections, bars, beats and every note start in beats, seconds and 48 kHz frames. Optional `{"beats_per_bar":3}`. |
+| `cues FILE [JSON]` | Sections, bars, beats and every note start in beats, seconds and 48 kHz frames, on the score's tempo map if it has one (then also listed as `tempo_map`). A request must give `beats_per_bar` (1–16), as in `{"beats_per_bar":3}`. Add `"export":{}`, optionally with `seek_frame` and a signed `offset_frames`, for version-1 `note` and `clip` events in frames with the project `revision` ([export events](docs/delivery.md#export-events-for-a-playback-client)). With a [video reference](docs/delivery.md#video-reference), also `video` and `video_ms` on each position (null where negative). |
 | `deliver FILE OUT.wav JSON` | Write a **new** WAV of exactly `round(seconds × 48000)` frames of the print, with a fade instead of the fixed tail and optional gain to `target_lufs`. Refuses rather than clips, naming the layers with the highest peaks. Reports each marker's check under `markers` but never refuses for one. |
 | `cache status` | Stem cache location, mode, entries, bytes in use, cap and engine identity. |
 | `cache clear` | Delete every stem cache entry. |
@@ -484,7 +532,7 @@ The renderer combines dry sound, Space and any independent returns before option
 
 `render`, `preview`, `audition`, `fit FILE JSON` and `deliver` reuse each unchanged layer's audio from the [stem cache](docs/cache.md); the bytes are the same as an uncached print. `PHYZOME_CACHE=off` disables it, `PHYZOME_CACHE=verify` re-synthesizes every cached layer and fails on any difference, `PHYZOME_CACHE_DIR` and `PHYZOME_CACHE_MAX_BYTES` (default 1 GB) set its location and cap (an existing directory is only used if it is yours, not group- or world-writable, and empty or already a PHYZOME cache), and `PHYZOME_CACHE_LOG=1` adds one JSON line to stderr listing each layer as `hit`, `miss`, `rejected` or `silent`.
 
-Success exits 0 with one JSON object on stdout carrying `ok`, `command` and `version` (except `inspect FILE`, which prints exactly the project, and `skill`, `guide TOPIC` and `licences`, which print Markdown text). Errors exit 1 with `{"ok":false,"version":"…","error":"…"}` on stderr; [the contract](docs/contract.md) lists what holds from 0.5.1 on; the error names the field, where it is (`layers[2] (bass)`, `notes[4]`, `op 3 (insert)`) and what is allowed, as in `layers[2] (bass): synth.drive must be in 0..=1, got 1.4` ([error format](docs/new.md#errors)). Check exit status before reading results. Use UTF-8 arguments and an existing writable parent directory. No shell expansion occurs inside JSON. In programs, pass the serialized JSON as **one argument**, not interpolated shell code.
+Success exits 0 with one JSON object on stdout carrying `ok`, `command` and `version` (except `inspect FILE`, which prints exactly the project, and `skill`, `guide TOPIC` and `licences`, which print Markdown text). Errors exit 1 with `{"ok":false,"version":"…","error":"…"}` on stderr; [the contract](docs/contract.md) lists what holds: the promises made from 0.5.1 continue through every 0.6.x, and 0.6.0 removed, renamed and retyped nothing; the error names the field, where it is (`layers[2] (bass)`, `notes[4]`, `op 3 (insert)`) and what is allowed, as in `layers[2] (bass): synth.drive must be in 0..=1, got 1.4` ([error format](docs/new.md#errors)). Check exit status before reading results. Use UTF-8 arguments and an existing writable parent directory. No shell expansion occurs inside JSON. In programs, pass the serialized JSON as **one argument**, not interpolated shell code.
 
 For a guarded edit, compare `diff.revision` with the inspected revision and review each `path,before,after` in `changes`. This compares normalized scores, not audio. Pass that same revision to `edit` with `--if-match`. The CLI checks the exact file's BLAKE3 digest under the writer lock. A stale request changes nothing; reinspect and reconsider the selection rather than retrying with a new hash. Restoring the same bytes also restores their digest.
 
@@ -511,21 +559,35 @@ Use `inspect` to get exact layer IDs and zero-based note indexes. Each line belo
 {"op":"performance","layer":"chord","performance":{"stable":true,"drift":0.4}}
 {"op":"clear_performance","layer":"chord"}
 {"op":"tempo","bpm":126}
+{"op":"video","path":"media/Scene 01.mov","offset_ms":-500}
+{"op":"clear_video"}
 {"op":"length","beats":96}
 {"op":"add_layer","id":"strings","voice":"velvet","gain":0.3}
 {"op":"remove_layer","layer":"strings"}
 ```
 
+`levels FILE` reports each layer in score order, with its stored `gain`, `gain_db`, mute flag and cached `outline`. Each window starts at `start_frame` (`start_seconds`) and covers `frames` (`seconds`): one second except for a possible shorter last window, including the print tail. `peak` is the largest absolute sample across both channels after layer processing, automation and mute, **before** sidechain ducking, common trim or PCM rounding. This is not loudness or a final stem reading. `peak_dbfs` can exceed zero. Both dB fields use `20 log10(amplitude)` and `"silence"` for zero. A gain lane can override base gain. Use the returned `revision` with `edit --if-match` and `undo` as usual.
+
 `add_layer` appends an empty layer set up as `new` sets up a starting layer (only `id` and `voice` are required; see the [starting levels](docs/new.md#starting-levels-per-voice)). `remove_layer` refuses the only layer. `length` changes the score's length in beats; everything in the score must still fit. All three are refused under any lock. `schema edit` describes every op.
 
 - `set` controls linear `gain` 0–2, `pan` −1 (left) to 1 (right), [width and bass_mono_hz](#placement-and-width), `tone` and `space` 0–1, boolean `mute`, or `voice`: `kick`, `bass`, `hat`, `snare`, `pad`, `lead`, `pluck`, `poly`, `round`, `velvet`, `thump`, `rim`, `tick`. Patch voices also accept the appropriate [synth](#shape-a-patch) or [drum](#compare-drum-sounds) fields.
+- `set` also accepts `gain_db` (numeric dB up to `20*log10(2)` or `"silence"` for zero). This alias converts to stored `gain`; use `params` → `set.static_only.gain_db` for exact limits. Lanes still use amplitude. `levels FILE` reports both forms and isolated one-second sample peaks before ducking, trim and rounding. See [cache](docs/cache.md).
 - `insert` appends; `modify` replaces a whole note. `remove` shifts later indexes down. Indexes refer to the array **after** earlier operations, not sorted playback order. Remove multiple indexes in descending order.
 - `beat` and `len` are quarter notes from zero in 4/4. MIDI `key` 0–127, `vel` 1–127. A note must fit within the score, last at least half a 480-PPQ tick and have distinct rounded start/end ticks. On one layer, repeated keys cannot overlap on this grid.
 - `automation` replaces the entire CC1 lane. Supply increasing beats on distinct ticks, values 0–1. The renderer interpolates linearly and holds the endpoints. `[]` resets to constant 0.5.
 - `velocity` adds an integer delta to note **starts** in `[start,end)` beats, not notes already ringing. Empty selections, invalid windows and results outside 1–127 fail. Preview with `diff`; velocity can change timbre too.
-- `lane` replaces or adds one target; `gesture` replaces or adds a named normalized curve with explicit `from,to` links, as in [Move a held chord](#move-a-held-chord). Only one writer per target per layer. Remove conflicts **before** adding replacements or switching to an incompatible voice. A lane overrides its static fallback until removed, holding both endpoints outward. Use `params[].scope`: `held` includes releases, `onset` latches on each drum strike, `mix` acts on the layer. See `phyzome guide motion` and `phyzome params`.
+- `lane` replaces or adds one target; `gesture` replaces or adds a named normalized curve with explicit `from,to` links, as in [Move a held chord](#move-a-held-chord). Only one writer per target per layer. Remove conflicts **before** adding replacements or switching to an incompatible voice. A lane overrides its static fallback until removed, holding both endpoints outward. Use `params[].scope`: `held` includes releases, `onset` latches on each drum strike, `mix` acts on the layer, `continuous` filters the layer's continuous noise (below). See `phyzome guide motion` and `phyzome params`.
 - `performance` replaces the whole object, not just the supplied fields. Omitted values reset to defaults. Nonzero glide requires mono legato. See `phyzome guide motion`. A rate with zero depth, EQ frequency with zero `eq_db`, or compressor threshold with zero `comp_mix` need not change audio.
-- `tempo` changes playback speed for the entire project, not the beat positions. Every intermediate state must validate; the first bad operation rejects the whole batch without saving. A no-op adds no undo step.
+- `video` sets or replaces the [video reference](docs/delivery.md#video-reference); `clear_video` removes it. `cues` adds the signed offset to elapsed milliseconds. Neither operation opens media or changes audio.
+- `tempo` replaces the base BPM and optional [tempo map](docs/delivery.md) without moving notes in the score. For example, `{"op":"tempo","bpm":120,"tempo_map":[{"beat":4,"bpm":90}]}` steps down at beat four. Omit the map to restore constant tempo. Every intermediate state must validate; the first bad operation rejects the whole batch without saving. A no-op adds no undo step.
+
+The remaining ops follow the same batch, guard and undo rules. `phyzome schema edit` gives every field and limit.
+
+- Audio layers (voice `audio`; place a recording with `audio import`): `clip` adds, moves, trims, splits, repeats, sets or removes one clip (`phyzome guide audio`, `guide stretch`). `voice_processing` sets a de-esser threshold (`de_ess_db`) and a true-peak limiter ceiling (`ceiling_dbtp`) on an audio layer; `clear_voice_processing` removes them (`guide audio`). `harmony` adds a new audio layer of diatonic harmony clips made from one forward, unsplit clip, chosen by its clip `index` ([vocal harmony](docs/harmony.md), `guide harmony`).
+- `duck` lowers a layer by `drop_db` while another layer, the key, sounds; `clear_duck` removes it (`guide audio`).
+- `continuous` gives a `poly`, `round` or `velvet` layer a seeded `white`, `pink` or `brown` noise source that sounds without notes, shaped by `noise_lowpass_hz` and `noise_highpass_hz` lanes; `clear_continuous` removes it (`params`).
+- `resonators` replaces the pitched modes of a `thump`, `rim` or `tick` layer with one to five fixed-frequency modes; `clear_resonators` restores them (`guide drums`).
+- `section`, `remove_section`, `capture`, `replay`, `remove_motif`, `lock`, `unlock`, `preferences` and `reset_preferences` edit the score's memory: named sections, captured phrases, locks and preferences (`guide memory`).
 
 ### Project and MIDI limits
 
@@ -542,5 +604,6 @@ The importer rejects tempo changes, other meters, SMPTE timing, type 2 sequences
 ### Saving and recovery
 
 - Work on a copy. Use regular files, not symlinks or hard links. PHYZOME locks the output parent against other PHYZOME writers; retry after a busy writer finishes. Use a trusted local directory, not one being changed concurrently by external tools.
+- A `watch` poll and every `transport` call, `prepare` included, take the same exclusive, non-blocking lock as a writer, on the project's folder, not the file. So polls and writers on any project in that folder can refuse each other, and each other's polls: exit 1 with `cannot lock output parent`, and nothing is written. Retry; a `transport` call retries with the same token.
 - Saves use same-directory temporary files and atomic renames. The hidden `.<filename>.phyzome-undo` keeps up to 16 prior snapshots within 16 MiB (journal format version 1). `.<filename>.phyzome-redo` keeps what `undo` left (16 snapshots and 24 MiB, never trimmed: [takes](docs/takes.md#limits-nothing-is-dropped)) and `.<filename>.phyzome-takes/` holds named takes. Keep all three with the file. An interruption between renames can be reconciled on the next edit/undo. If the log does not match, preserve both files, inspect the current project and continue from a **new filename**; don't overwrite the log. After an I/O or sync failure inspect before retrying.
 - Render to a new directory. Only a complete previous PHYZOME export matching `.phyzome-export` can be replaced, using Linux atomic rename/exchange. Added files, altered stems or a missing manifest block replacement. Choose a new output path; don't delete user work to bypass the check. If interrupted, inspect any adjacent `.phyzome-stage-*` alongside the destination before cleanup.

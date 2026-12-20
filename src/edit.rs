@@ -5,6 +5,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+mod clip_edit;
 
 /// Most edits in one batch, and the largest edit argument.
 pub(crate) const MAX_EDITS: usize = 256;
@@ -13,6 +14,45 @@ pub(crate) const MAX_INPUT: usize = 128 * 1024;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Edit {
+    Video(crate::video::VideoReference),
+    ClearVideo {},
+    Harmony(crate::harmony::Part),
+    VoiceProcessing {
+        layer: String,
+        #[serde(deserialize_with = "object")]
+        settings: model::VoiceProcessing,
+    },
+    ClearVoiceProcessing {
+        layer: String,
+    },
+    Resonators {
+        layer: String,
+        #[serde(deserialize_with = "objects")]
+        modes: Vec<model::Resonator>,
+    },
+    ClearResonators {
+        layer: String,
+    },
+    Continuous {
+        layer: String,
+        #[serde(deserialize_with = "object")]
+        settings: model::Continuous,
+    },
+    ClearContinuous {
+        layer: String,
+    },
+    Clip {
+        layer: String,
+        change: clip_edit::ClipEdit,
+    },
+    Duck {
+        layer: String,
+        #[serde(deserialize_with = "object")]
+        settings: model::Duck,
+    },
+    ClearDuck {
+        layer: String,
+    },
     Set {
         layer: String,
         param: String,
@@ -72,6 +112,8 @@ pub(crate) enum Edit {
     },
     Tempo {
         bpm: f64,
+        #[serde(default, deserialize_with = "objects")]
+        tempo_map: Vec<crate::tempo::TempoPoint>,
     },
     Section {
         #[serde(deserialize_with = "object")]
@@ -121,6 +163,7 @@ impl Edit {
     /// The `op` name, for error locations.
     fn name(&self) -> &'static str {
         match self {
+            Self::Harmony(_) => "harmony",
             Self::Set { .. } => "set",
             Self::Insert { .. } => "insert",
             Self::Modify { .. } => "modify",
@@ -134,6 +177,8 @@ impl Edit {
             Self::ClearPerformance { .. } => "clear_performance",
             Self::Velocity { .. } => "velocity",
             Self::Tempo { .. } => "tempo",
+            Self::Video(_) => "video",
+            Self::ClearVideo {} => "clear_video",
             Self::Section { .. } => "section",
             Self::RemoveSection { .. } => "remove_section",
             Self::Capture { .. } => "capture",
@@ -145,6 +190,15 @@ impl Edit {
             Self::ResetPreferences {} => "reset_preferences",
             Self::Pattern { .. } => "pattern",
             Self::AddLayer(_) => "add_layer",
+            Self::Clip { .. } => "clip",
+            Self::Duck { .. } => "duck",
+            Self::ClearDuck { .. } => "clear_duck",
+            Self::VoiceProcessing { .. } => "voice_processing",
+            Self::ClearVoiceProcessing { .. } => "clear_voice_processing",
+            Self::Resonators { .. } => "resonators",
+            Self::ClearResonators { .. } => "clear_resonators",
+            Self::Continuous { .. } => "continuous",
+            Self::ClearContinuous { .. } => "clear_continuous",
             Self::RemoveLayer { .. } => "remove_layer",
             Self::Length { .. } => "length",
         }
@@ -153,6 +207,14 @@ impl Edit {
 
 /// Work on a private snapshot. Indexes refer to the result of all preceding edits.
 pub fn apply(original: &Project, input: &str) -> Result<Project, String> {
+    apply_at(original, input, None)
+}
+
+pub(crate) fn apply_at(
+    original: &Project,
+    input: &str,
+    path: Option<&std::path::Path>,
+) -> Result<Project, String> {
     if input.len() > MAX_INPUT {
         return Err(format!(
             "edit exceeds 128 KiB ({MAX_INPUT} bytes), got {} bytes",
@@ -177,6 +239,14 @@ pub fn apply(original: &Project, input: &str) -> Result<Project, String> {
         ));
     }
     let mut project = original.clone();
+    // Bound detector work to one score-length clip per request. Resolve only
+    // for this operation; ordinary diffs remain independent of audio storage.
+    if edits.iter().any(|op| matches!(op, Edit::Harmony(_))) {
+        if edits.len() != 1 {
+            return Err("harmony must be a standalone edit".into());
+        }
+        crate::media::resolve(path.ok_or("harmony requires a project file")?, &mut project)?;
+    }
     for (i, edit) in edits.into_iter().enumerate() {
         let name = edit.name();
         edit.checked(&mut project)
@@ -230,8 +300,9 @@ pub(crate) fn layer_ids(project: &Project) -> String {
 }
 
 /// The params `set` takes, by group: what each `set` error lists.
-pub(crate) const SET_LAYER: [&str; 8] = [
+pub(crate) const SET_LAYER: [&str; 9] = [
     "gain",
+    "gain_db",
     "pan",
     "width",
     "bass_mono_hz",
@@ -261,6 +332,41 @@ pub(crate) const SET_DRUM: [&str; 6] = [
     "body",
 ];
 
+pub(crate) fn gain_db_limits() -> (f64, f64) {
+    // Include the smallest positive subnormal; zero has no numeric dB value.
+    (20. * f64::from_bits(1).log10(), 20. * 2_f64.log10())
+}
+
+fn gain_from_db(value: &Value, current: f64) -> Result<f64, String> {
+    if value.as_str() == Some("silence") {
+        return Ok(0.);
+    }
+    let (min, max) = gain_db_limits();
+    // Check before exponentiation: an out-of-range input can round to a boundary.
+    let db = value
+        .as_f64()
+        .filter(|db| (min..=max).contains(db))
+        .ok_or_else(|| {
+            format!("value: gain_db expected a number in {min}..={max} or \"silence\"")
+        })?;
+    // Reapplying a reported level must not introduce a rounding-only revision.
+    if current > 0. && db == 20. * current.log10() {
+        return Ok(current);
+    }
+    // The advertised endpoints are exact even if powf rounds outward.
+    if db == max {
+        return Ok(2.);
+    }
+    if db == min {
+        return Ok(f64::from_bits(1));
+    }
+    let gain = 10_f64.powf(db / 20.);
+    if !(gain > 0. && gain <= 2.) {
+        return Err("value: gain_db must convert to a positive gain at most 2".into());
+    }
+    Ok(gain)
+}
+
 impl Edit {
     fn checked(self, project: &mut Project) -> Result<(), String> {
         let before = project
@@ -285,6 +391,44 @@ impl Edit {
 
     fn apply_to(self, project: &mut Project) -> Result<(), String> {
         match self {
+            Self::Harmony(part) => {
+                let spec = crate::new::LayerSpec::harmony(part.id.clone(), part.gain, part.pan);
+                Self::AddLayer(spec).apply_to(project)?;
+                project.validate()?;
+                let clips = part.generate(project)?;
+                target(project, &part.id)?.clips = clips;
+            }
+            Self::Duck { layer, settings } => target(project, &layer)?.duck = Some(settings),
+            Self::ClearDuck { layer } => target(project, &layer)?.duck = None,
+            Self::VoiceProcessing { layer, settings } => {
+                target(project, &layer)?.voice_processing = Some(settings)
+            }
+            Self::ClearVoiceProcessing { layer } => {
+                let layer = target(project, &layer)?;
+                if layer.voice != "audio" {
+                    return Err("clear_voice_processing requires voice audio".into());
+                }
+                layer.voice_processing = None;
+            }
+            Self::Resonators { layer, modes } => target(project, &layer)?.resonators = Some(modes),
+            Self::ClearResonators { layer } => target(project, &layer)?.resonators = None,
+            Self::Continuous { layer, settings } => {
+                target(project, &layer)?.continuous = Some(settings)
+            }
+            Self::ClearContinuous { layer } => target(project, &layer)?.continuous = None,
+            Self::Clip { layer, change } => {
+                let bpm = project.bpm;
+                let beats = project.beats;
+                let points = project.tempo_map.clone();
+                let layer = target(project, &layer)?;
+                if layer.voice != "audio" {
+                    return Err("clip edits require voice audio".into());
+                }
+                change.apply(
+                    &mut layer.clips,
+                    crate::tempo::Clock::new(bpm, &points, beats),
+                )?;
+            }
             Self::Set {
                 layer,
                 param,
@@ -321,6 +465,7 @@ impl Edit {
                 let words = |values: &[&str]| format!("a string, one of {}", values.join(", "));
                 match param.as_str() {
                     "gain" => layer.gain = number()?,
+                    "gain_db" => layer.gain = gain_from_db(&value, layer.gain)?,
                     "pan" => layer.pan = number()?,
                     "width" => layer.width = number()?,
                     "bass_mono_hz" => layer.bass_mono_hz = number()?,
@@ -485,7 +630,12 @@ impl Edit {
                     ));
                 }
             }
-            Self::Tempo { bpm } => project.bpm = bpm,
+            Self::Video(video) => project.video = Some(video),
+            Self::ClearVideo {} => project.video = None,
+            Self::Tempo { bpm, tempo_map } => {
+                project.bpm = bpm;
+                project.tempo_map = tempo_map;
+            }
             Self::Section { section } => project.memory.get_or_insert_default().section(section),
             Self::RemoveSection { id } => {
                 let sections = &mut project.memory.get_or_insert_default().sections;

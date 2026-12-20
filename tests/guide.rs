@@ -105,6 +105,58 @@ impl Env {
     }
 }
 
+#[test]
+fn pitch_recipe_detects_the_written_key() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let env = Env::new(dir);
+    env.json(
+        dir,
+        &[
+            "new",
+            "tone.json",
+            r#"{"title":"Pitch","bpm":120,"beats":2,"layers":[{"id":"lead","voice":"poly"}]}"#,
+        ],
+    );
+    env.json(
+        dir,
+        &[
+            "edit",
+            "tone.json",
+            r#"{"op":"insert","layer":"lead","note":{"beat":0,"len":2,"key":57,"vel":90}}"#,
+        ],
+    );
+    env.json(dir, &["render", "tone.json", "print"]);
+    let report = env.json(dir, &["audio", "pitch", "print/mix.wav"]);
+    let notes = report["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0]["key"], 57);
+    assert!((notes[0]["hz"].as_f64().unwrap() - 220.).abs() < 3.);
+
+    // The general debug guide runner skips commands that read rendered WAVs.
+    // Exercise both published snap recipes against the synthetic print here.
+    let guide = env.phyzome(dir, &["guide", "pitch"]);
+    let text = String::from_utf8(guide.stdout).unwrap();
+    let mut recipes = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("phyzome audio snap "));
+    for (ms, strength, vibrato) in [(0, 1.0, 0.0), (50, 0.65, 0.8)] {
+        let args = words(recipes.next().expect("missing pitch guide snap example"));
+        let [wav, options] = args.as_slice() else {
+            panic!("expected WAV and snap options: {args:?}");
+        };
+        let snap = env.json(dir, &["audio", "snap", wav, options]);
+        assert_eq!(snap["source"], report["source"]);
+        assert_eq!(snap["options"]["retune_ms"], ms);
+        assert_eq!(snap["options"]["strength"], strength);
+        assert_eq!(snap["options"]["vibrato"], vibrato);
+    }
+    assert!(
+        recipes.next().is_none(),
+        "untested pitch guide snap example"
+    );
+}
+
 /// Everything the binary says it has.
 #[derive(Default)]
 struct Catalog {
@@ -1276,7 +1328,7 @@ fn every_topic_is_listed_short_and_reachable() {
         assert_eq!(t["words"], json!(words));
         // The contract is longer by nature (commands, outputs, inputs and the
         // promise for project files); the rest load on demand.
-        let ceiling = if name == "contract" { 1350 } else { 600 };
+        let ceiling = if name == "contract" { 1900 } else { 600 };
         assert!(words <= ceiling, "{name} has {words} words");
     }
     let contract = env.phyzome(temp.path(), &["guide", "contract"]);
@@ -1291,6 +1343,32 @@ fn every_topic_is_listed_short_and_reachable() {
         msg.contains("unknown guide topic") && msg.contains("mixing") && msg.contains("contract")
     );
     assert!(out.stdout.is_empty());
+}
+
+// The README and the install notes name the version in prose, where a version
+// change is easy to forget.
+#[test]
+fn the_readme_and_the_install_notes_name_this_version() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let version = env!("CARGO_PKG_VERSION");
+    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    let line = readme
+        .lines()
+        .find(|line| line.starts_with("Version "))
+        .expect("the README has a version line");
+    assert_eq!(
+        line,
+        format!("Version {version}. Licensed under MIT or Apache-2.0.")
+    );
+    let install = fs::read_to_string(root.join("docs/install.md")).unwrap();
+    let pin = install
+        .lines()
+        .find(|line| line.starts_with("- **Pin a version:**"))
+        .expect("the install notes show how to pin a version");
+    assert!(
+        pin.contains(&format!("/install | sh -s -- {version}`")),
+        "the pin example names another version: {pin}"
+    );
 }
 
 #[test]

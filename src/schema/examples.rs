@@ -9,6 +9,11 @@ pub(crate) fn all() -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("project".into(), json!([project()]));
     m.insert(
+        "snap".into(),
+        json!([{"root":0,"scale":"major","hysteresis_cents":10,"max_cents":120,
+            "retune_ms":50,"strength":0.75,"vibrato":0.8}]),
+    );
+    m.insert(
         "new".into(),
         json!([
             {"title": "First light", "bpm": 96, "beats": 32, "seed": 7, "layers": [
@@ -45,7 +50,8 @@ pub(crate) fn all() -> Map<String, Value> {
         "audition".into(),
         json!([
             {"start": 0, "end": 8, "solo": ["keys", "bass"], "mute": []},
-            {"start": 0, "end": 4, "compare": ["@current", "a"], "match": true, "gap_seconds": 0.5}
+            {"start": 0, "end": 4, "compare": ["@current", "a"], "match": true, "gap_seconds": 0.5},
+            {"start": 0, "end": 4, "compare": ["a", "@current"], "aligned": true, "match": false}
         ]),
     );
     m.insert(
@@ -65,7 +71,10 @@ pub(crate) fn all() -> Map<String, Value> {
         json!([{"seconds": 19.2, "markers": [{"id": "top", "at": 0}], "tolerance_ms": 10, "subdivision": 1,
                 "beats_per_bar": 4, "land": "grid", "fade_seconds": 1, "target_lufs": -30, "ceiling_dbfs": -1}]),
     );
-    m.insert("cues".into(), json!([{"beats_per_bar": 3}]));
+    m.insert(
+        "cues".into(),
+        json!([{"beats_per_bar":3},{"beats_per_bar":4,"export":{"seek_frame":0,"offset_frames":100}}]),
+    );
     m.insert(
         "take_mix".into(),
         json!([{"base": "@current", "layers": {"keys": "a"}}]),
@@ -77,9 +86,13 @@ pub(crate) fn all() -> Map<String, Value> {
 fn project() -> Value {
     json!({
         "version": 1, "title": "Every field", "bpm": 96, "beats": 32, "seed": 7,
+        "video": {"path": "video/clip.mp4", "offset_ms": 250},
+        "tempo_map": [{"beat": 0, "bpm": 96, "curve": "ramp"},
+                      {"beat": 4, "bpm": 120}, {"beat": 8, "bpm": 96, "curve": "step"}],
         "layers": [
             {"id": "pad", "voice": "pad", "gain": 0.66, "pan": -0.1, "width": 1.2, "bass_mono_hz": 180,
              "tone": 0.43, "space": 0.51, "mute": false,
+             "duck": {"layer": "kick", "drop_db": 6, "attack_ms": 5, "release_ms": 180},
              "notes": [{"beat": 0, "len": 8, "key": 60, "vel": 70}],
              "automation": [{"beat": 0, "value": 0.4}, {"beat": 8, "value": 0.6}]},
             {"id": "keys", "voice": "velvet", "gain": 0.35, "pan": 0.1, "tone": 0.37, "space": 0.21, "mute": false,
@@ -89,7 +102,7 @@ fn project() -> Value {
              "performance": {"stable": true, "legato": true, "glide_ms": 40, "decay_ms": 300, "sustain": 0.8,
                              "filter_attack_ms": 12, "filter_decay_ms": 320, "filter_sustain": 0.2,
                              "filter_release_ms": 220, "filter_octaves": 1, "drift": 0.5, "scoop": 0.5,
-                             "stack": 0.8},
+                             "stack": 0.8, "gear_num": 7, "gear_den": 3, "gear_phase": 0.125, "gear_mix": 0.4},
              "lanes": [{"param": "cutoff_hz", "points": [{"beat": 0, "value": 800, "curve": "smooth"},
                                                         {"beat": 8, "value": 2000}]}],
              "gestures": [{"id": "swell",
@@ -118,6 +131,32 @@ fn edit_batch() -> Value {
     let mut ops = vec![
         json!({"op": "add_layer", "id": "drums", "voice": "thump"}),
         json!({"op": "add_layer", "id": "keys", "voice": "velvet", "gain": 0.3, "pan": 0.1, "tone": 0.4, "space": 0.2}),
+        json!({"op": "duck", "layer": "bass", "settings": {
+            "layer": "drums", "drop_db": 6, "attack_ms": 5, "release_ms": 180}}),
+        json!({"op": "clear_duck", "layer": "bass"}),
+        json!({"op":"resonators","layer":"drums","modes":[{"frequency_hz":440,"amplitude":0.4,"decay_ms":700}]}),
+        json!({"op":"clear_resonators","layer":"drums"}),
+        json!({"op":"continuous","layer":"keys","settings":{"color":"pink","seed":7}}),
+        json!({"op":"clear_continuous","layer":"keys"}),
+        // Exercise clip metadata transiently; never save placeholder hashes.
+        json!({"op": "add_layer", "id": "audio_demo", "voice": "audio"}),
+        json!({"op":"voice_processing","layer":"audio_demo","settings":{"de_ess_db":-24,"ceiling_dbtp":-1}}),
+        json!({"op":"clear_voice_processing","layer":"audio_demo"}),
+        json!({"op": "clip", "layer": "audio_demo", "change": {"action": "add", "clip": {
+            "source": "a".repeat(64), "converted": "b".repeat(64), "beat": 0, "to": 2}}}),
+        json!({"op": "clip", "layer": "audio_demo", "change": {"action": "move", "index": 0, "start": 1}}),
+        json!({"op": "clip", "layer": "audio_demo", "change": {"action": "trim", "index": 0, "from": 0.25, "to": 1.75}}),
+        json!({"op": "clip", "layer": "audio_demo", "change": {"action": "set", "index": 0,
+            "gain": 0.8, "speed": 0.75, "reverse": true, "fade_in": 0.1, "fade_out": 0.1}}),
+        json!({"op": "clip", "layer": "audio_demo", "change": {"action": "split", "index": 0, "at": 2}}),
+        json!({"op": "clip", "layer": "audio_demo", "change": {"action": "repeat", "index": 1, "count": 2}}),
+        json!({"op": "clip", "layer": "audio_demo", "change": {"action": "remove", "index": 0}}),
+        json!({"op": "clip", "layer": "audio_demo", "change": {"action": "set", "index": 0,
+            "speed": 0.75, "pitch": 3, "stretch": 1.25, "formant_preservation": 0.8,
+            "speed_curve": [{"at": 0, "value": 0.75}, {"at": 1, "value": 1}],
+            "pitch_curve": [{"at": 0, "value": 3}, {"at": 0.5, "value": 7}, {"at": 1, "value": 0}],
+            "stretch_curve": [{"at": 0, "value": 1.25}, {"at": 1, "value": 1}]}}),
+        json!({"op": "remove_layer", "layer": "audio_demo"}),
     ];
     let set = |layer: &str, param: &str, value: Value| json!({"op": "set", "layer": layer, "param": param, "value": value});
     for (param, value) in [
@@ -174,7 +213,7 @@ fn edit_batch() -> Value {
         json!({"op": "performance", "layer": "keys", "performance": {"stable": true, "legato": true,
                "glide_ms": 40, "decay_ms": 300, "sustain": 0.8, "filter_attack_ms": 12, "filter_decay_ms": 320,
                "filter_sustain": 0.2, "filter_release_ms": 220, "filter_octaves": 1, "drift": 0.5,
-               "scoop": 0.5, "stack": 0.8}}),
+               "scoop": 0.5, "stack": 0.8, "gear_num": 7, "gear_den": 3, "gear_phase": 0.125, "gear_mix": 0.4}}),
         json!({"op": "clear_performance", "layer": "keys"}),
         json!({"op": "pattern", "pattern": {"layer": "pad", "start": 0, "end": 32, "step": 16,
                "chord": [50, 57, 62], "gate": 1, "vel": 60}}),
@@ -189,7 +228,12 @@ fn edit_batch() -> Value {
         json!({"op": "pattern", "pattern": {"layer": "bass", "start": 8, "end": 16, "step": 2, "held": "pad",
                "gate": 0.75, "vel": 85}}),
         json!({"op": "velocity", "layer": "bass", "start": 0, "end": 4, "delta": -6}),
+        json!({"op": "tempo", "bpm": 100, "tempo_map": [
+            {"beat": 0, "bpm": 100, "curve": "ramp"},
+            {"beat": 4, "bpm": 120}, {"beat": 8, "bpm": 100, "curve": "step"}]}),
         json!({"op": "tempo", "bpm": 100}),
+        json!({"op": "video", "path": "media/Scene 01.mov", "offset_ms": -500}),
+        json!({"op": "clear_video"}),
         json!({"op": "length", "beats": 32}),
         json!({"op": "section", "section": {"id": "intro", "start": 0, "end": 8}}),
         json!({"op": "section", "section": {"id": "verse", "start": 8, "end": 24}}),

@@ -12,7 +12,7 @@ curl -fsSL https://phyzome.com/install | sh
 - **Needs:** a POSIX `sh`, `curl`, and `sha256sum` or `shasum`. No Rust toolchain, no `sudo`, no network after installing. Renders keep a cache of up to 1 GB by default ([the stem cache](cache.md)).
 - **Where:** `~/.local/bin/phyzome`, mode 0755. Set `PHYZOME_INSTALL_DIR` to an absolute directory to install elsewhere. Nothing is written outside that directory and the skill folders of the agents found in your home (below), and nothing needs `sudo`. If the directory is not on your `PATH`, the installer prints the line to add.
 - **Upgrade:** run the same line again. It installs the latest version, or says it is already installed and changes nothing.
-- **Pin a version:** `curl -fsSL https://phyzome.com/install | sh -s -- 0.5.1`. This also downgrades, and says what it replaced.
+- **Pin a version:** `curl -fsSL https://phyzome.com/install | sh -s -- 0.6.0`. The address serves the current release, so a pinned version installs only if the address serves it; if it does not, the installer says that version is not published and installs nothing. For an older version, build it from source at that version in the repository ([build from source](../README.md#build-from-source)).
 - **The agent skill:** see [below](#the-agent-skill).
 
 The installer prints the installed version by running `phyzome --version`. `phyzome licences` prints the licences of PHYZOME and of the code built into it.

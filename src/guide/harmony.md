@@ -29,13 +29,19 @@ The same `pattern` turns a held chord into a broken one on another layer: a shor
 
 For example `phyzome suggest song.json '{"layer":"pad","from":0,"at":8,"range":[48,72]}'` compares the chord at beat 8 with the one at beat 0. It answers with:
 
-- `decision` `option`: `ops` to preview with `diff`, `proposed` keys, motion before and after. Listen with the bass and the next chord before keeping it; the original can be better.
+- `decision` `option`: `ops` to preview with `diff`, `proposed` keys, motion before and after. Listen with the bass and next chord first; the original can be better.
 - `decision` `no_change`: nothing to apply; `reason` says why.
 
 It needs two to six notes sounding at both beats, a pitched layer without legato, and a range no wider than three octaves.
 
 ## Reading `diagnose` for harmony
 
-Each window lists the pitch classes at its edges (`entry_classes`, `exit_classes`), the notes carried across the edge, how often the set changes (`class_changes`), a long low note under the window (`pedal_candidate`) and the thirds above the lowest note. These describe what is there; none of them is a grade. See `phyzome guide diagnose`.
+Each window lists the pitch classes at its edges (`entry_classes`, `exit_classes`), the notes carried across the edge, how often the set changes (`class_changes`), a long low note under the window (`pedal_candidate`) and the thirds above the lowest note. They describe; none is a grade. See `phyzome guide diagnose`.
 
 Deeper: `phyzome guide rhythm`, `phyzome guide memory`; `phyzome schema suggest`.
+
+## Vocal thirds
+
+Preview `harmony` with `phyzome diff FILE JSON`. Use a forward unsplit vocal at original speed and pitch. Snap requires `from` zero. Give `layer`, clip `index`, new `id`, `root` (C is zero), `scale` (`major` or natural `minor`), `interval` (three for thirds, negative down), `min_midi`, `max_midi`, `gain` and `pan`.
+
+Apply alone with `phyzome edit FILE JSON`. The new audio layer folds octaves toward the previous target within range. Unsupported or chromatic notes leave gaps. Gaps reset that choice; a legato note change can count as one, so a leap may land an octave off, still in scale. Check levels. See docs/harmony.md.

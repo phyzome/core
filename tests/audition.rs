@@ -443,3 +443,143 @@ fn a_selection_beyond_full_scale_is_refused_through_the_cli() {
     // The same selection where the sum fits: the tail, after the notes.
     ok("tail.wav", json!({"start": 4, "mute": ["c", "e"]}));
 }
+
+fn digest(path: &Path) -> String {
+    blake3::hash(&fs::read(path).unwrap()).to_hex().to_string()
+}
+
+#[test]
+fn aligned_takes_start_at_the_same_beat_and_only_pad_the_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    score(dir);
+    let range = json!({"start":0.5,"end":1.5});
+    let slow = digest(&dir.join("p"));
+    run(dir, &[], &["take", "p", "save", "slow"]).unwrap();
+    audition(dir, &[], "slow.wav", &range);
+    run(dir, &[], &["edit", "p", r#"{"op":"tempo","bpm":144}"#]).unwrap();
+    let fast = digest(&dir.join("p"));
+    assert_ne!(slow, fast);
+    run(dir, &[], &["take", "p", "save", "fast"]).unwrap();
+    audition(dir, &[], "fast.wav", &range);
+
+    let frames = frame(1.5) - frame(0.5);
+    let mut takes = [("slow", slow, frames), ("fast", fast.clone(), 20_000)];
+    for out in ["forward", "reverse"] {
+        let mut req = range.clone();
+        req["compare"] = json!([takes[0].0, takes[1].0]);
+        req["aligned"] = json!(true);
+        req["match"] = json!(false);
+        let (report, _) = audition(dir, &[], out, &req);
+        assert_eq!(report["frames"], frames);
+        let versions = report["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 2);
+        for ((v, (name, revision, n)), file) in versions.iter().zip(&takes).zip(["A.wav", "B.wav"])
+        {
+            let path = dir.join(out).join(file);
+            let mut expected = data(&dir.join(format!("{name}.wav")));
+            assert_eq!(expected.len(), n * 6);
+            assert!(expected.iter().any(|&b| b != 0));
+            expected.resize(frames * 6, 0);
+            assert!(
+                data(&path) == expected,
+                "{out}/{file} differs from {name} plus silence"
+            );
+            assert_eq!(v["version"], *name);
+            assert_eq!(v["revision"], revision.as_str());
+            assert_eq!(v["frames"], *n);
+            assert_eq!(v["padding_frames"], frames - n);
+            assert_eq!(v["wav_start_frame"], 0);
+            assert!(Path::new(v["file"].as_str().unwrap()).ends_with(file));
+            assert_eq!(v["render_id"], digest(&path));
+        }
+        assert_eq!(digest(&dir.join("p")), fast);
+        takes.reverse();
+    }
+}
+
+#[test]
+fn aligned_identical_takes_keep_the_requested_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    score(dir);
+    let revision = digest(&dir.join("p"));
+    for name in ["first", "second"] {
+        run(dir, &[], &["take", "p", "save", name]).unwrap();
+    }
+    let req = json!({"aligned":true,"compare":["second","first"],"match":false,"end":1});
+    let (report, _) = audition(dir, &[], "pair", &req);
+    let render_id = digest(&dir.join("pair/A.wav"));
+    assert_eq!(digest(&dir.join("pair/B.wav")), render_id);
+    for (i, name) in ["second", "first"].into_iter().enumerate() {
+        let v = &report["versions"][i];
+        assert_eq!(v["version"], name);
+        assert_eq!(v["revision"], revision);
+        assert_eq!(v["render_id"], render_id);
+        assert_eq!(v["padding_frames"], 0);
+    }
+}
+
+#[test]
+fn invalid_aligned_requests_never_create_or_reuse_a_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    score(dir);
+    run(dir, &[], &["take", "p", "save", "saved"]).unwrap();
+    let req = json!({"aligned":true,"compare":["saved","@current"],"match":false});
+    let mut gap = req.clone();
+    gap["gap_seconds"] = json!(0.5);
+    let taken = dir.join("taken");
+    fs::create_dir(&taken).unwrap();
+    fs::write(taken.join("keep"), b"original").unwrap();
+    for (out, request) in [
+        ("gap", gap),
+        ("missing", json!({"aligned":true})),
+        ("taken", req),
+    ] {
+        let err = run(dir, &[], &["audition", "p", out, &request.to_string()]).unwrap_err();
+        assert_eq!(err["ok"], false);
+        if out != "taken" {
+            assert!(!dir.join(out).exists());
+        }
+    }
+    assert_eq!(fs::read_dir(&taken).unwrap().count(), 1);
+    assert_eq!(fs::read(taken.join("keep")).unwrap(), b"original");
+}
+
+#[test]
+fn audition_solo_and_mute_preserve_revision_and_history_but_edit_mute_is_reversible() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    score(dir);
+    let project = dir.join("p");
+    let original = digest(&project);
+    let edit = r#"{"op":"set","layer":"bass","param":"mute","value":true}"#;
+    run(dir, &[], &["edit", "p", edit]).unwrap();
+    let edited = digest(&project);
+    assert_ne!(edited, original);
+    let solo = json!({"solo":["bass"],"end":1});
+    audition(dir, &[], "edited.wav", &solo);
+    assert!(data(&dir.join("edited.wav")).iter().all(|&b| b == 0));
+    run(dir, &[], &["undo", "p"]).unwrap();
+    assert_eq!(digest(&project), original);
+
+    // Audition while a redo is pending: neither selection may consume history.
+    let history = || [".p.phyzome-undo", ".p.phyzome-redo"].map(|f| fs::read(dir.join(f)).ok());
+    let before = history();
+    assert!(before[1].is_some());
+    for (file, req) in [
+        ("solo.wav", solo),
+        ("mute.wav", json!({"mute":["bass"],"end":1})),
+    ] {
+        let (report, _) = audition(dir, &[], file, &req);
+        assert_eq!(report["source_version"], "@current");
+        assert_eq!(report["revision"], original);
+        assert_eq!(report["render_id"], digest(&dir.join(file)));
+        assert_eq!(digest(&project), original);
+        assert_eq!(history(), before);
+    }
+    assert!(data(&dir.join("solo.wav")).iter().any(|&b| b != 0));
+    run(dir, &[], &["redo", "p"]).unwrap();
+    assert_eq!(digest(&project), edited);
+}

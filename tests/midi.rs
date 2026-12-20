@@ -5,6 +5,54 @@ use phyzome::{
     midi,
     model::{Note, Project},
 };
+use serde_json::json;
+use std::{fs, path::Path};
+
+fn cli(dir: &Path, args: &[&str]) {
+    let output = common::phyzome(dir)
+        .env("PHYZOME_CACHE", "off")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn rendered_midi_preserves_resonator_bank_and_audio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let score = json!({
+        "title":"Bell", "beats":2, "bpm":120,
+        "layers":[{"id":"bell","voice":"rim","gain":0.2,"space":0}]
+    });
+    let bank = json!([
+        {"frequency_hz":550.5,"amplitude":0.25,"decay_ms":300.0},
+        {"frequency_hz":220.0,"amplitude":0.5,"decay_ms":600.0}
+    ]);
+    let edits = json!([
+        {"op":"resonators","layer":"bell","modes":bank},
+        {"op":"insert","layer":"bell","note":{"beat":0,"len":1,"key":48,"vel":90}}
+    ]);
+    cli(dir, &["new", "source.json", &score.to_string()]);
+    cli(dir, &["edit", "source.json", &edits.to_string()]);
+    cli(dir, &["render", "source.json", "before"]);
+    cli(dir, &["import", "before/song.mid", "restored.json"]);
+    let restored: Project =
+        serde_json::from_slice(&fs::read(dir.join("restored.json")).unwrap()).unwrap();
+    assert_eq!(json!(restored.layers[0].resonators), bank);
+
+    cli(dir, &["render", "restored.json", "after"]);
+    for file in ["mix.wav", "stems/bell.wav"] {
+        let before = fs::read(dir.join("before").join(file)).unwrap();
+        let after = fs::read(dir.join("after").join(file)).unwrap();
+        assert!(before[44..].iter().any(|&b| b != 0), "silent {file}");
+        assert!(before == after, "{file} changed after MIDI import");
+    }
+}
 
 #[test]
 fn a_score_round_trips_without_duplicating_events_in_metadata() {
@@ -54,6 +102,23 @@ fn smf(track: &[u8]) -> Vec<u8> {
     bytes.extend((track.len() as u32).to_be_bytes());
     bytes.extend(track);
     bytes
+}
+
+#[test]
+fn foreign_midi_import_uses_pluck_without_resonators_even_on_channel_ten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = smf(&[0, 0x99, 36, 90, 96, 0x89, 36, 0, 0, 0xff, 0x2f, 0]);
+    fs::write(dir.join("foreign.mid"), input).unwrap();
+    cli(dir, &["import", "foreign.mid", "imported.json"]);
+    let imported: Project =
+        serde_json::from_slice(&fs::read(dir.join("imported.json")).unwrap()).unwrap();
+    assert_eq!(imported.layers.len(), 1);
+    let layer = &imported.layers[0];
+    assert_eq!(layer.id, "ch10");
+    assert_eq!(layer.voice, "pluck");
+    assert!(layer.resonators.is_none());
+    assert_eq!(layer.notes[0].key, 36);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Constant-tempo SMF. Sound settings are optional metadata, never a second
+//! SMF export and constant-tempo import. Sound settings are optional metadata, never a second
 //! source for notes or CC1: edits to the MIDI events always win. Native lanes
 //! and gestures retain their fractional beats. Motif snapshots are inert
 //! templates; locks constrain future edits, never the imported event stream.
@@ -34,13 +34,43 @@ pub fn encode(project: &Project) -> Result<Vec<u8>, String> {
         delta: delta.into(),
         kind: Info(meta),
     };
-    smf.tracks.push(vec![
+    let mut conductor = vec![
         info(0, Meta::TrackName(project.title.as_bytes())),
         info(0, Meta::Tempo(micros(project.bpm).into())),
         info(0, Meta::TimeSignature(4, 2, 24, 8)),
         info(0, Meta::SequencerSpecific(&data)),
-        info(end, Meta::EndOfTrack),
-    ]);
+    ];
+    let mut last = 0;
+    let clock = project.clock();
+    if clock.variable() {
+        // MIDI has steps only. Sample ramps every 10 ticks (at most 28,800
+        // intervals) plus marker ticks. Carry rounding error across intervals.
+        let mut stops: Vec<_> = (10..end).step_by(10).collect();
+        stops.extend(project.tempo_map.iter().map(|p| tick(p.beat)));
+        stops.push(end);
+        stops.sort_unstable();
+        stops.dedup();
+        let mut elapsed = 0.;
+        let mut previous = 0;
+        let mut start = 0;
+        for stop in stops.into_iter().filter(|&s| s > 0) {
+            let ppq = f64::from(PPQ);
+            let goal = clock.frames(f64::from(stop) / ppq) * (1e6 / 48000.) * ppq;
+            let ticks = f64::from(stop - start);
+            let tempo = ((goal - elapsed) / ticks).round() as u32;
+            elapsed += ticks * f64::from(tempo);
+            if start == 0 {
+                conductor[1] = info(0, Meta::Tempo(tempo.into()));
+            } else if tempo != previous {
+                conductor.push(info(start - last, Meta::Tempo(tempo.into())));
+                last = start;
+            }
+            previous = tempo;
+            start = stop;
+        }
+    }
+    conductor.push(info(end - last, Meta::EndOfTrack));
+    smf.tracks.push(conductor);
     for (i, layer) in project.layers.iter().enumerate() {
         let mut track = vec![info(0, Meta::TrackName(layer.id.as_bytes()))];
         let mut events = Vec::new();
@@ -203,15 +233,24 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
         version: 1,
         title: "MIDI import".into(),
         bpm: 120.,
+        tempo_map: vec![],
+        video: None,
         beats: 0.,
         seed: 1,
         layers: vec![],
         memory: None,
     });
+    if project.clock().variable() {
+        return Err("tempo changes unsupported on MIDI import".into());
+    }
     if micros(project.bpm) != us {
+        project.tempo_map.clear();
         project.bpm = 60_000_000. / f64::from(us);
     }
     if tick_at(project.beats, ppq) != end {
+        // A previously inert terminal step could now be active or past
+        // the end. The MIDI timeline wins over the old patch.
+        project.tempo_map.clear();
         project.beats = beats(end);
     }
     messages.sort_by_key(|m| m.0);
@@ -224,6 +263,11 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
             l
         } else {
             project.layers.push(Layer {
+                clips: vec![],
+                duck: None,
+                voice_processing: None,
+                resonators: None,
+                continuous: None,
                 id: format!("ch{}", ch + 1),
                 voice: "pluck".into(),
                 gain: 0.5,

@@ -1,8 +1,8 @@
 # Voices
 
-The 13 voices, what each is for, and which controls shape it.
+Choosing instruments and shaping their sound. For recordings see `phyzome guide audio`.
 
-A layer plays one voice. `phyzome params` lists lane targets in `params` and what `set` accepts on any layer in `set`, `tone` included; `about` explains both.
+A layer plays one voice. `phyzome params` lists `controls` by operation and id, including `set` fields and lane targets.
 
 | Voice | Family | Good for |
 | --- | --- | --- |
@@ -44,10 +44,19 @@ A voice's dry sound is either the same on both sides or different:
 
 ## Changing a voice
 
-`{"op":"set","layer":"pad","param":"voice","value":"velvet"}` keeps the layer's notes, CC1, `gain`, `pan`, `width`, `bass_mono_hz`, `tone`, `space`, `mute` and `performance`, and loads the new voice's own default patch. Anything you set on the old patch is gone, so set `voice` first and shape the patch afterwards, in the same batch if you like. The change is refused when the layer has lanes or gestures on controls the new voice lacks, or `performance` settings it does not take (only `stable` applies to every voice): remove or clear them first.
+`{"op":"set","layer":"pad","param":"voice","value":"velvet"}` keeps notes, CC1, `gain`, `pan`, `width`, `bass_mono_hz`, `tone`, `space`, `mute` and `performance`, but replaces the patch with the new voice's defaults. Set `voice` before shaping the patch, even in one batch. Remove incompatible lanes, gestures and performance settings first. `stable` works on every instrument; `audio` takes no performance settings.
+
+## Noise
+
+`continuous` gives a `poly`, `round` or `velvet` layer `white`, `pink` or `brown` noise from a required `seed`, through the score, notes or not. `noise_lowpass_hz` and `noise_highpass_hz` lanes shape it; `clear_continuous` removes it.
+
+```sh
+phyzome edit song.json '[{"op":"add_layer","id":"air","voice":"round","gain":0.3},{"op":"continuous","layer":"air","settings":{"color":"pink","seed":7}},{"op":"lane","layer":"air","lane":{"param":"noise_lowpass_hz","points":[{"beat":0,"value":400},{"beat":64,"value":9000}]}}]'
+phyzome edit song.json '{"op":"clear_continuous","layer":"air"}'
+```
 
 ## Default patches
 
-`new`, `add_layer` and a voice change write the voice's default patch, listed by `phyzome params` under `patch_defaults`. The synth defaults are more detuned than finished pieces were and keep the LFO moving; `phyzome guide synths` compares them.
+`new`, `add_layer` and a voice change write the voice's default patch, listed by `phyzome params` under `patch_defaults`. The synth defaults are more detuned than finished pieces and keep the LFO moving; `phyzome guide synths` compares them.
 
 Deeper: `phyzome guide synths`, `phyzome guide bass`, `phyzome guide drums`; starting levels per voice: `phyzome schema new` under `defaults`.

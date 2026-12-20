@@ -1,7 +1,9 @@
 //! Times in seconds against one score's beat grid. One request object serves
 //! `fit JSON` (propose tempos), `fit FILE JSON` (check a score) and `deliver`
 //! (write the file), so the object that passed a check is the one delivered.
-//! Nothing here knows what the audio is for: markers are ids and times.
+//! A score is placed with its own clock, so a tempo map moves its grid lines
+//! and note starts; `fit JSON` only proposes one constant tempo and reads no
+//! project. Nothing here knows what the audio is for: markers are ids and times.
 use crate::model::{Layer, Object, Project, objects, present};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -324,11 +326,16 @@ impl Request {
     }
 }
 
-/// One tempo's beat grid, with the bar length used to name positions.
+/// One tempo's beat grid, with the bar length used to name positions. A
+/// constant grid (every `fit JSON` proposal, and a score whose tempo never
+/// changes) uses `bpm` and `fpb` directly; a mapped score carries its clock.
 #[derive(Clone, Copy)]
-pub(crate) struct Grid {
+pub(crate) struct Grid<'a> {
+    /// The constant tempo, or the mapped score's base tempo.
     pub bpm: f64,
+    /// Frames per beat at that base tempo.
     pub fpb: f64,
+    clock: Option<crate::tempo::Clock<'a>>,
     pub subdivision: u32,
     pub beats_per_bar: u32,
 }
@@ -366,13 +373,44 @@ impl Placement {
     }
 }
 
-impl Grid {
+impl<'a> Grid<'a> {
+    /// A constant grid at one tempo, with the renderer's frames per beat.
     pub(crate) fn new(bpm: f64, subdivision: u32, beats_per_bar: u32) -> Self {
         Self {
             bpm,
             fpb: frames_per_beat(bpm),
+            clock: None,
             subdivision,
             beats_per_bar,
+        }
+    }
+
+    /// A score's grid: its clock when the tempo map varies, else the constant
+    /// formula exactly as `fit JSON` proposes it. `bpm` and `fpb` stay the
+    /// base rate either way.
+    pub(crate) fn for_score(project: &'a Project, subdivision: u32, beats_per_bar: u32) -> Self {
+        let clock = project.clock();
+        if clock.variable() {
+            Self {
+                clock: Some(clock),
+                ..Self::new(project.bpm, subdivision, beats_per_bar)
+            }
+        } else {
+            Self::new(project.bpm, subdivision, beats_per_bar)
+        }
+    }
+
+    /// Whether positions come from a varying tempo map.
+    pub(crate) fn variable(&self) -> bool {
+        self.clock.is_some()
+    }
+
+    /// The frame the renderer starts a note on `beat`: the constant formula,
+    /// or the score's clock (`round(frames(beat))`) when the tempo varies.
+    pub(crate) fn frame(&self, beat: f64) -> usize {
+        match self.clock {
+            Some(clock) => clock.frame(beat),
+            None => frame(beat, self.fpb),
         }
     }
 
@@ -382,13 +420,18 @@ impl Grid {
 
     /// The grid line nearest `at` seconds, comparing the frame the renderer
     /// would start a note on it with the marker's frame (`round(at × 48000)`,
-    /// as `deliver` counts). Ties go to the earlier line.
+    /// as `deliver` counts). A constant grid estimates the line from the
+    /// marker's time; a tempo map from its beat at the marker's frame. Ties
+    /// go to the earlier line.
     pub(crate) fn place(&self, at: f64) -> Placement {
-        let x = at * self.bpm / 60. * f64::from(self.subdivision);
-        let guess = x.round() as u64;
+        let sub = f64::from(self.subdivision);
+        let guess = match self.clock {
+            None => (at * self.bpm / 60. * sub).round() as u64,
+            Some(clock) => (clock.beat(seconds_to_frame(at) as f64) * sub).round() as u64,
+        };
         let mut best: Option<Placement> = None;
         for step in guess.saturating_sub(1)..=guess + 1 {
-            let frame = frame(self.beat(step), self.fpb);
+            let frame = self.frame(self.beat(step));
             let offset = offset(frame, at);
             if best.is_none_or(|b| offset.unsigned_abs() < b.offset.unsigned_abs()) {
                 best = Some(Placement {
@@ -607,12 +650,13 @@ fn audible(layer: &Layer, fpb: f64) -> bool {
 /// A note start: (frame, layer index, note index).
 type Start = (usize, usize, usize);
 
-fn starts(project: &Project, fpb: f64) -> Vec<Start> {
+fn starts(project: &Project, grid: &Grid<'_>) -> Vec<Start> {
     let mut all = vec![];
     for (l, layer) in project.layers.iter().enumerate() {
-        if audible(layer, fpb) {
+        // `silent` only needs a positive rate to see whether a gain lane is active.
+        if audible(layer, grid.fpb) {
             for (i, note) in layer.notes.iter().enumerate() {
-                all.push((frame(note.beat, fpb), l, i));
+                all.push((grid.frame(note.beat), l, i));
             }
         }
     }
@@ -620,11 +664,12 @@ fn starts(project: &Project, fpb: f64) -> Vec<Start> {
     all
 }
 
-/// `fit FILE JSON`'s marker checks against the score's grid and note starts.
+/// `fit FILE JSON`'s marker checks against the score's grid and note starts,
+/// both on the score's own clock (its tempo map when that varies).
 pub(crate) fn marker_checks(req: &Request, project: &Project) -> Vec<Value> {
-    let grid = Grid::new(project.bpm, req.subdivision, req.beats_per_bar);
-    let starts = starts(project, grid.fpb);
-    let score = frame(project.beats, grid.fpb);
+    let grid = Grid::for_score(project, req.subdivision, req.beats_per_bar);
+    let starts = starts(project, &grid);
+    let score = grid.frame(project.beats);
     let target = req.frames();
     req.markers
         .iter()

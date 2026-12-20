@@ -162,11 +162,11 @@ impl Request {
                 return Err("edit frame outside capture".into());
             }
         }
-        if !matches!(layer.voice.as_str(), "velvet" | "round" | "poly")
+        if !matches!(layer.voice.as_str(), "velvet" | "round" | "poly" | "audio")
             || layer.mute
             || (layer.gain == 0. && !Cursor::new(layer, beat).active(Param::Gain))
         {
-            return Err("preview needs an enabled velvet, round or poly layer".into());
+            return Err("preview needs an enabled velvet, round or poly layer or audio".into());
         }
         // The normal score limit counts gates, not their release tails.
         // Also bound the offline work for rapid strikes on long releases.
@@ -176,14 +176,34 @@ impl Request {
             .filter(|l| !l.mute)
             .map(|l| {
                 let tail = l.synth.map_or(1.24, |s| s.release_ms * 0.001);
-                l.notes
-                    .iter()
-                    .map(|n| n.len * beat / RATE as f64 + tail)
-                    .sum::<f64>()
+                let noise = if l.continuous.is_some() {
+                    project.beats * beat / RATE as f64
+                } else {
+                    0.
+                };
+                noise
+                    + l.notes
+                        .iter()
+                        .map(|n| n.len * beat / RATE as f64 + tail)
+                        .sum::<f64>()
             })
             .sum();
         if work > 2400. {
             return Err("preview preparation exceeds 2400 estimated voice-seconds".into());
+        }
+        if layer.voice == "audio" {
+            if !layer.clips.iter().any(|c| {
+                let (s, _, _, n) = c.bounds(beat);
+                s < end && s + n > start
+            }) {
+                return Err("no selected clip in preview window".into());
+            }
+            return Ok(Window {
+                start,
+                len,
+                total,
+                fade: (self.join_ms * RATE as f64 / 1000.).round() as usize,
+            });
         }
         // Conservative bound includes independent release tails even for mono.
         let release = (layer.synth.ok_or("missing synth patch")?.release_ms * RATE as f64 / 1000.)
@@ -197,7 +217,7 @@ impl Request {
                 edges.push((off, -1));
             }
         }
-        if edges.is_empty() {
+        if edges.is_empty() && layer.continuous.is_none() {
             return Err("no selected gate or release in preview window".into());
         }
         edges.sort_unstable();
@@ -222,6 +242,7 @@ impl Request {
 
 #[derive(Clone)]
 struct State {
+    bed: Option<voices::Bed>,
     voice: voices::Scheduler,
     chorus: Option<Box<[Stereo; 1024]>>,
     finish: effects::Finish,
@@ -231,6 +252,9 @@ impl State {
     fn tick(&mut self, layer: &Layer, cursor: &Cursor, i: usize, cc: f32, tone: f32) -> Stereo {
         let mut x = [0.; 2];
         self.voice.tick(&mut x, i, cc, layer, cursor, tone);
+        if let Some(bed) = &mut self.bed {
+            bed.tick(&mut x, i, cursor);
+        }
         if let Some(line) = &mut self.chorus {
             voices::chorus_tick(line, &mut x, i, layer.space as f32);
         }
@@ -252,6 +276,7 @@ struct Prepared<'a> {
     gain: f32,
     backing: Vec<[i32; 2]>,
     reference: Vec<Stereo>,
+    printed_low: Stereo,
 }
 
 impl<'a> Prepared<'a> {
@@ -286,35 +311,39 @@ impl<'a> Prepared<'a> {
         drop(print.mix);
         let printed = Instant::now();
         let mut cc = automation(layer, frames, beat);
-        let mut cursor = Cursor::new(layer, beat);
-        let mut state = State {
-            voice: voices::Scheduler::new(layer, beat, layer_seed(layer, project.seed)),
-            chorus: (layer.voice == "poly" && layer.space > 0.).then(|| Box::new([[0.; 2]; 1024])),
-            finish: effects::Finish::new(layer, beat, &cursor, frames),
-        };
-        for (i, &m) in cc[..window.start].iter().enumerate() {
-            cursor.advance();
-            state.tick(layer, &cursor, i, m, 0.);
-        }
-        cc.truncate(window.start + window.len);
-        // Prepare every wrap BEFORE the clock starts. Only replay control
-        // cursors: all expensive DSP history comes from one warm snapshot.
         let mut passes = Vec::with_capacity(req.loops);
-        for _ in 1..req.loops {
-            let mut copy = state.clone();
-            copy.voice.reserve(layer.notes.len().min(32));
-            let mut controls = Cursor::new(layer, beat);
-            if !layer.lanes.is_empty() || !layer.gestures.is_empty() {
-                for _ in 0..window.start {
-                    controls.advance();
-                }
+        if layer.voice != "audio" && layer.duck.is_none() {
+            let mut cursor = Cursor::new(layer, beat);
+            let mut state = State {
+                bed: voices::Bed::new(layer, frames),
+                voice: voices::Scheduler::new(layer, beat, layer_seed(layer, project.seed)),
+                chorus: (layer.voice == "poly" && layer.space > 0.)
+                    .then(|| Box::new([[0.; 2]; 1024])),
+                finish: effects::Finish::new(layer, beat, &cursor, frames),
+            };
+            for (i, &m) in cc[..window.start].iter().enumerate() {
+                cursor.advance();
+                state.tick(layer, &cursor, i, m, 0.);
             }
-            passes.push(Pass {
-                state: copy,
-                cursor: controls,
-            });
+            cc.truncate(window.start + window.len);
+            // Prepare every wrap BEFORE the clock starts. Only replay control
+            // cursors: all expensive DSP history comes from one warm snapshot.
+            for _ in 1..req.loops {
+                let mut copy = state.clone();
+                copy.voice.reserve(layer.notes.len().min(32));
+                let mut controls = Cursor::new(layer, beat);
+                if !layer.lanes.is_empty() || !layer.gestures.is_empty() {
+                    for _ in 0..window.start {
+                        controls.advance();
+                    }
+                }
+                passes.push(Pass {
+                    state: copy,
+                    cursor: controls,
+                });
+            }
+            passes.push(Pass { state, cursor });
         }
-        passes.push(Pass { state, cursor });
         let info = json!({
             "offline_ms": printed.duration_since(started).as_secs_f64()*1000.,
             "warm_ms": printed.elapsed().as_secs_f64()*1000.,
@@ -331,6 +360,7 @@ impl<'a> Prepared<'a> {
                 gain: print.gain,
                 backing,
                 reference,
+                printed_low: [0.; 2],
             },
             info,
         ))
@@ -341,7 +371,7 @@ pub(crate) fn preview(file: &Path, out: &Path, input: &str) -> Result<Value, Str
     if input.len() > MAX_REQUEST {
         return Err("preview request exceeds 64 KiB".into());
     }
-    let model::Object(req) =
+    let model::Object(mut req) =
         serde_json::from_str::<model::Object<Request>>(input).map_err(|e| {
             format!(
                 "invalid preview request: {}",
@@ -352,6 +382,16 @@ pub(crate) fn preview(file: &Path, out: &Path, input: &str) -> Result<Value, Str
         return Err("choose a new .wav file for preview".into());
     }
     let project = store::load(file)?;
+    let clock = project.clock();
+    if clock.variable() {
+        if req.start < 0. || req.end <= req.start || req.end > project.beats {
+            return Err("expected 0 <= start < end <= score length (beats)".into());
+        }
+        let beat = 60. * RATE as f64 / project.bpm;
+        req.start = clock.frame(req.start) as f64 / beat;
+        req.end = clock.frame(req.end) as f64 / beat;
+    }
+    let project = project.scheduled();
     let output = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -380,7 +420,7 @@ pub(crate) fn preview_catalog() -> Value {
     json!({
         "usage":"preview FILE OUT.wav JSON",
         "mode":"headless PCM24 capture; one synthesized layer, cached backing, no device",
-        "voices":["round","poly","velvet"],"rate":RATE,
+        "voices":["round","poly","velvet","audio"],"rate":RATE,
         "window":"start inclusive, end exclusive in score beats; 0.1..16 s, 1..8 loops, <=32 s total",
         "max_overlap_including_releases":32,"max_estimated_voice_seconds":2400,
         "defaults":{"loops":loops(),"block_frames":block(),"join_ms":join_ms(),"paced":false,"live":false,"edits":[]},

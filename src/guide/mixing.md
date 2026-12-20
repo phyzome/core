@@ -1,6 +1,6 @@
 # Mixing
 
-Levels, placement and the per-layer inserts: what each mix control does and how to balance a piece.
+Balance levels, placement and inserts.
 
 Each layer prints its own stem; the mix is the exact sum of the stems. There is no master bus, master compressor or limiter.
 
@@ -14,8 +14,10 @@ Each layer prints its own stem; the mix is the exact sum of the stems. There is 
 
 ## Levels
 
+`phyzome levels FILE` reports isolated peaks and base gain. Set dB with `{"op":"set","layer":"pad","param":"gain_db","value":-6}` or use "silence".
+
 - `gain` is linear: `gain 1` is the voice's own level, `gain 0.5` about six decibels lower. It scales the whole stem, echoes included.
-- `new` and `add_layer` start each voice at a level finished pieces used.
+- `new` and `add_layer` use tested starting levels.
 - Balance by turning parts down. If any stem or the mix would pass the renderer's peak limit, every stem is lowered by one common trim: raising one layer can then make all the others quieter. `render`'s response gives it as `common_trim_db` (zero when no trim was needed), each stem's sample peak as `stems[].peak_dbfs`, and with a trim `loudest_before_trim`: the stems that set it, to turn down.
 - Loudness of the finished file is `deliver`'s job, not the layer gains' (`phyzome guide delivery`).
 
@@ -33,7 +35,7 @@ Each layer prints its own stem; the mix is the exact sum of the stems. There is 
 
 ## A balance in five steps
 
-1. Kick and bass first, then the main harmony, then the lead, then the rest.
+1. Start with kick and bass, then harmony, lead and everything else.
 2. Compare at the same loudness: an audition given `"compare":["before","after"]` (`phyzome audition FILE OUT.wav JSON`) matches two takes (`phyzome guide takes`).
 3. Solo a part in an audition to fix it, then judge it in the mix.
 4. Measure: `phyzome diagnose FILE MIX.wav` gives levels, five bands and the mono fold per window; to judge one layer, measure its stem (`phyzome guide measure`).

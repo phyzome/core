@@ -4,6 +4,7 @@ use crate::model::Note;
 use std::f32::consts::TAU;
 
 mod analog;
+mod continuous;
 mod kit;
 pub(super) use analog::{Scheduler, chorus, chorus_tick};
 
@@ -90,6 +91,40 @@ pub(super) fn perform(audio: &mut [Stereo], cc: &[f32], layer: &Layer, beat: f64
     }
 }
 
+/// One stream per score, before the layer's chorus and effects. Preview
+/// clones this state after pre-roll rather than restarting at the loop.
+#[derive(Clone)]
+pub(super) struct Bed {
+    source: continuous::Generator,
+    pub(super) end: usize,
+}
+
+impl Bed {
+    pub(super) fn new(layer: &Layer, frames: usize) -> Option<Self> {
+        Some(Self {
+            source: continuous::Generator::new(layer.continuous?),
+            // Analog layers always have an instrument tail. Let only FX ring there.
+            end: frames - super::INSTRUMENT_TAIL_SECONDS * RATE,
+        })
+    }
+
+    pub(super) fn tick(&mut self, frame: &mut Stereo, i: usize, cursor: &Cursor) {
+        if i >= self.end {
+            return;
+        }
+        let x = self.source.filtered(
+            cursor.get(Param::NoiseLowpassHz).unwrap_or(0.),
+            cursor.get(Param::NoiseHighpassHz).unwrap_or(0.),
+            cursor.noise_wet(),
+        );
+        let fade = smooth(i.min(self.end - 1 - i) as f32 / (0.005 * RATE as f32));
+        for channel in frame {
+            *channel += x * fade;
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Noise(u64);
 
 impl Noise {

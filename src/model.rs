@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 pub const PPQ: u16 = 480;
 pub const MAX_LAYERS: usize = 16;
-pub(crate) const VOICES: [&str; 13] = [
+pub(crate) const VOICES: [&str; 14] = [
     "kick", "bass", "hat", "snare", "pad", "lead", "pluck", "poly", "round", "velvet", "thump",
-    "rim", "tick",
+    "rim", "tick", "audio",
 ];
 
 /// Inclusive limits of the plain numeric fields, by wire name. Validation,
@@ -32,6 +32,14 @@ pub(crate) const SYNTH_LIMITS: &Limits = &[
     ("release_ms", 10., 3000.),
     ("thickness", 0., 1.),
     ("pwm", 0., 1.),
+];
+pub(crate) const VOICE_PROCESSING_LIMITS: &Limits =
+    &[("de_ess_db", -60., 0.), ("ceiling_dbtp", -24., 0.)];
+pub(crate) const MAX_RESONATORS: usize = 5;
+pub(crate) const RESONATOR_LIMITS: &Limits = &[
+    ("frequency_hz", 20., 18000.),
+    ("amplitude", 0., 1.),
+    ("decay_ms", 5., 4000.),
 ];
 pub(crate) const DRUM_LIMITS: &Limits = &[
     ("noise", 0., 1.),
@@ -75,6 +83,18 @@ pub struct Project {
     pub version: u32,
     pub title: String,
     pub bpm: f64,
+    #[serde(
+        default,
+        deserialize_with = "objects",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tempo_map: Vec<crate::tempo::TempoPoint>,
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub video: Option<crate::video::VideoReference>,
     pub beats: f64,
     pub seed: u64,
     #[serde(deserialize_with = "objects")]
@@ -90,6 +110,37 @@ pub struct Project {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layer {
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub voice_processing: Option<VoiceProcessing>,
+    #[serde(
+        default,
+        deserialize_with = "present_modes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resonators: Option<Vec<Resonator>>,
+    /// Independent of the note scheduler and gated kit noise.
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub continuous: Option<Continuous>,
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub duck: Option<Duck>,
+    #[serde(
+        default,
+        deserialize_with = "objects",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub clips: Vec<Clip>,
     pub id: String,
     pub voice: String,
     pub gain: f64,
@@ -137,6 +188,279 @@ pub struct Layer {
     pub notes: Vec<Note>,
     #[serde(deserialize_with = "objects")]
     pub automation: Vec<Point>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceProcessing {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub de_ess_db: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ceiling_dbtp: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resonator {
+    pub frequency_hz: f64,
+    pub amplitude: f64,
+    /// Time to -60 dB while the gate stays open.
+    pub decay_ms: f64,
+}
+
+fn present_modes<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<Resonator>>, D::Error> {
+    objects(d).map(Some)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Continuous {
+    pub color: NoiseColor,
+    pub seed: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", try_from = "String")]
+pub enum NoiseColor {
+    White,
+    Pink,
+    Brown,
+}
+
+impl TryFrom<String> for NoiseColor {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "white" => Ok(Self::White),
+            "pink" => Ok(Self::Pink),
+            "brown" => Ok(Self::Brown),
+            _ => Err("expected white, pink or brown"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Duck {
+    pub layer: String,
+    pub drop_db: f64,
+    pub attack_ms: f64,
+    pub release_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionPoint {
+    pub at: f64,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clip {
+    pub source: String,
+    pub converted: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub beat: Option<f64>,
+    // Frames after `beat`: split and repeat pieces stay joined at any tempo.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub beat_offset_frames: Option<usize>,
+    #[serde(default)]
+    pub from: f64,
+    pub to: f64,
+    #[serde(default = "unity")]
+    pub speed: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pitch: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub formant_preservation: f64,
+    #[serde(default = "unity", skip_serializing_if = "is_unity")]
+    pub stretch: f64,
+    #[serde(
+        default,
+        deserialize_with = "objects",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub speed_curve: Vec<MotionPoint>,
+    #[serde(
+        default,
+        deserialize_with = "objects",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub pitch_curve: Vec<MotionPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub correction_cents: Vec<i16>,
+    #[serde(
+        default,
+        deserialize_with = "objects",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub stretch_curve: Vec<MotionPoint>,
+    #[serde(default = "unity")]
+    pub gain: f64,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+    #[serde(default)]
+    pub reverse: bool,
+    // A split partitions the printed clock, not independently rounded trims.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub split_frames: Option<usize>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tape_offset: Option<usize>,
+    #[serde(skip)]
+    pub(crate) samples: std::sync::Arc<Vec<[f32; 2]>>,
+}
+
+impl Clip {
+    pub(crate) fn bounds(&self, beat: f64) -> (usize, usize, usize, usize) {
+        let start = self
+            .start
+            .map_or_else(|| self.beat.unwrap_or_default() * beat, |s| s * 48000.);
+        let a = (self.from * 48000.).round() as usize;
+        let b = (self.to * 48000.).round() as usize;
+        (
+            (start.round() as usize).saturating_add(self.beat_offset_frames.unwrap_or(0)),
+            a,
+            b,
+            self.split_frames
+                .unwrap_or_else(|| self.playback_frames(b.saturating_sub(a))),
+        )
+    }
+
+    pub(crate) fn timed_bounds(
+        &self,
+        clock: crate::tempo::Clock<'_>,
+    ) -> (usize, usize, usize, usize) {
+        let (start, a, b, len) = self.bounds(0.);
+        let offset = self.beat_offset_frames.unwrap_or(0);
+        let beat = |beat| clock.frame(beat).saturating_add(offset);
+        (self.beat.map_or(start, beat), a, b, len)
+    }
+
+    fn validate(&self, clock: crate::tempo::Clock<'_>, frames: usize) -> Result<(), String> {
+        for hash in [&self.source, &self.converted] {
+            if hash.len() != 64
+                || !hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err("source and converted hashes must match ^[0-9a-f]{64}$".into());
+            }
+        }
+        if let Some(s) = self.start {
+            range("start", s, 0., 120.)?;
+        }
+        if let Some(b) = self.beat {
+            range("beat", b, 0., MAX_BEATS)?;
+        }
+        if self.start.is_some() == self.beat.is_some() {
+            return Err("provide exactly one of start (seconds) or beat".into());
+        }
+        if let Some(n) = self.beat_offset_frames {
+            if self.beat.is_none() {
+                return Err("beat_offset_frames requires beat, not start".into());
+            }
+            range("beat_offset_frames", n as f64, 0., 5759999.)?;
+        }
+        range("from", self.from, 0., 600.)?;
+        range("to", self.to, self.from, 600.)?;
+        range("speed", self.speed, 1. / 16., 16.)?;
+        self.validate_motion()?;
+        range("gain", self.gain, 0., 4.)?;
+        if let Some(n) = self.split_frames {
+            range("split_frames", n as f64, 1., 5760000.)?;
+        }
+        if let Some(n) = self.tape_offset {
+            range("tape_offset", n as f64, 0., 5759999.)?;
+        }
+        let (start, a, b, len) = self.timed_bounds(clock);
+        if !self.correction_cents.is_empty() {
+            if a != 0
+                || self.reverse
+                || self.speed != 1.
+                || self.stretch != 1.
+                || self.pitch != 0.
+                || self.split_frames.is_some()
+                || !self.speed_curve.is_empty()
+                || !self.pitch_curve.is_empty()
+                || !self.stretch_curve.is_empty()
+            {
+                return Err(
+                    "correction_cents requires forward, unsplit, original playback from frame zero"
+                        .into(),
+                );
+            }
+            if self.correction_cents.len() != len.div_ceil(480)
+                || self
+                    .correction_cents
+                    .iter()
+                    .any(|v| !(-150..=150).contains(v))
+            {
+                return Err(
+                    "correction_cents: provide one integer -150..150 per 480 frames or []".into(),
+                );
+            }
+        }
+        if a >= b || len == 0 || len > frames.saturating_sub(start) {
+            return Err("clip from..to must cover at least one frame and fit the score".into());
+        }
+        if let Some(offset) = self.tape_offset
+            && (self.split_frames.is_none()
+                || self.transformed()
+                || offset > (120usize * 48000).saturating_sub(len))
+        {
+            return Err("invalid tape_offset for split".into());
+        }
+        if self.split_frames.is_some() {
+            let advance = self.advance(1.);
+            let error = (len as f64 * advance - (b - a) as f64).abs();
+            // A tape cut retains ceil(phase + (len-1)*speed) + 1
+            // source frames. A nested cut can start almost a frame in.
+            let mut tolerance = 2. + advance;
+            if !self.transformed() {
+                tolerance = tolerance.max(3. - self.speed);
+            }
+            if !error.is_finite() || error > tolerance {
+                return Err("split_frames inconsistent with source trim".into());
+            }
+        }
+        range("fade_in", self.fade_in, 0., len as f64 / 48000.)?;
+        range("fade_out", self.fade_out, 0., len as f64 / 48000.)
+    }
 }
 
 // serde's derived structs also accept positional arrays. Require named fields,
@@ -457,8 +781,14 @@ impl Project {
                 self.title.len()
             ));
         }
+        if let Some(video) = &self.video {
+            video.validate()?;
+        }
         range("bpm", self.bpm, BPM[0], BPM[1])?;
-        if !(1. / f64::from(PPQ)..=self.bpm * 2.).contains(&self.beats) {
+        let clock = self.clock();
+        if clock.variable() {
+            range("beats", self.beats, 1. / f64::from(PPQ), MAX_BEATS)?;
+        } else if !(1. / f64::from(PPQ)..=self.bpm * 2.).contains(&self.beats) {
             return Err(format!(
                 "beats must be in {}..={} (one MIDI tick up to 2 × bpm: {MAX_SCORE_SECONDS} seconds at {} BPM), got {}",
                 1. / f64::from(PPQ),
@@ -466,6 +796,10 @@ impl Project {
                 self.bpm,
                 self.beats
             ));
+        }
+        clock.validate(self.beats)?;
+        if clock.variable() && clock.frames(self.beats) > MAX_SCORE_SECONDS * 48000. + 1e-6 {
+            return Err("tempo_map: score exceeds 120 seconds".into());
         }
         if !(1..=MAX_LAYERS).contains(&self.layers.len()) {
             return Err(format!(
@@ -478,6 +812,7 @@ impl Project {
         let mut native_points = 0;
         let mut held = 0.;
         let mut held_ticks = 0u64;
+        let mut mapped = (0., 0.);
         for (i, l) in self.layers.iter().enumerate() {
             let here = at("layers", i, &l.id);
             if !valid_id(&l.id) {
@@ -505,24 +840,99 @@ impl Project {
                     VOICES.join(", ")
                 ));
             }
-            control::validate(l, self.beats, self.bpm, &mut native_points)
+            if let Some(d) = &l.duck {
+                if !valid_id(&d.layer) {
+                    return Err(format!(
+                        "{here}: duck.layer: {}",
+                        id_rule("layer", &d.layer)
+                    ));
+                }
+                range(&format!("{here}: duck.drop_db"), d.drop_db, 0., 60.)?;
+                range(&format!("{here}: duck.attack_ms"), d.attack_ms, 0.1, 5000.)?;
+                range(
+                    &format!("{here}: duck.release_ms"),
+                    d.release_ms,
+                    0.1,
+                    10000.,
+                )?;
+            }
+            if l.voice == "audio" {
+                if !l.notes.is_empty()
+                    || l.performance.is_some()
+                    || l.synth.is_some()
+                    || l.drum.is_some()
+                    || l.clips.len() > 256
+                {
+                    return Err(format!(
+                        "{here}: audio accepts up to 256 clips, no notes, instrument patch or performance"
+                    ));
+                }
+                let frames = clock.frame(self.beats);
+                let mut total = 0;
+                for (j, c) in l.clips.iter().enumerate() {
+                    c.validate(clock, frames)
+                        .map_err(|e| format!("{here}.clips[{j}]: {e}"))?;
+                    total += c.bounds(0.).3;
+                }
+                if total > 48000 * 600 {
+                    return Err(format!(
+                        "{here}: combined clip duration exceeds 600 seconds"
+                    ));
+                }
+            } else if !l.clips.is_empty() {
+                return Err(format!("{here}: clips require voice audio"));
+            }
+            control::validate(l, self.beats, clock, &mut native_points)
                 .map_err(|e| format!("{here}: {e}"))?;
             held_ticks += l.validate(self.beats).map_err(|e| format!("{here}: {e}"))?;
+            if clock.variable() {
+                for (start, end) in l
+                    .notes
+                    .iter()
+                    .map(|n| (n.beat, n.beat + n.len))
+                    .chain(l.continuous.as_ref().map(|_| (0., self.beats)))
+                {
+                    let (raw, quantized) = clock.gate(start, end);
+                    mapped.0 += raw;
+                    mapped.1 += quantized;
+                }
+            }
             held += l.notes.iter().map(|n| n.len).sum::<f64>();
+            if l.continuous.is_some() {
+                held += self.beats;
+                held_ticks += u64::from(tick(self.beats));
+            }
+        }
+        for (i, l) in self.layers.iter().enumerate() {
+            if let Some(d) = &l.duck
+                && (d.layer == l.id || !self.layers.iter().any(|other| other.id == d.layer))
+            {
+                return Err(format!("layers[{i}]: duck.layer must name another layer"));
+            }
         }
         // Exactly `bpm * 30.`, as before: 1800 / 60 is exact.
         let limit = self.bpm * (MAX_HELD_SECONDS / 60.);
         // Summing many fractional gates can add a few ulps at the limit.
-        let sum_error = (notes + 1) as f64 * f64::EPSILON * limit;
-        if held > limit + sum_error {
+        let streams = self
+            .layers
+            .iter()
+            .filter(|l| l.continuous.is_some())
+            .count();
+        let sum_error = (notes + streams + 1) as f64 * f64::EPSILON * limit;
+        if clock.variable() {
+            let max = MAX_HELD_SECONDS * 48000.;
+            if mapped.0.max(mapped.1) > max + (notes + streams + 1) as f64 * f64::EPSILON * max {
+                return Err("tempo_map: combined note duration exceeds 1800 seconds before or after MIDI quantization".into());
+            }
+        } else if held > limit + sum_error {
             return Err(format!(
-                "combined note duration exceeds {MAX_HELD_SECONDS} seconds ({limit} beats at {} BPM): the notes' len values sum to {held} beats",
+                "combined note duration exceeds {MAX_HELD_SECONDS} seconds ({limit} beats at {} BPM): notes and {streams} continuous streams sum to {held} beats",
                 self.bpm
             ));
         }
-        if held_ticks as f64 / f64::from(PPQ) > limit {
+        if !clock.variable() && held_ticks as f64 / f64::from(PPQ) > limit {
             return Err(format!(
-                "combined note duration exceeds {MAX_HELD_SECONDS} seconds after MIDI quantization ({limit} beats at {} BPM): shorten some notes",
+                "combined note duration exceeds {MAX_HELD_SECONDS} seconds after MIDI quantization ({limit} beats at {} BPM): shorten notes or continuous streams",
                 self.bpm
             ));
         }
@@ -542,6 +952,39 @@ impl Layer {
                 clip(&self.voice),
                 VOICES.join(", ")
             ));
+        }
+        if let Some(settings) = self.voice_processing {
+            if self.voice != "audio" {
+                return Err("voice_processing requires voice audio".into());
+            }
+            if settings.de_ess_db.is_none() && settings.ceiling_dbtp.is_none() {
+                return Err("voice_processing settings require de_ess_db or ceiling_dbtp".into());
+            }
+            let check = |name, v| within(VOICE_PROCESSING_LIMITS, "voice_processing.", name, v);
+            if let Some(v) = settings.de_ess_db {
+                check("de_ess_db", v)?;
+            }
+            if let Some(v) = settings.ceiling_dbtp {
+                check("ceiling_dbtp", v)?;
+            }
+        }
+        if let Some(modes) = &self.resonators {
+            if Drum::for_voice(&self.voice).is_none() {
+                return Err("resonators requires thump, rim or tick".into());
+            }
+            if !(1..=MAX_RESONATORS).contains(&modes.len()) {
+                return Err(format!("resonators requires 1..={MAX_RESONATORS} modes"));
+            }
+            for (i, m) in modes.iter().enumerate() {
+                let check =
+                    |name, v| within(RESONATOR_LIMITS, &format!("resonators[{i}]."), name, v);
+                check("frequency_hz", m.frequency_hz)?;
+                check("amplitude", m.amplitude)?;
+                check("decay_ms", m.decay_ms)?;
+            }
+        }
+        if self.continuous.is_some() && !control::ANALOG.contains(&self.voice.as_str()) {
+            return Err("continuous requires poly, round or velvet".into());
         }
         if let Some(synth) = &self.synth {
             synth.validate(&self.voice)?;

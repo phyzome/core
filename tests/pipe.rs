@@ -61,6 +61,70 @@ fn a_closed_pipe_after_a_change_leaves_it_complete_and_undoable() {
     assert_eq!(fs::read(dir.join("p.json")).unwrap(), before, "and undoes");
 }
 
+#[test]
+fn a_closed_pipe_after_a_tempo_map_change_keeps_its_mapped_frames_and_undo() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let new = phyzome(dir)
+        .args([
+            "new",
+            "p.json",
+            r#"{"title":"Mapped","bpm":120,"beats":8,"layers":[{"id":"hit","voice":"pluck","space":0}]}"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        new.status.success(),
+        "{}",
+        String::from_utf8_lossy(&new.stderr)
+    );
+    let before = fs::read(dir.join("p.json")).unwrap();
+    let mut cmd = phyzome(dir);
+    cmd.args([
+        "edit",
+        "p.json",
+        r#"[{"op":"insert","layer":"hit","note":{"beat":3.5,"len":1,"key":60,"vel":98}},{"op":"tempo","bpm":120,"tempo_map":[{"beat":0,"bpm":120,"curve":"ramp"},{"beat":4,"bpm":240}]}]"#,
+    ]);
+    let out = into_closed_pipe(cmd);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after = fs::read(dir.join("p.json")).unwrap();
+    assert_ne!(after, before, "the mapped edit was made");
+
+    // Printing the mapped cue sheet into a closed pipe is also a quiet success.
+    let mut cue_cmd = phyzome(dir);
+    cue_cmd.args(["cues", "p.json"]);
+    let out = into_closed_pipe(cue_cmd);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read(dir.join("p.json")).unwrap(),
+        after,
+        "cues is read only"
+    );
+
+    let cue_output = phyzome(dir).args(["cues", "p.json"]).output().unwrap();
+    assert!(cue_output.status.success());
+    assert!(cue_output.stderr.is_empty());
+    let cues: serde_json::Value = serde_json::from_slice(&cue_output.stdout).unwrap();
+    assert_eq!(cues["score"]["frames"], 114_542);
+    assert_eq!(cues["print"]["frames"], 306_542);
+    assert_eq!(cues["layers"][0]["notes"][0]["frame"], 60_346);
+
+    let undo = phyzome(dir).args(["undo", "p.json"]).output().unwrap();
+    assert!(undo.status.success());
+    assert!(undo.stderr.is_empty());
+    assert_eq!(fs::read(dir.join("p.json")).unwrap(), before, "and undoes");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn any_other_write_failure_is_still_reported_as_completed() {

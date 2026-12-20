@@ -820,7 +820,37 @@ struct Fixture {
     score: PathBuf,
 }
 
-fn fixture(b: &Bin, all: &Value, root: &Path) -> Fixture {
+/// Mono PCM16 silence at 8 kHz.
+fn silent_wav(seconds: u32) -> Vec<u8> {
+    let size = 16_000 * seconds;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + size).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes()); // PCM
+    wav.extend(1_u16.to_le_bytes()); // mono
+    wav.extend(8_000_u32.to_le_bytes());
+    wav.extend(16_000_u32.to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    wav.resize(44 + size as usize, 0);
+    wav
+}
+
+fn write_silence(dir: &Path, seconds: u32) {
+    fs::write(dir.join("silence.wav"), silent_wav(seconds)).unwrap();
+}
+
+fn import_silence(b: &Bin, dir: &Path) -> Value {
+    write_silence(dir, 2);
+    let imported = b.ok(dir, &["audio", "import", "base.json", "silence.wav"]);
+    assert_eq!(imported["frames"], 96_000);
+    imported
+}
+
+fn fixture(b: &Bin, all: &mut Value, root: &Path) -> Fixture {
     let ex = |n: &str| all["inputs"][n]["schema"]["examples"].clone();
     let dir = root.join("fixture");
     fs::create_dir_all(&dir).unwrap();
@@ -829,6 +859,21 @@ fn fixture(b: &Bin, all: &Value, root: &Path) -> Fixture {
     b.ok(&dir, &["new", "score.json", &new]);
     b.ok(&dir, &["edit", "score.json", &ex("edit")[0].to_string()]);
     b.ok(&dir, &["take", "score.json", "save", "a"]);
+    // Keep the original example check above. Bind its placeholders before
+    // generating mutations so even invalid hash mutations reach the CLI intact.
+    let imported = import_silence(b, &dir);
+    let batch = all["inputs"]["edit"]["schema"]["examples"][0]
+        .as_array_mut()
+        .unwrap();
+    let add = batch
+        .iter_mut()
+        .find(|op| op["op"] == "clip" && op["change"]["action"] == "add")
+        .unwrap();
+    let clip = &mut add["change"]["clip"];
+    for (field, placeholder) in [("source", "a"), ("converted", "b")] {
+        assert_eq!(clip[field], placeholder.repeat(64));
+        clip[field] = imported[field].clone();
+    }
     Fixture {
         root: root.to_path_buf(),
         base: fs::read(dir.join("base.json")).unwrap(),
@@ -866,10 +911,24 @@ fn run_case(b: &Bin, fx: &Fixture, n: usize, case: &Case) -> Option<(bool, Strin
         }
         "edit" => {
             fs::write(dir.join("e.json"), &fx.base).unwrap();
+            // Prefix cases can leave the example's audio layer in the score.
+            if let Some(batch) = case.full.as_array()
+                && batch.iter().any(|op| op["op"] == "clip")
+                && !batch
+                    .iter()
+                    .any(|op| op["op"] == "remove_layer" && op["layer"] == "audio_demo")
+            {
+                copy_dir(&fx.score.with_file_name("base.audio"), &dir.join("e.audio"));
+            }
             let (ok, e) = b.run(&dir, &["edit", "e.json", &text]);
             let same = fs::read(dir.join("e.json")).unwrap() == fx.base
                 && !dir.join(".e.json.phyzome-undo").exists();
             (ok, e, ok || same)
+        }
+        "snap" => {
+            let wav = fx.score.with_file_name("silence.wav");
+            let (ok, e) = b.run(&dir, &["audio", "snap", wav.to_str().unwrap(), &text]);
+            (ok, e, true)
         }
         "recipes" | "fit" => {
             let (ok, e) = b.run(&dir, &[&case.input, &text]);
@@ -1013,12 +1072,278 @@ fn wanted(case: &Case) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn standalone_harmony_example_matches_the_edit_schema() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let b = Bin {
+        cache: dir.join("cache"),
+    };
+    fs::create_dir(&b.cache).unwrap();
+    let edit = b.ok(dir, &["schema", "edit"]);
+    let doc = &edit["schema"];
+    let schema = Schema { doc };
+    // A real media binding cannot appear in the generic edit batch.
+    let line = include_str!("../docs/harmony.md")
+        .lines()
+        .find_map(|line| line.strip_prefix("phyzome diff song.json '"))
+        .unwrap();
+    let example: Value = serde_json::from_str(line.strip_suffix('\'').unwrap()).unwrap();
+    assert!(schema.valid(&example, doc));
+    for (field, value) in [
+        ("scale", json!("chromatic")),
+        ("interval", json!(0)),
+        ("interval", json!(-16)),
+        ("root", json!(12)),
+        ("min_midi", json!(-1)),
+        ("max_midi", json!(128)),
+        ("gain", json!(2.01)),
+        ("pan", json!(-1.01)),
+        ("index", json!(256)),
+        ("extra", json!(1)),
+    ] {
+        let mut invalid = example.clone();
+        invalid[field] = value;
+        assert!(!schema.valid(&invalid, doc), "{invalid}");
+    }
+}
+
+#[test]
+fn harmony_index_is_described_as_a_clip_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let b = Bin {
+        cache: dir.join("cache"),
+    };
+    fs::create_dir(&b.cache).unwrap();
+    let edit = b.ok(dir, &["schema", "edit"]);
+    let ops = edit["schema"]["$defs"]["edit_op"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let described = |name: &str| {
+        let op = ops
+            .iter()
+            .find(|op| op["properties"]["op"].to_string().contains(name))
+            .unwrap();
+        op["properties"]["index"]["description"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let harmony = described("\"harmony\"");
+    assert!(
+        harmony.contains("clip") && !harmony.contains("note"),
+        "{harmony}"
+    );
+    // The note ops keep the note wording.
+    assert!(described("\"modify\"").contains("note"));
+}
+
+#[test]
+fn aligned_output_requires_both_identities() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let b = Bin {
+        cache: dir.join("cache"),
+    };
+    fs::create_dir(&b.cache).unwrap();
+    let all = b.ok(dir, &["schema"]);
+    let doc = &all["outputs"]["audition_aligned"];
+    let schema = Schema { doc };
+    b.ok(dir, &["new","p",r#"{"title":"Pair","bpm":120,"beats":3,"seed":9,"layers":[{"id":"lead","voice":"poly"}]}"#]);
+    b.ok(dir, &["take", "p", "save", "before"]);
+    let mut pair = b.ok(
+        dir,
+        &[
+            "audition",
+            "p",
+            "pair",
+            r#"{"compare":["before","@current"],"aligned":true,"match":false}"#,
+        ],
+    );
+    assert!(schema.valid(&pair, doc), "{pair}");
+    pair["versions"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("revision");
+    assert!(!schema.valid(&pair, doc));
+}
+
+#[test]
+fn transport_output_matches_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = Bin {
+        cache: dir.join("cache"),
+    };
+    let all = bin.ok(dir, &["schema"]);
+    let doc = &all["outputs"]["transport"];
+    let schema = Schema { doc };
+    bin.ok(
+        dir,
+        &[
+            "new",
+            "p",
+            r#"{"title":"Clock","beats":4,"bpm":120,"layers":[{"id":"pad","voice":"pad"}]}"#,
+        ],
+    );
+    let mut p = bin.ok(dir, &["transport", "p", "prepare", "cache.wav"]);
+    assert!(schema.valid(&p, doc));
+    p["elapsed_frames"] = json!(-1);
+    assert!(!schema.valid(&p, doc));
+}
+
+#[test]
+fn watch_events_match_output_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let b = Bin {
+        cache: dir.join("cache"),
+    };
+    let all = b.ok(dir, &["schema"]);
+    let doc = &all["outputs"]["watch"];
+    let schema = Schema { doc };
+    let ok = |args: &[&str]| b.ok(dir, args);
+    fs::write(dir.join("p"), include_bytes!("scores/ensemble.json")).unwrap();
+    let first = ok(&["watch", "p"]);
+    ok(&["take", "p", "save", "one"]);
+    ok(&[
+        "edit",
+        "p",
+        r#"{"op":"set","layer":"pad","param":"gain","value":0.27}"#,
+    ]);
+    ok(&["take", "p", "save", "two"]);
+    ok(&["undo", "p"]);
+    ok(&["redo", "p"]);
+    ok(&["take", "p", "restore", "one"]);
+    ok(&["take", "p", "mix", r#"{"layers":{"pad":"two"}}"#]);
+    let mut reply = ok(&["watch", "p", "--since", first["cursor"].as_str().unwrap()]);
+    assert_eq!(reply["events"].as_array().unwrap().len(), 5);
+    assert!(schema.valid(&reply, doc), "{reply}");
+    reply["events"][0]["command"] = json!("invalid");
+    assert!(!schema.valid(&reply, doc));
+}
+
+#[test]
+fn levels_output_matches_its_schema_for_sound_and_silence() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let b = Bin {
+        cache: dir.join("cache"),
+    };
+    fs::create_dir(&b.cache).unwrap();
+    let all = b.ok(dir, &["schema"]);
+    let doc = &all["outputs"]["levels"];
+    let schema = Schema { doc };
+    let score = json!({"title":"Levels","bpm":120,"beats":3,"seed":9,
+        "layers":[{"id":"lead","voice":"poly","gain":1},{"id":"off","voice":"poly","gain":0}]});
+    b.ok(dir, &["new", "p", &score.to_string()]);
+    let note = json!({"op":"insert","layer":"lead","note":{"beat":0,"len":1,"key":50,"vel":72}});
+    b.ok(dir, &["edit", "p", &note.to_string()]);
+    let mut levels = b.ok(dir, &["levels", "p"]);
+    assert!(levels["layers"][0]["outline"][0]["peak_dbfs"].is_number());
+    assert_eq!(levels["layers"][1]["gain_db"], "silence");
+    assert_eq!(levels["layers"][1]["outline"][0]["peak_dbfs"], "silence");
+    assert!(schema.valid(&levels, doc), "{levels}");
+    // A missing or unconstrained output schema must not pass vacuously.
+    levels["layers"][1]["outline"][0]["peak_dbfs"] = json!("invalid");
+    assert!(!schema.valid(&levels, doc));
+
+    b.ok(dir, &["render", "p", "out"]);
+    let doc = &all["outputs"]["slices"];
+    let schema = Schema { doc };
+    let slices = b.ok(dir, &["audio", "slices", "out/mix.wav"]);
+    assert!(schema.valid(&slices, doc), "{slices}");
+    let mut tone = silent_wav(1);
+    for (i, sample) in tone[44..]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .enumerate()
+        .take(7200)
+        .skip(800)
+    {
+        let phase = std::f64::consts::TAU * (i % 40) as f64 / 40.;
+        sample.copy_from_slice(&((phase.sin() * 16000.) as i16).to_le_bytes());
+    }
+    fs::write(dir.join("tone.wav"), tone).unwrap();
+    let mut slices = b.ok(dir, &["audio", "slices", "tone.wav"]);
+    assert!(!slices["loops"].as_array().unwrap().is_empty());
+    assert!(schema.valid(&slices, doc), "{slices}");
+    for key in ["regions", "tone", "cuts", "loops"] {
+        let row = &slices[key][0];
+        for edge in ["start", "end"] {
+            let frame = row[format!("{edge}_frame")].as_u64().unwrap();
+            assert_eq!(row[format!("{edge}_seconds")], frame as f64 / 48_000.);
+        }
+        assert!(!row["reason"].as_str().unwrap().is_empty());
+        for field in ["reason", "start_seconds", "end_seconds"] {
+            let mut invalid = slices.clone();
+            invalid[key][0].as_object_mut().unwrap().remove(field);
+            assert!(!schema.valid(&invalid, doc));
+        }
+    }
+    for key in ["tone", "cuts"] {
+        let row = &slices[key][0];
+        assert!((row["hz"].as_f64().unwrap() - 200.).abs() < 1.);
+        assert!((row["midi"].as_f64().unwrap() - 55.35).abs() < 0.1);
+        assert!((row["cents"].as_f64().unwrap() - 35.).abs() < 10.);
+    }
+    for field in ["fade_in_frames", "fade_out_frames"] {
+        let mut invalid = slices.clone();
+        invalid["cuts"][0].as_object_mut().unwrap().remove(field);
+        assert!(!schema.valid(&invalid, doc));
+        invalid["cuts"][0][field] = json!(97);
+        assert!(!schema.valid(&invalid, doc));
+    }
+    slices["loops"][0]["confidence"] = json!(1.2);
+    assert!(!schema.valid(&slices, doc));
+
+    let doc = &all["outputs"]["pitch"];
+    assert_eq!(doc["properties"]["observations"]["maxItems"], 60_000);
+    assert_eq!(doc["properties"]["notes"]["maxItems"], 12_000);
+    let schema = Schema { doc };
+    let mut pitch = b.ok(dir, &["audio", "pitch", "out/mix.wav"]);
+    assert!(schema.valid(&pitch, doc));
+    let snap_doc = &all["outputs"]["snap"];
+    let snap_schema = Schema { doc: snap_doc };
+    assert!(!snap_schema.valid(&pitch, snap_doc));
+    pitch["observations"][0]["key"] = json!(128);
+    assert!(!schema.valid(&pitch, doc));
+
+    let mut snap = b.ok(
+        dir,
+        &[
+            "audio",
+            "snap",
+            "out/mix.wav",
+            r#"{"root":2,"scale":"minor"}"#,
+        ],
+    );
+    assert!(snap_schema.valid(&snap, snap_doc));
+    snap["correction_cents"][0] = json!(-151);
+    assert!(!snap_schema.valid(&snap, snap_doc));
+
+    write_silence(dir, 600);
+    let mut silent = b.ok(dir, &["audio", "pitch", "silence.wav"]);
+    assert_eq!(silent["frames"], 4_800_000);
+    assert_eq!(silent["notes"], json!([]));
+    let rows = silent["observations"].as_array().unwrap();
+    assert_eq!(rows.len(), 60_000);
+    assert_eq!(rows.last().unwrap()["end_frame"], 4_800_000);
+    assert!(rows.iter().all(|r| r["confidence"].as_f64() == Some(0.0)));
+    assert!(schema.valid(&silent, doc));
+    // A null pitch requires exactly zero confidence, not merely low confidence.
+    silent["observations"][0]["confidence"] = json!(0.1);
+    assert!(!schema.valid(&silent, doc));
+}
+
+#[test]
 fn the_schema_tells_the_truth() {
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("cache");
     fs::create_dir(&cache).unwrap();
     let b = Bin { cache };
-    let all = b.ok(temp.path(), &["schema"]);
+    let mut all = b.ok(temp.path(), &["schema"]);
     // The test scores, written by the binary, are projects the schema accepts.
     for name in ["ensemble", "analog", "motion", "hot", "memory"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/scores/{name}.json"));
@@ -1029,7 +1354,7 @@ fn the_schema_tells_the_truth() {
             "tests/scores/{name}.json"
         );
     }
-    let fx = fixture(&b, &all, temp.path());
+    let fx = fixture(&b, &mut all, temp.path());
     let cases = cases(&all);
     // See the module comment: a debug build skips accepted rendering cases.
     let render =

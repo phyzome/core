@@ -372,19 +372,21 @@ fn rendering() -> bool {
     !cfg!(debug_assertions) || std::env::var("PHYZOME_SCORE_RENDER").is_ok_and(|v| v == "1")
 }
 
-/// Between them the scores play every voice `params` lists; `ensemble`,
+/// The legacy scores play every instrument; tests/audio_clips.rs exercises
+/// the additional recorded voice with disposable PCM. `ensemble`,
 /// `analog`, `hot` and `memory` take the plain render path and every layer
 /// of `motion` the performance path, which moves each per-layer insert and
 /// send.
 #[test]
 fn the_test_scores_cover_every_voice_both_render_paths_inserts_and_sends() {
     let temp = tempfile::tempdir().unwrap();
-    let voices: BTreeSet<String> = ok(temp.path(), &["params"], true)["voices"]
+    let mut voices: BTreeSet<String> = ok(temp.path(), &["params"], true)["voices"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
+    assert!(voices.remove("audio"));
     assert_eq!(voices.len(), 13);
     let mut played = BTreeSet::new();
     for (name, _) in SCORES {

@@ -364,7 +364,7 @@ fn finish(
 }
 
 fn build(project: &Project, cache: &mut Stems, req: &Request) -> Result<Built, String> {
-    let (beat, print_frames) = grid(project);
+    let (_, print_frames) = grid(project);
     let frames = req.frames();
     let ending = Ending::of(frames, print_frames, seconds_to_frame(req.fade()));
     let all = vec![true; project.layers.len()];
@@ -391,7 +391,7 @@ fn build(project: &Project, cache: &mut Stems, req: &Request) -> Result<Built, S
         tail_risk: excerpt.tail_risk,
         loudest,
         print_frames,
-        score_frames: (project.beats * beat).round() as usize,
+        score_frames: project.clock().frame(project.beats),
         refusal: f.refusal,
     })
 }
@@ -652,7 +652,7 @@ pub(crate) fn fit_file(file: &Path, input: &str) -> Result<Value, String> {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
     }
     let (beat, _) = grid(&project);
-    Ok(json!({
+    let mut report = json!({
         "ok": true,
         "command": "fit",
         "pass": pass,
@@ -666,7 +666,11 @@ pub(crate) fn fit_file(file: &Path, input: &str) -> Result<Value, String> {
         "synthesized": sources["synthesized"],
         "reused": sources["reused"],
         "silent": sources["silent"],
-    }))
+    });
+    if project.clock().variable() {
+        report["tempo_map"] = json!(project.tempo_map);
+    }
+    Ok(report)
 }
 
 /// For the `musician` discovery output.

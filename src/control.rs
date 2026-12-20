@@ -1,4 +1,5 @@
-//! Native automation in score beats, independent of MIDI CC1.
+//! Native automation anchored in score beats, independent of MIDI CC1.
+//! Curves interpolate in elapsed frames between the mapped anchors.
 use crate::model::{Layer, object, objects, present, range, valid_id};
 use serde::{Deserialize, Serialize, ser::SerializeMap};
 use serde_json::{Value, json};
@@ -13,17 +14,16 @@ pub(crate) const MAX_POINTS: usize = 8192;
 pub(crate) const MAX_CURVE: usize = 1024;
 /// The wire names of `Curve`, for `schema`.
 pub(crate) const CURVES: [&str; 6] = ["linear", "hold", "smooth", "exponential", "log", "bezier"];
-const RATE: f64 = 48_000.;
 
 // One table for defaults, sparse persistence, validation and discovery.
 macro_rules! performance_fields {
-    ($($name:ident: $min:expr, $max:expr, $default:expr, $unit:literal, $voices:expr;)+) => {
+    ($($name:ident: $ty:ty, $min:expr, $max:expr, $default:expr, $unit:literal, $scale:literal, $voices:expr;)+) => {
         #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
         #[serde(default, deny_unknown_fields)]
         pub struct Performance {
             pub stable: bool,
             pub legato: bool,
-            $(pub $name: f64,)+
+            $(pub $name: $ty,)+
         }
 
         impl Default for Performance {
@@ -47,10 +47,10 @@ macro_rules! performance_fields {
         impl Performance {
             pub(crate) fn catalog() -> Value {
                 json!({
-                    "stable": {"default":false,"voices":crate::model::VOICES},
+                    "stable": {"default":false,"voices":crate::model::VOICES.iter().filter(|&&v| v != "audio").collect::<Vec<_>>()},
                     "legato": {"default":false,"voices":ANALOG},
                     $(stringify!($name): {
-                        "min":$min,"max":$max,"default":$default,"unit":$unit,"voices":$voices
+                        "min":$min,"max":$max,"default":$default,"unit":$unit,"scale":$scale,"voices":$voices
                     },)+
                 })
             }
@@ -64,7 +64,8 @@ macro_rules! performance_fields {
                     return Err("performance.glide_ms requires legato: set legato true, or glide_ms 0".into());
                 }
                 $(
-                    range(concat!("performance.", stringify!($name)), self.$name, $min, $max)?;
+                    range(concat!("performance.", stringify!($name)), f64::from(self.$name),
+                        f64::from($min), f64::from($max))?;
                     if self.$name != $default && !$voices.contains(&voice) {
                         return Err(format!(
                             "performance.{} unavailable on {voice}; it needs one of {} (or its default {})",
@@ -81,17 +82,21 @@ macro_rules! performance_fields {
 }
 
 performance_fields! {
-    glide_ms: 0., 2000., 0., "ms", ANALOG;
-    decay_ms: 1., 5000., 250., "ms", ANALOG;
-    sustain: 0., 1., 1., "fraction", ANALOG;
-    filter_attack_ms: 1., 2500., 10., "ms", ANALOG;
-    filter_decay_ms: 1., 5000., 300., "ms", ANALOG;
-    filter_sustain: 0., 1., 0., "fraction", ANALOG;
-    filter_release_ms: 10., 3000., 200., "ms", ANALOG;
-    filter_octaves: -5., 5., 0., "octaves", ANALOG;
-    drift: 0., 1., 1., "factor", ANALOG;
-    scoop: 0., 1., 1., "factor", ANALOG;
-    stack: 0., 1., 1., "factor", ["poly", "velvet"];
+    glide_ms: f64, 0., 2000., 0., "ms", "linear", ANALOG;
+    decay_ms: f64, 1., 5000., 250., "ms", "log", ANALOG;
+    sustain: f64, 0., 1., 1., "fraction", "linear", ANALOG;
+    filter_attack_ms: f64, 1., 2500., 10., "ms", "log", ANALOG;
+    filter_decay_ms: f64, 1., 5000., 300., "ms", "log", ANALOG;
+    filter_sustain: f64, 0., 1., 0., "fraction", "linear", ANALOG;
+    filter_release_ms: f64, 10., 3000., 200., "ms", "log", ANALOG;
+    filter_octaves: f64, -5., 5., 0., "octaves", "linear", ANALOG;
+    drift: f64, 0., 1., 1., "factor", "linear", ANALOG;
+    scoop: f64, 0., 1., 1., "factor", "linear", ANALOG;
+    stack: f64, 0., 1., 1., "factor", "linear", ["poly", "velvet"];
+    gear_num: u8, 1, 16, 1, "integer", "linear", ANALOG;
+    gear_den: u8, 1, 16, 1, "integer", "linear", ANALOG;
+    gear_phase: f64, 0., 1., 0., "cycles", "linear", ANALOG;
+    gear_mix: f64, 0., 1., 0., "fraction", "linear", ANALOG;
 }
 
 pub(crate) fn default_performance(p: &Option<Performance>) -> bool {
@@ -188,7 +193,7 @@ fn curve<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Curve, D::Error> {
 pub(crate) fn validate(
     layer: &Layer,
     beats: f64,
-    bpm: f64,
+    clock: crate::tempo::Clock<'_>,
     total: &mut usize,
 ) -> Result<(), String> {
     if let Some(p) = layer.performance {
@@ -236,7 +241,7 @@ pub(crate) fn validate(
                 min,
                 max,
             )?;
-            let frame = (p.beat * (60. * RATE / bpm)).round();
+            let frame = clock.frame(p.beat);
             if prev.is_some_and(|last| frame <= last) {
                 return Err(format!(
                     "points[{i}]: native points must increase on distinct frames; beat {} is not after the previous point",
