@@ -65,7 +65,7 @@ pub(crate) const KEYWORDS: [&str; 30] = [
 
 /// Constraints beyond the keyword subset, in words. Each also sits as a
 /// `cross-field:` `$comment` on the field it concerns.
-const NOTES: [&str; 26] = [
+const NOTES: [&str; 27] = [
     "Relative set: by changes the current base value after earlier ops. Tone must stay in 0..=1. A gain_db step preserves silence; positive gain must stay representable in (0,2].",
     "Harmony: standalone edit on an unlocked project. Use an unsplit forward clip without motion except optional snap. Require min_midi <= max_midi, 1..=256 usable notes and shifts within ±48 semitones. Skipped notes leave gaps.",
     "Voice processing: only on audio layers. Supply at least one threshold or ceiling. Replacing settings bypasses omitted processors; clear_voice_processing bypasses both.",
@@ -92,6 +92,7 @@ const NOTES: [&str; 26] = [
     "audition: match, aligned and gap_seconds only with compare; omit gap_seconds when aligned. Solo and mute name layers of the score once each and leave one to hear.",
     "recipes: layer, start, end, values only with an id; start and end only for timed recipes, 0 <= start < end <= 600; values names depend on the recipe; bpm, ranges and points only for gain_ranges, which also needs layer and either values.gain or points. The query is at most 4096 bytes without points.",
     "take mix: layers maps layer ids of the base to take names (or @current) of the same tempo, length and seed.",
+    "@PATH (reading a JSON argument from a file): the path must name a plain file with exactly one link, not a symbolic link.",
 ];
 
 fn num(min: f64, max: f64) -> Value {
@@ -2964,7 +2965,7 @@ const MEANINGS: &[(&str, &str)] = &[
     ("insert.note", "The note to append to the layer's notes."),
     (
         "notes.rows",
-        "Several notes to append in one op: each row [beat, len, key, vel], key a single MIDI key or a chord (a nonempty array of distinct keys), appended in row order, a chord's notes in key order.",
+        "Several notes to append in one op: each row [beat, len, key, vel], key a single MIDI key or a chord (a nonempty array of distinct keys), appended in row order, a chord's notes kept in the order written, not sorted; index follows that same order.",
     ),
     ("modify.note", "The note that replaces the one at index."),
     (

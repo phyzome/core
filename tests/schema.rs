@@ -1945,3 +1945,44 @@ fn schema_edit_op_shrinks_the_reply() {
         );
     }
 }
+
+/// B-17: `notes` rows are kept in the order they were written (`inspect`'s
+/// indexes follow that order), not resorted into key order.
+#[test]
+fn notes_rows_description_says_written_order_not_key_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let b = Bin { cache };
+    let reply = b.ok(temp.path(), &["schema", "edit", "notes"]);
+    let description =
+        reply["schema"]["$defs"]["edit_op"]["oneOf"][0]["properties"]["rows"]["description"]
+            .as_str()
+            .unwrap();
+    assert!(
+        !description.contains("key order"),
+        "still claims key order: {description}"
+    );
+    assert!(
+        description.contains("order written") && description.contains("index"),
+        "does not say the kept order and that index follows it: {description}"
+    );
+}
+
+/// B-10: `@PATH` refuses a symbolic link and any file with more than one
+/// hard link; that restriction is named in the schema's general notes.
+#[test]
+fn schema_notes_state_the_at_path_link_restriction() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let b = Bin { cache };
+    let reply = b.ok(temp.path(), &["schema"]);
+    let notes = reply["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().is_some_and(|s| s.contains("symbolic link"))),
+        "no schema note mentions the symbolic link restriction: {notes:?}"
+    );
+}

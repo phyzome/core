@@ -1450,6 +1450,58 @@ fn r4_compose_and_edit_rules() {
     assert!(commands.contains("Preflight every edit"));
 }
 
+/// B-13: `@file`/`-` are not special to `edit`/`diff`; every JSON argument,
+/// on any command, accepts them. B-10: `@PATH` refuses a symbolic link or a
+/// file with more than one hard link, and the ground rule says so.
+#[test]
+fn the_ground_rule_covers_every_json_argument_and_the_link_restriction() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = Env::new(temp.path());
+    let text = String::from_utf8(env.phyzome(temp.path(), &["skill"]).stdout).unwrap();
+    let rules = text.split_once("## Ground rules").unwrap().1;
+    let rules = rules.split_once("## 1.").unwrap().0;
+    let rule = rules
+        .lines()
+        .find(|l| l.contains("@ops.json"))
+        .unwrap_or_else(|| panic!("no ground rule names @ops.json: {rules}"));
+    assert!(
+        !rule.contains("direct `edit` or `diff`") && !rule.contains("edit` or `diff`"),
+        "still restricts @file/- to edit and diff: {rule}"
+    );
+    assert!(
+        rule.contains("Any JSON argument") || rule.contains("every JSON argument"),
+        "does not say every JSON argument can use @file/-: {rule}"
+    );
+    assert!(
+        rule.contains("symbolic link"),
+        "the ground rule does not name the link restriction: {rule}"
+    );
+}
+
+/// B-19: changing `voice` resets the `synth`/`drum` patch, not `tone` or the
+/// layer's other fields.
+#[test]
+fn changing_voice_does_not_claim_tone_resets() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = Env::new(temp.path());
+    let text = String::from_utf8(env.phyzome(temp.path(), &["skill"]).stdout).unwrap();
+    let synths = text
+        .split_once("**Synths.**")
+        .unwrap()
+        .1
+        .split_once("**Defaults")
+        .unwrap()
+        .0;
+    assert!(
+        !synths.contains("resets that layer's patch"),
+        "still implies tone (named in the same sentence) resets: {synths}"
+    );
+    assert!(
+        synths.contains("not `tone`"),
+        "does not say tone survives a voice change: {synths}"
+    );
+}
+
 #[test]
 fn the_skill_is_well_formed_and_the_repository_copy_is_identical() {
     let temp = tempfile::tempdir().unwrap();
