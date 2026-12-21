@@ -1,10 +1,15 @@
 use crate::{
-    control, diagnose, memory, midi, model, pattern, recipes, render,
+    control, diagnose, edit, memory, midi, model, pattern, recipes, render,
     store::{self, Step},
     timing,
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, ffi::OsString, path::Path};
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    io::{self, Read},
+    path::Path,
+};
 
 /// Every command form, `|`-separated. An installer reads `skill` and
 /// `skill install` from it to learn what a binary can do, so keep each form
@@ -124,6 +129,67 @@ fn usage_failure(args: &[String]) -> Failure {
     Failure { error, usage: true }
 }
 
+/// `-` reads standard input; `@PATH` reads that file; anything else is
+/// returned unchanged, with no copy. Bounded so a JSON argument never holds
+/// more than one byte over the largest command's own size limit in memory,
+/// whichever of the three routes carried it.
+fn json_arg(source: &str) -> Result<Cow<'_, str>, String> {
+    if source != "-" && !source.starts_with('@') {
+        return Ok(Cow::Borrowed(source));
+    }
+    let bound = edit::MAX_INPUT + 1;
+    let (name, data): (String, Result<Vec<u8>, String>) = if source == "-" {
+        (
+            "standard input".to_string(),
+            read_bounded(io::stdin(), bound),
+        )
+    } else {
+        let path = &source[1..];
+        if path.is_empty() {
+            return Err(format!("{}: @ needs a path", model::clip(source)));
+        }
+        let name = model::clip(path);
+        let data = store::regular(Path::new(path), bound)
+            .map_err(|e| e.to_string())
+            .and_then(|file| read_bounded(file, bound));
+        (name, data)
+    };
+    let data = data.map_err(|e| format!("{name}: {e}"))?;
+    if data.is_empty() {
+        return Err(format!("{name}: empty input"));
+    }
+    String::from_utf8(data)
+        .map(Cow::Owned)
+        .map_err(|_| format!("{name}: input is not UTF-8"))
+}
+
+/// Reads at most one byte over `bound` through a bounded reader, so the
+/// caller can tell "within bound" from "longer" without ever holding more
+/// than that much in memory.
+fn read_bounded(mut reader: impl Read, bound: usize) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    reader
+        .by_ref()
+        .take(bound as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > bound {
+        return Err(format!(
+            "exceeds the {bound}-byte bound for a JSON argument"
+        ));
+    }
+    Ok(data)
+}
+
+/// A live preview reads its own edits from standard input, so its request
+/// cannot also come from there.
+fn requests_live(text: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    value["live"].as_bool() == Some(true)
+}
+
 /// Run one command line. Every JSON success object carries `ok`, `command`
 /// and `version`, except `inspect FILE`, which prints exactly the project.
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
@@ -152,7 +218,8 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
         // pick it out of JSON text (which could hold user text that looks
         // like a revision field).
         ("diff", [file, input, flag]) if flag == "--revision" => {
-            let revision = store::snapshot(Path::new(file), Some(input))?["revision"]
+            let input = json_arg(input)?;
+            let revision = store::snapshot(Path::new(file), Some(&input))?["revision"]
                 .as_str()
                 .unwrap()
                 .to_string();
@@ -195,7 +262,8 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             crate::media::slices(Path::new(source)).map(Some)
         }
         ("audio", [op, source, options]) if op == "snap" => {
-            let snap = crate::snap::Snap::parse(options)?;
+            let options = json_arg(options)?;
+            let snap = crate::snap::Snap::parse(&options)?;
             crate::media::pitch(Path::new(source), Some(snap)).map(Some)
         }
         ("audio", [op, file, source]) if op == "import" => {
@@ -249,26 +317,53 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         ("schema", []) => crate::schema::command(None).map(Some),
         ("schema", [name]) => crate::schema::command(Some(name)).map(Some),
         ("schema", [input, op]) if input == "edit" => crate::schema::command_edit_op(op).map(Some),
-        ("new", [file, input]) => crate::new::run(Path::new(file), input).map(Some),
+        ("new", [file, input]) => {
+            let input = json_arg(input)?;
+            crate::new::run(Path::new(file), &input).map(Some)
+        }
         ("recipes", []) => recipes::list("{}").map(Some),
-        ("recipes", [input]) => recipes::list(input).map(Some),
+        ("recipes", [input]) => {
+            let input = json_arg(input)?;
+            recipes::list(&input).map(Some)
+        }
         ("diagnose", [file]) => diagnose::report(Path::new(file), None).map(Some),
         ("diagnose", [file, mix]) => {
             diagnose::report(Path::new(file), Some(Path::new(mix))).map(Some)
         }
-        ("suggest", [file, input]) => diagnose::suggest(Path::new(file), input).map(Some),
+        ("suggest", [file, input]) => {
+            let input = json_arg(input)?;
+            diagnose::suggest(Path::new(file), &input).map(Some)
+        }
         ("preview", [file, out, input]) => {
-            crate::audio::preview(Path::new(file), Path::new(out), input).map(Some)
+            let resolved = json_arg(input)?;
+            if input == "-" && requests_live(&resolved) {
+                Err("a live preview reads its edits from standard input; \
+                     pass the request as an argument or @file"
+                    .to_string())
+            } else {
+                crate::audio::preview(Path::new(file), Path::new(out), &resolved).map(Some)
+            }
         }
         ("audition", [file, out, input]) => {
-            crate::audio::audition(Path::new(file), Path::new(out), input).map(Some)
+            let input = json_arg(input)?;
+            crate::audio::audition(Path::new(file), Path::new(out), &input).map(Some)
         }
-        ("fit", [input]) => timing::fit(input).map(Some),
-        ("fit", [file, input]) => crate::audio::fit_file(Path::new(file), input).map(Some),
+        ("fit", [input]) => {
+            let input = json_arg(input)?;
+            timing::fit(&input).map(Some)
+        }
+        ("fit", [file, input]) => {
+            let input = json_arg(input)?;
+            crate::audio::fit_file(Path::new(file), &input).map(Some)
+        }
         ("cues", [file]) => timing::cues(Path::new(file), None).map(Some),
-        ("cues", [file, input]) => timing::cues(Path::new(file), Some(input)).map(Some),
+        ("cues", [file, input]) => {
+            let input = json_arg(input)?;
+            timing::cues(Path::new(file), Some(&input)).map(Some)
+        }
         ("deliver", [file, out, input]) => {
-            crate::audio::deliver(Path::new(file), Path::new(out), input).map(Some)
+            let input = json_arg(input)?;
+            crate::audio::deliver(Path::new(file), Path::new(out), &input).map(Some)
         }
         ("summary", [file]) => store::project_summary(Path::new(file)).map(Some),
         ("watch", [file]) => store::watch(Path::new(file), None).map(Some),
@@ -285,12 +380,17 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         ("inspect", [file, flag]) if flag == "--revision" => {
             store::snapshot(Path::new(file), None).map(Some)
         }
-        ("diff", [file, input]) => store::snapshot(Path::new(file), Some(input)).map(Some),
+        ("diff", [file, input]) => {
+            let input = json_arg(input)?;
+            store::snapshot(Path::new(file), Some(&input)).map(Some)
+        }
         ("edit", [file, input]) => {
-            store::change(Path::new(file), Step::Edit(input), None).map(Some)
+            let input = json_arg(input)?;
+            store::change(Path::new(file), Step::Edit(&input), None).map(Some)
         }
         ("edit", [file, input, flag, hash]) if flag == "--if-match" => {
-            store::change(Path::new(file), Step::Edit(input), Some(hash)).map(Some)
+            let input = json_arg(input)?;
+            store::change(Path::new(file), Step::Edit(&input), Some(hash)).map(Some)
         }
         ("undo", [file]) => store::change(Path::new(file), Step::Undo, None).map(Some),
         ("undo", [file, flag, hash]) if flag == "--if-match" => {
@@ -422,7 +522,10 @@ fn take(file: &Path, rest: &[String]) -> Result<Option<Value>, String> {
         ([action, name], _) if action == "restore" => {
             store::change(file, Step::Restore(name), guard)
         }
-        ([action, input], _) if action == "mix" => store::change(file, Step::Mix(input), guard),
+        ([action, input], _) if action == "mix" => {
+            let input = json_arg(input)?;
+            store::change(file, Step::Mix(&input), guard)
+        }
         _ => return Ok(None),
     }
     .map(Some)

@@ -786,11 +786,16 @@ fn params_voice_filter_matches_the_full_reply() {
             assert_eq!(&filtered[k.as_str()], v, "{k} for {voice}");
         }
     }
-    let err = cli(dir, &["params", "--voice", "not_a_voice"], false);
-    assert_eq!(err["ok"], false);
-    let message = err["error"].as_str().unwrap();
-    for &voice in &all_voices {
-        assert!(message.contains(voice), "{message}: missing {voice}");
+    for bad in ["not_a_voice", "", "POLY"] {
+        let err = cli(dir, &["params", "--voice", bad], false);
+        assert_eq!(err["ok"], false, "{bad:?}");
+        let message = err["error"].as_str().unwrap();
+        for &voice in &all_voices {
+            assert!(
+                message.contains(voice),
+                "{bad:?}: {message}: missing {voice}"
+            );
+        }
     }
 }
 

@@ -1598,6 +1598,7 @@ fn schema_edit_op_matches_the_full_schema() {
     .map(|s| s.to_string())
     .collect();
 
+    let mut without_examples: Vec<&str> = vec![];
     for &op in &op_names {
         let reply = b.ok(temp.path(), &["schema", "edit", op]);
         assert_eq!(
@@ -1688,16 +1689,39 @@ fn schema_edit_op_matches_the_full_schema() {
             }
         }
 
-        // Any example the per-op document keeps is made solely of this op.
-        if let Some(examples) = doc.get("examples") {
-            for ex in examples.as_array().unwrap() {
-                match ex.as_array() {
-                    Some(ops) => assert!(ops.iter().all(|o| o["op"] == op), "{op}: {ex}"),
-                    None => assert_eq!(ex["op"], op),
+        // Every kept example is OP alone, accepted by both schemas, and a
+        // genuine occurrence in the full schema's own worked batch; track
+        // which ops end up with no `examples` key at all.
+        match doc.get("examples") {
+            Some(examples) => {
+                for ex in examples.as_array().unwrap() {
+                    assert_eq!(ex["op"], op, "{op}: {ex}");
+                    assert!(
+                        full_schema.valid(ex, full_doc),
+                        "{op}: {ex} invalid against the full schema"
+                    );
+                    assert!(
+                        op_schema.valid(ex, doc),
+                        "{op}: {ex} invalid against its own schema"
+                    );
+                    assert!(
+                        batch.contains(ex),
+                        "{op}: {ex} is not an occurrence in the full schema's examples"
+                    );
                 }
             }
+            None => without_examples.push(op),
         }
     }
+
+    // `harmony` needs a real media binding (see its standalone example
+    // above), which the worked batch cannot hold, so it has no occurrence
+    // there and so no `examples` key; every other op does.
+    assert_eq!(
+        without_examples,
+        vec!["harmony"],
+        "the ops with no examples key changed"
+    );
 
     let (ok, err) = b.run(temp.path(), &["schema", "edit", "not_an_op"]);
     assert!(!ok, "{err}");

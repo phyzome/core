@@ -2,7 +2,7 @@
 mod common;
 
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{ffi::OsString, fs, path::Path};
 
 fn new_project(dir: &Path, file: &str) {
     let piece =
@@ -31,18 +31,24 @@ fn full_revision(dir: &Path, file: &str, ops: &str) -> String {
     v["revision"].as_str().unwrap().to_string()
 }
 
-/// Every file in `dir` (not recursive) with its bytes, for a before/after
-/// comparison that proves a command wrote nothing.
+/// Every entry under `dir`, recursively, each with its bytes if it is a
+/// file (empty for a directory), for a before/after comparison that proves
+/// a command wrote nothing anywhere under it, including in a new directory.
 fn listing(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
-        .map(|p| {
-            let bytes = fs::read(&p).unwrap();
-            (p, bytes)
-        })
-        .collect();
+    fn walk(dir: &Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.push((path.clone(), vec![]));
+                walk(&path, out);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                out.push((path, bytes));
+            }
+        }
+    }
+    let mut entries = vec![];
+    walk(dir, &mut entries);
     entries.sort();
     entries
 }
@@ -101,6 +107,52 @@ fn invalid_ops_and_a_missing_file_fail_exactly_as_the_full_form_does() {
         assert!(rev_out.is_empty(), "{ops}: --revision wrote stdout");
         assert_eq!(rev_err, full_err, "{ops}: error text differs");
     }
+
+    // An edit refused because its layer is locked.
+    let lock = r#"{"op":"lock","lock":{"id":"keep","kind":"layer","layer":"pad"}}"#;
+    let (code, _, stderr) = run(dir, &["edit", "p.json", lock]);
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
+    let locked_ops = r#"{"op":"set","layer":"pad","param":"tone","value":0.5}"#;
+    let (full_code, full_out, full_err) = run(dir, &["diff", "p.json", locked_ops]);
+    assert_ne!(
+        full_code, 0,
+        "locked layer: full form unexpectedly succeeded"
+    );
+    assert!(full_out.is_empty());
+    let (rev_code, rev_out, rev_err) = run(dir, &["diff", "p.json", locked_ops, "--revision"]);
+    assert_eq!(rev_code, full_code);
+    assert!(rev_out.is_empty());
+    assert_eq!(rev_err, full_err, "locked layer: error text differs");
+
+    // Oversized input: called in-process (`phyzome::cli::run`), as
+    // `tests/batch_errors.rs` already does, to bypass the OS argv limit
+    // rather than go through this file's own `run` (a child process).
+    let base = r#"{"op":"set","layer":"pad","param":"tone","value":0.3}"#;
+    let oversized = format!("{base}{}", " ".repeat(128 * 1024 - base.len() + 1));
+    let file_path = dir.join("p.json").into_os_string().into_string().unwrap();
+    // Called in-process, as `tests/batch_errors.rs` already does, to bypass
+    // the OS argv limit rather than go through this file's own `run` (a
+    // child process); same retry for a lock another test's child process
+    // briefly shares before it execs.
+    let in_process = |args: &[&str]| loop {
+        let reply = phyzome::cli::run(args.iter().map(OsString::from));
+        match &reply {
+            Err(e) if e.error.starts_with("cannot lock output parent") => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            _ => break reply,
+        }
+    };
+    let full = match in_process(&["diff", &file_path, &oversized]) {
+        Err(e) => e,
+        Ok(_) => panic!("oversized: full form unexpectedly succeeded"),
+    };
+    let revision = match in_process(&["diff", &file_path, &oversized, "--revision"]) {
+        Err(e) => e,
+        Ok(_) => panic!("oversized: --revision form unexpectedly succeeded"),
+    };
+    assert_eq!(revision.error, full.error, "oversized: error text differs");
+    assert_eq!(revision.usage, full.usage);
 }
 
 #[test]

@@ -1965,13 +1965,18 @@ fn closure(root: &Value, defs: &Map<String, Value>) -> Map<String, Value> {
     used
 }
 
-/// One input's complete, self-contained JSON Schema document.
-fn document(input: &Input, defs: &Map<String, Value>) -> Value {
-    // The project's root is its definition, so other inputs can refer to it.
-    let body = match input.root.get("$ref").and_then(Value::as_str) {
+/// `input.root`, resolved if it is itself a bare `$ref` (the project's root
+/// is its definition, so other inputs can refer to it).
+fn resolved_root(input: &Input, defs: &Map<String, Value>) -> Value {
+    match input.root.get("$ref").and_then(Value::as_str) {
         Some(r) => defs[r.trim_start_matches("#/$defs/")].clone(),
         None => input.root.clone(),
-    };
+    }
+}
+
+/// One input's complete, self-contained JSON Schema document.
+fn document(input: &Input, defs: &Map<String, Value>) -> Value {
+    let body = resolved_root(input, defs);
     let mut out = json!({"$schema": DIALECT, "title": input.name});
     for (k, v) in body.as_object().unwrap() {
         out[k] = v.clone();
@@ -2300,8 +2305,11 @@ pub(crate) fn command(name: Option<&str>) -> Result<Value, String> {
 }
 
 /// `schema edit OP`: one op's branch of `edit_op`, with only the
-/// definitions it reaches, no `notes` or `keywords`. The op names come from
-/// `edit_op`'s own branches, so a new op needs no change here.
+/// definitions it reaches, no `notes` or `keywords`. `examples` is that op's
+/// own occurrences in the worked `edit` examples, each as a single op
+/// object, in document order, without duplicates; omitted if there are
+/// none. The op names come from `edit_op`'s own branches, so a new op needs
+/// no change here.
 pub(crate) fn command_edit_op(op: &str) -> Result<Value, String> {
     let defs = defs();
     let all = inputs();
@@ -2324,8 +2332,9 @@ pub(crate) fn command_edit_op(op: &str) -> Result<Value, String> {
         })?;
     let mut one_op_defs = defs.clone();
     one_op_defs.insert("edit_op".into(), json!({"oneOf": [branch.clone()]}));
+    let body = resolved_root(input, &one_op_defs);
     let mut doc = json!({"$schema": DIALECT, "title": input.name});
-    for (k, v) in input.root.as_object().unwrap() {
+    for (k, v) in body.as_object().unwrap() {
         doc[k] = v.clone();
     }
     let used = closure(&doc, &one_op_defs);
@@ -2333,18 +2342,23 @@ pub(crate) fn command_edit_op(op: &str) -> Result<Value, String> {
         doc["$defs"] = Value::Object(used);
     }
     if let Some(examples) = examples::all().get("edit") {
-        let kept: Vec<Value> = examples
+        let occurrences: Vec<Value> = examples
             .as_array()
             .unwrap()
             .iter()
-            .filter(|ex| match ex.as_array() {
-                Some(ops) => !ops.is_empty() && ops.iter().all(|o| o["op"].as_str() == Some(op)),
-                None => ex["op"].as_str() == Some(op),
+            .flat_map(|ex| match ex.as_array() {
+                Some(ops) => ops
+                    .iter()
+                    .filter(|o| o["op"].as_str() == Some(op))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                None if ex["op"].as_str() == Some(op) => vec![ex.clone()],
+                None => vec![],
             })
-            .cloned()
             .collect();
-        if !kept.is_empty() {
-            doc["examples"] = json!(kept);
+        let occurrences = dedup(occurrences);
+        if !occurrences.is_empty() {
+            doc["examples"] = json!(occurrences);
         }
     }
     Ok(json!({
