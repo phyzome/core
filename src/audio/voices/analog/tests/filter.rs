@@ -275,7 +275,7 @@ mod f2 {
                     &format!("{voice} {name}"),
                 );
             }
-            // The same on the plain path, with no other performance setting.
+            // The same with no other performance setting, against the plain path.
             let mut plain = layer(voice);
             plain.notes = vec![note(0., 1., 72)];
             patch(&mut plain).cutoff_hz = Some(800.);

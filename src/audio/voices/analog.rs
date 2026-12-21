@@ -99,11 +99,14 @@ impl LowPass {
     fn pass(&mut self, input: f32, g: f32, damping: f32, mode: FilterMode) -> f32 {
         let before = self.band;
         let low = self.tick(input, g, damping);
+        if mode == FilterMode::Low {
+            return low;
+        }
         let band = damping * 0.5 * (before + self.band);
-        match mode {
-            FilterMode::Low => low,
-            FilterMode::Band => band,
-            FilterMode::High => input - band - low,
+        if mode == FilterMode::Band {
+            band
+        } else {
+            input - band - low
         }
     }
 }
