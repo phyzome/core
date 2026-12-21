@@ -100,7 +100,8 @@ jobs:
         if: matrix.full == true
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo check (compile only, the minimum)
-        if: matrix.full == false
+        # The exact negation of the four full-suite steps' condition, so every row runs one set or the other.
+        if: matrix.full != true
         run: cargo check --locked --all-targets
       - name: cargo test (debug)
         if: matrix.full == true
