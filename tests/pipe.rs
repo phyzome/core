@@ -640,6 +640,13 @@ const NOTHING_ALLOWED: Allowed = Allowed {
 /// `offline_ms`/`warm_ms`; `src/audio/preview/capture.rs`'s `timing()`,
 /// every field there but `blocks`, `period_ms`, `last_block_frames` and
 /// `basis`, which come from the request or the grid, not the clock).
+///
+/// The reply also has a per-edit log, each entry with its own wall-clock
+/// fields (`block_ready_ms`, `received_ms`, `input_to_apply_ms`,
+/// `input_to_block_ready_ms`, in `capture.rs`). None of those are declared
+/// below: this fixture's request sends no edits, so that log is always
+/// empty and none of its fields exist to differ on. A fixture that does
+/// send edits must declare its own wall-clock fields of that log here first.
 const PREVIEW: Allowed = Allowed {
     fields: &[
         "/preparation/offline_ms",
@@ -1113,8 +1120,14 @@ fn a_symlink_and_a_hard_link_are_both_refused() {
     assert_eq!(out.status.code(), Some(1));
     let v: Value = serde_json::from_slice(&out.stderr).unwrap();
     let message = v["error"].as_str().unwrap();
-    assert!(message.contains("link.json"), "{message}");
-    assert!(message.contains("link"), "{message}: doesn't say so");
+    assert_eq!(
+        message.matches("link.json").count(),
+        1,
+        "{message:?}: names link.json other than exactly once"
+    );
+    let (name, reason) = message.split_once(": ").unwrap();
+    assert_eq!(name, "link.json");
+    assert_eq!(reason, "expected a regular file with one link");
 
     fs::hard_link(dir.join("real.json"), dir.join("hardlinked.json")).unwrap();
     let out = phyzome(dir)
@@ -1124,8 +1137,14 @@ fn a_symlink_and_a_hard_link_are_both_refused() {
     assert_eq!(out.status.code(), Some(1));
     let v: Value = serde_json::from_slice(&out.stderr).unwrap();
     let message = v["error"].as_str().unwrap();
-    assert!(message.contains("hardlinked.json"), "{message}");
-    assert!(message.contains("link"), "{message}: doesn't say so");
+    assert_eq!(
+        message.matches("hardlinked.json").count(),
+        1,
+        "{message:?}: names hardlinked.json other than exactly once"
+    );
+    let (name, reason) = message.split_once(": ").unwrap();
+    assert_eq!(name, "hardlinked.json");
+    assert_eq!(reason, "expected a regular file with one link");
 }
 
 /// A file this process cannot read is refused with the operating system's
