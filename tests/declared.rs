@@ -338,6 +338,10 @@ fn no_declared_control_is_heard_yet() {
     let mut ops = vec![];
     for layer in ["poly", "velvet"] {
         for (field, value, _) in synth_fields() {
+            // The filter controls are heard now.
+            if ["cutoff_hz", "resonance", "filter_mode"].contains(&field) {
+                continue;
+            }
             ops.push(json!({"op":"set","layer":layer,"param":field,"value":value}));
         }
         let performance: serde_json::Map<_, _> = PERFORMANCE
