@@ -1124,6 +1124,9 @@ fn edit_op() -> Value {
     let delta = |name: &'static str, what: &str| (name, cross(dflt(int(-128, 127), 0), what));
     // `set`: one branch per param, so each value has its own type and range.
     let mut set = vec![];
+    // One property per param (`voice` excluded: it resets the patch and
+    // must stay its own op), reused for the `values` branch below.
+    let mut values_props: Vec<(&str, Value)> = vec![];
     for (group, needs) in [
         (&edit::SET_LAYER[..], None),
         (
@@ -1160,6 +1163,23 @@ fn edit_op() -> Value {
                 }
                 p => limits(model::DRUM_LIMITS, p),
             };
+            if param != "voice" {
+                let entry = match relative_set(param) {
+                    Some(rule) => json!({"oneOf": [value.clone(),
+                        doc(object(vec![("by", cross(number(), rule))], &["by"]), rule)]}),
+                    None => value.clone(),
+                };
+                // A synth or drum param inside `values` still needs the
+                // right voice; the single-param branches carry that need on
+                // their own `layer` property (its own example already uses
+                // the right voice), but `values` has no room for a note per
+                // entry, so it goes here instead.
+                let entry = match needs {
+                    Some(text) => cross(entry, text),
+                    None => entry,
+                };
+                values_props.push((param, entry));
+            }
             let target = match needs {
                 Some(text) => ("layer", id(text)),
                 None => layer(),
@@ -1176,6 +1196,23 @@ fn edit_op() -> Value {
             set.push(branch);
         }
     }
+    set.push(op(
+        "set",
+        vec![
+            layer(),
+            (
+                "values",
+                doc(
+                    cross(
+                        with(object(values_props, &[]), "minProperties", 1),
+                        "not both gain and gain_db",
+                    ),
+                    "Several parameters of this layer in one op: each entry is what value would be for that param, or {\"by\": number} where a relative form exists.",
+                ),
+            ),
+        ],
+        &["layer", "values"],
+    ));
     let set = json!({"type": "object", "properties": {"op": {"const": "set"}}, "required": ["op"],
                      "oneOf": set});
     let mut add = layer_spec_props();
@@ -2809,6 +2846,10 @@ const MEANINGS: &[(&str, &str)] = &[
         "The setting to change; each param has its own value type and range.",
     ),
     ("set.value", "The new value of the setting."),
+    (
+        "set.values",
+        "Several settings of this layer at once, applied in the order written; all or nothing with the op.",
+    ),
     ("insert.note", "The note to append to the layer's notes."),
     ("modify.note", "The note that replaces the one at index."),
     (
@@ -3339,18 +3380,36 @@ mod tests {
         sorted.sort();
         assert_eq!(listed(&error), sorted);
         for (i, name) in names.iter().enumerate() {
-            // The gain_db branch includes both absolute and relative fields.
-            let pointer = if name == "set" {
-                let j = ops[i]["oneOf"]
-                    .as_array()
-                    .unwrap()
+            if name == "set" {
+                // `Edit::Set` carries the fields of both its single-param
+                // branches (gain_db has both the absolute and relative
+                // ones) and its `values` branch (several params at once):
+                // union the two before comparing with what serde accepts.
+                let branches = ops[i]["oneOf"].as_array().unwrap();
+                let j = branches
                     .iter()
                     .position(|b| b["properties"]["param"]["const"] == "gain_db")
                     .unwrap();
-                format!("/$defs/edit_op/oneOf/{i}/oneOf/{j}")
-            } else {
-                format!("/$defs/edit_op/oneOf/{i}")
-            };
+                let k = branches
+                    .iter()
+                    .position(|b| b["properties"].get("values").is_some())
+                    .unwrap();
+                let mut schema =
+                    schema_fields("edit", &format!("/$defs/edit_op/oneOf/{i}/oneOf/{j}"));
+                schema.extend(schema_fields(
+                    "edit",
+                    &format!("/$defs/edit_op/oneOf/{i}/oneOf/{k}"),
+                ));
+                schema.sort();
+                schema.dedup();
+                schema.retain(|f| f != "op");
+                assert_eq!(
+                    check::serde_fields::<edit::Edit>(json!({"op": name})),
+                    schema
+                );
+                continue;
+            }
+            let pointer = format!("/$defs/edit_op/oneOf/{i}");
             assert_fields::<edit::Edit>("edit", &pointer, json!({"op": name}));
         }
     }

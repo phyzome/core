@@ -17,6 +17,28 @@ pub(super) struct Target {
     db: bool,
 }
 
+/// The one `Target` a `set` of this param makes (`gain_db` writes `gain`);
+/// `None` for a name `Param::ALL` does not know (an unknown parameter,
+/// caught elsewhere).
+fn set_target(layer: &str, param: &str) -> Option<Target> {
+    let target = |source, param| Target {
+        layer: layer.to_owned(),
+        source,
+        param,
+        db: false,
+    };
+    if param == "gain_db" {
+        return Some(Target {
+            db: true,
+            ..target(Source::Base, "gain")
+        });
+    }
+    Param::ALL
+        .iter()
+        .find(|p| p.id() == param)
+        .map(|p| target(Source::Base, p.id()))
+}
+
 pub(super) fn targets(edit: &Edit) -> Vec<Target> {
     let target = |layer: &String, source, param| Target {
         layer: layer.clone(),
@@ -25,18 +47,23 @@ pub(super) fn targets(edit: &Edit) -> Vec<Target> {
         db: false,
     };
     match edit {
-        Edit::Set { layer, param, .. } if param == "gain_db" => {
-            vec![Target {
-                db: true,
-                ..target(layer, Source::Base, "gain")
-            }]
-        }
-        Edit::Set { layer, param, .. } => Param::ALL
+        // Each entry of `values` is its own target, as if it were a
+        // separate `set`; a malformed op (caught before this matters) has
+        // no entries to report.
+        Edit::Set {
+            layer,
+            values: Some(super::ValuesInput::Object(entries)),
+            ..
+        } => entries
             .iter()
-            .find(|p| p.id() == param)
-            .map(|p| target(layer, Source::Base, p.id()))
-            .into_iter()
+            .filter_map(|(param, _)| set_target(layer, param))
             .collect(),
+        Edit::Set {
+            layer,
+            param: Some(param),
+            ..
+        } => set_target(layer, param).into_iter().collect(),
+        Edit::Set { .. } => vec![],
         Edit::Lane { layer, lane } => vec![target(layer, Source::Lane, lane.param.id())],
         Edit::Gesture { layer, gesture } => gesture
             .links

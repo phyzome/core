@@ -195,3 +195,226 @@ fn preview_and_guarded_edit_use_static_values_and_warn_about_final_lanes() {
     cli(dir, &["undo", "p", "--if-match", head], true);
     assert_eq!(snapshot(dir)[0], before[0]);
 }
+
+fn values_project() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let score = json!({"title":"Values","bpm":120,"beats":4,"seed":1,"layers":[
+        {"id":"pad","voice":"poly","gain":0.25,"tone":0.25},
+        {"id":"velvet","voice":"velvet"},
+        {"id":"hit","voice":"thump"}
+    ]});
+    cli(tmp.path(), &["new", "p", &score.to_string()], true);
+    tmp
+}
+
+/// A value valid for `name` on whichever layer `values_project` gives it
+/// (any voice for the layer group, `velvet` for synth, `thump` for drum).
+fn sample(name: &str) -> Value {
+    match name {
+        "gain" => json!(0.5),
+        "gain_db" => json!(-3),
+        "pan" => json!(0.1),
+        "width" => json!(0.5),
+        "bass_mono_hz" => json!(80),
+        "tone" => json!(0.4),
+        "space" => json!(0.3),
+        "mute" => json!(true),
+        "lfo_hz" => json!(1),
+        "lfo_depth" => json!(0.3),
+        "lfo_target" => json!("pitch"),
+        "lfo_wave" => json!("triangle"),
+        "detune_cents" => json!(5),
+        "drive" => json!(0.3),
+        "attack_ms" => json!(40),
+        "release_ms" => json!(300),
+        "thickness" => json!(0.5),
+        "pwm" => json!(0.5),
+        "noise" => json!(0.3),
+        "strike" => json!(0.3),
+        "damping" => json!(0.3),
+        "decay_ms" => json!(100),
+        "tune_semitones" => json!(2),
+        "body" => json!(0.3),
+        other => panic!("no sample value chosen for {other}"),
+    }
+}
+
+/// The 24 params `set` accepts besides `voice`, each with the layer that
+/// has it, read from the binary (not typed in).
+fn eligible_params(dir: &Path) -> Vec<(String, &'static str)> {
+    let catalog = cli(dir, &["params"], true);
+    [("layer", "pad"), ("synth", "velvet"), ("drum", "hit")]
+        .iter()
+        .flat_map(|&(group, layer)| {
+            catalog["set"][group]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(move |v| (v.as_str().unwrap().to_string(), layer))
+        })
+        .filter(|(name, _)| name != "voice")
+        .collect()
+}
+
+#[test]
+fn values_op_names_all_24_eligible_params_and_excludes_voice() {
+    let tmp = values_project();
+    let names = eligible_params(tmp.path());
+    assert_eq!(names.len(), 24, "{names:?}");
+    assert!(!names.iter().any(|(n, _)| n == "voice"), "{names:?}");
+}
+
+#[test]
+fn values_op_matches_the_same_params_as_separate_set_ops_byte_for_byte() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let names = eligible_params(dir);
+
+    for (name, layer) in &names {
+        let before = fs::read(dir.join("p")).unwrap();
+        let value = sample(name);
+
+        let values_op = json!({"op": "set", "layer": layer, "values": {name.as_str(): value}});
+        cli(dir, &["edit", "p", &values_op.to_string()], true);
+        let after_values = fs::read(dir.join("p")).unwrap();
+        cli(dir, &["undo", "p"], true);
+        assert_eq!(fs::read(dir.join("p")).unwrap(), before, "{name}: undo");
+
+        let single_op = json!({"op": "set", "layer": layer, "param": name, "value": sample(name)});
+        cli(dir, &["edit", "p", &single_op.to_string()], true);
+        let after_single = fs::read(dir.join("p")).unwrap();
+        cli(dir, &["undo", "p"], true);
+        assert_eq!(fs::read(dir.join("p")).unwrap(), before, "{name}: undo");
+
+        assert_eq!(after_values, after_single, "{name}");
+    }
+
+    // `by`, on the two params that have a relative form. `tone` starts at
+    // 0.25 and stays within 0..=1, so a delta of 1 would overflow it.
+    for (name, by) in [("gain_db", json!(1)), ("tone", json!(0.1))] {
+        let before = fs::read(dir.join("p")).unwrap();
+        let values_op = json!({"op": "set", "layer": "pad", "values": {name: {"by": by}}});
+        cli(dir, &["edit", "p", &values_op.to_string()], true);
+        let after_values = fs::read(dir.join("p")).unwrap();
+        cli(dir, &["undo", "p"], true);
+
+        let single_op = json!({"op": "set", "layer": "pad", "param": name, "by": by});
+        cli(dir, &["edit", "p", &single_op.to_string()], true);
+        let after_single = fs::read(dir.join("p")).unwrap();
+        cli(dir, &["undo", "p"], true);
+        assert_eq!(fs::read(dir.join("p")).unwrap(), before, "{name} by: undo");
+
+        assert_eq!(after_values, after_single, "{name} by");
+    }
+
+    // Several entries together, across layer, synth and relative kinds (on
+    // one poly-voiced layer, so both a layer-only and a synth-only param
+    // apply at once), against the same changes as separate ops in a batch,
+    // in the same order.
+    let before = fs::read(dir.join("p")).unwrap();
+    let combo_values = json!({"op": "set", "layer": "pad", "values": {
+        "pan": 0.2, "tone": {"by": 0.1}, "gain": 0.4, "drive": 0.6
+    }});
+    cli(dir, &["edit", "p", &combo_values.to_string()], true);
+    let after_combo = fs::read(dir.join("p")).unwrap();
+    cli(dir, &["undo", "p"], true);
+    assert_eq!(fs::read(dir.join("p")).unwrap(), before);
+
+    let combo_separate = json!([
+        {"op": "set", "layer": "pad", "param": "pan", "value": 0.2},
+        {"op": "set", "layer": "pad", "param": "tone", "by": 0.1},
+        {"op": "set", "layer": "pad", "param": "gain", "value": 0.4},
+        {"op": "set", "layer": "pad", "param": "drive", "value": 0.6}
+    ]);
+    cli(dir, &["edit", "p", &combo_separate.to_string()], true);
+    let after_separate = fs::read(dir.join("p")).unwrap();
+    cli(dir, &["undo", "p"], true);
+    assert_eq!(fs::read(dir.join("p")).unwrap(), before);
+
+    assert_eq!(after_combo, after_separate);
+}
+
+#[test]
+fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    for (input, reason) in [
+        (
+            r#"{"op":"set","layer":"pad","values":{"voice":"round"}}"#,
+            "values.voice:",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{}}"#,
+            "values: expected at least one entry",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":[1]}"#,
+            "values: expected an object",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"tone":null}}"#,
+            "values.tone: value: tone expected number, got null",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"tone":0.1,"tone":0.2}}"#,
+            "values.tone: duplicate key",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","param":"tone","values":{"gain":0.1}}"#,
+            "values: param, value and by may not appear beside values",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","value":0.1,"values":{"gain":0.1}}"#,
+            "values: param, value and by may not appear beside values",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","by":0.1,"values":{"gain":0.1}}"#,
+            "values: param, value and by may not appear beside values",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"gain":0.5,"gain_db":1}}"#,
+            "values: gain and gain_db may not both appear",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"pan":{"by":0.1}}}"#,
+            "values.pan: by: relative set only supports param gain_db or tone, got pan",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"tone":{"by":0.1,"surprise":1}}}"#,
+            "values.tone: unknown field `surprise`",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"frobnicate":1}}"#,
+            "values.frobnicate: param: unknown parameter: frobnicate",
+        ),
+        (
+            r#"{"op":"set","layer":"pad"}"#,
+            "missing field `param` or `values`",
+        ),
+    ] {
+        let error = reject_both(dir, input);
+        assert!(error.contains(reason), "{input}: {error}");
+    }
+
+    // A later `values` op failing in a batch leaves the earlier op's
+    // effect unused too.
+    let batch = r#"[
+        {"op":"set","layer":"pad","param":"pan","value":0.9},
+        {"op":"set","layer":"pad","values":{"tone":null}}
+    ]"#;
+    let error = reject_both(dir, batch);
+    assert!(
+        error.contains("values.tone: value: tone expected number, got null"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_malformed_values_op_is_explained_like_a_malformed_single_set() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let input = r#"{"op":"set","layer":"pad","values":{"tone":0.5},"surprise":true}"#;
+    let error = reject_both(dir, input);
+    assert!(error.starts_with("invalid edit: "), "{error}");
+    assert!(error.contains("unknown field `surprise`"), "{error}");
+}

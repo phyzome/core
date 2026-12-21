@@ -794,7 +794,10 @@ impl Walk<'_> {
     }
 
     /// Choose the branch by a property every branch fixes with `const` (the
-    /// op, the param), else by type; report against that branch.
+    /// op, the param), else by type; report against that branch. A branch
+    /// with a shape of its own, keeping no such property at all (`set`'s
+    /// `values` form has no `param`), is tried instead by the one property
+    /// only it declares.
     fn one_of(&self, branches: &[Value], v: &Value, path: &mut Vec<Seg>, out: &mut Vec<Finding>) {
         let resolved: Vec<&Value> = branches.iter().map(|b| self.resolve(b)).collect();
         let tag = |b: &Value, key: &str| {
@@ -805,43 +808,59 @@ impl Walk<'_> {
         };
         if let Some(map) = v.as_object() {
             let keys = resolved[0].get("properties").and_then(Value::as_object);
-            // A key every branch fixes, to values that tell the branches apart.
+            // A key most branches fix to a distinct const, used to tell
+            // them apart; a branch that leaves the key out of its shape
+            // entirely is left for the untagged check below.
             let key = keys.and_then(|k| {
                 k.keys()
                     .find(|key| {
-                        let tags: Option<Vec<Value>> =
-                            resolved.iter().map(|b| tag(b, key)).collect();
-                        tags.is_some_and(|t| dedup(t).len() > 1)
+                        let tags: Vec<Value> =
+                            resolved.iter().filter_map(|b| tag(b, key)).collect();
+                        dedup(tags).len() > 1
                     })
                     .cloned()
             });
-            if let Some(key) = key {
-                let allowed: Vec<Value> = resolved.iter().filter_map(|b| tag(b, &key)).collect();
-                let Some(got) = map.get(&key) else {
+            if let Some(key) = &key {
+                let tagged: Vec<(usize, Value)> = resolved
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| tag(b, key).map(|c| (i, c)))
+                    .collect();
+                if let Some(got) = map.get(key) {
+                    if let Some((i, _)) = tagged.iter().find(|(_, c)| same(c, got)) {
+                        return self.walk(resolved[*i], v, path, out);
+                    }
+                    let allowed: Vec<Value> = tagged.into_iter().map(|(_, c)| c).collect();
+                    path.push(Seg::Key(key.clone()));
+                    let text = format!(
+                        "{}unknown variant {}; allowed: {}",
+                        prefix(path),
+                        clip(&got.to_string()),
+                        list_values(&dedup(allowed))
+                    );
+                    self.found(out, path, text, true);
+                    path.pop();
+                    return;
+                }
+                if tagged.len() == resolved.len() {
+                    let allowed: Vec<Value> = tagged.into_iter().map(|(_, c)| c).collect();
                     let text = format!(
                         "{}missing field `{key}`; allowed values: {}",
                         prefix(path),
                         list_values(&dedup(allowed))
                     );
                     return self.found(out, path, text, true);
-                };
-                return match resolved
+                }
+                let untagged: Vec<&Value> = resolved
                     .iter()
-                    .find(|b| tag(b, &key).is_some_and(|c| same(&c, got)))
-                {
-                    Some(branch) => self.walk(branch, v, path, out),
-                    None => {
-                        path.push(Seg::Key(key));
-                        let text = format!(
-                            "{}unknown variant {}; allowed: {}",
-                            prefix(path),
-                            clip(&got.to_string()),
-                            list_values(&dedup(allowed))
-                        );
-                        self.found(out, path, text, true);
-                        path.pop();
-                    }
-                };
+                    .copied()
+                    .enumerate()
+                    .filter(|(i, _)| !tagged.iter().any(|(j, _)| j == i))
+                    .map(|(_, b)| b)
+                    .collect();
+                if let [one] = untagged[..] {
+                    return self.walk(one, v, path, out);
+                }
             }
         }
         let fits: Vec<&Value> = resolved

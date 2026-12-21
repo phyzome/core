@@ -36,6 +36,73 @@ fn present_value<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value
     Value::deserialize(de).map(Some)
 }
 
+// `set`'s `param` is required unless `values` is used instead; a supplied
+// null is still the old required-string shape, not an omission.
+fn present_string<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(de).map(Some)
+}
+
+/// `values`'s own shape: an object, read entry by entry so a repeated key is
+/// seen (serde's map types silently keep the last one) and entries keep the
+/// order they were written in; anything else is kept for its own refusal.
+pub(crate) enum ValuesInput {
+    Object(Vec<(String, Value)>),
+    Other(Value),
+}
+
+impl<'de> Deserialize<'de> for ValuesInput {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = ValuesInput;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = vec![];
+                while let Some(entry) = map.next_entry::<String, Value>()? {
+                    out.push(entry);
+                }
+                Ok(ValuesInput::Object(out))
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(Value::Bool(v)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(v.into()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(v.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(
+                    serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number),
+                ))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(Value::String(v.into())))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = vec![];
+                while let Some(v) = seq.next_element::<Value>()? {
+                    out.push(v);
+                }
+                Ok(ValuesInput::Other(Value::Array(out)))
+            }
+        }
+        de.deserialize_any(V)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Edit {
@@ -80,11 +147,16 @@ pub(crate) enum Edit {
     },
     Set {
         layer: String,
-        param: String,
+        #[serde(default, deserialize_with = "present_string")]
+        param: Option<String>,
         #[serde(default, deserialize_with = "present_value")]
         value: Option<Value>,
         #[serde(default, deserialize_with = "present_value")]
         by: Option<Value>,
+        /// Several parameters of the layer in one op; mutually exclusive
+        /// with `param`, `value` and `by`.
+        #[serde(default)]
+        values: Option<ValuesInput>,
     },
     Insert {
         layer: String,
@@ -472,6 +544,209 @@ fn relative_gain_db(current: f64, by: f64) -> Result<f64, String> {
     Ok(gain)
 }
 
+/// One parameter's new value (`value`) or relative change (`by`, only for
+/// the params `relative_set` names): the body `set` and each entry of
+/// `values` share, so both forms run the same code and cannot drift.
+fn apply_param(
+    layer: &mut Layer,
+    param: &str,
+    value: Option<Value>,
+    by: Option<Value>,
+) -> Result<(), String> {
+    let shown = model::clip(param);
+    let value = match (value, by) {
+        (Some(value), None) => value,
+        (None, Some(by)) => {
+            let delta = by.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                format!(
+                    "by: {shown} expected a number, got {}",
+                    crate::schema::kind(&by)
+                )
+            })?;
+            match param {
+                "gain_db" => layer.gain = relative_gain_db(layer.gain, delta)?,
+                "tone" => {
+                    // A sum just outside the range can round to 1.
+                    // Subtract the larger operand for an exact
+                    // comparison near the upper limit.
+                    if layer.tone.min(delta) > 1. - layer.tone.max(delta) {
+                        return Err("by: tone must stay in 0..=1".into());
+                    }
+                    if delta != 0. {
+                        layer.tone += delta;
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "by: relative set only supports param gain_db or tone, got {shown}"
+                    ));
+                }
+            }
+            // Validation and lock checks are shared with absolute edits.
+            return Ok(());
+        }
+        (Some(_), Some(_)) => {
+            let expected = match param {
+                "tone" => "a number in 0..=1",
+                "gain_db" => "a number in dB or \"silence\"",
+                _ => return Err(format!("param: {shown} requires `value` without `by`")),
+            };
+            return Err(format!(
+                "{shown} requires exactly one of `value` ({expected}) or numeric `by`, not both"
+            ));
+        }
+        (None, None) => {
+            return Err(match param {
+                "gain_db" | "tone" => "missing field `value` or numeric `by`",
+                _ => "missing field `value`",
+            }
+            .into());
+        }
+    };
+    let voice = layer.voice.clone();
+    let got = &value;
+    let number = || {
+        value.as_f64().ok_or_else(|| {
+            format!(
+                "value: {shown} expected number, got {}",
+                crate::schema::kind(got)
+            )
+        })
+    };
+    let patch = layer.synth.as_mut().ok_or_else(|| {
+        format!(
+            "param: {shown} expected a poly, round or velvet voice; this layer's voice is {voice}"
+        )
+    });
+    let drum = layer.drum.as_mut().ok_or_else(|| {
+        format!("param: {shown} expected a thump, rim or tick voice; this layer's voice is {voice}")
+    });
+    let choice = |allowed: &str| {
+        format!(
+            "value: {shown} expected {allowed}, got {}",
+            crate::schema::kind(got)
+        )
+    };
+    let words = |values: &[&str]| format!("a string, one of {}", values.join(", "));
+    match param {
+        "gain" => layer.gain = number()?,
+        "gain_db" => layer.gain = gain_from_db(&value, layer.gain)?,
+        "pan" => layer.pan = number()?,
+        "width" => layer.width = number()?,
+        "bass_mono_hz" => layer.bass_mono_hz = number()?,
+        "tone" => layer.tone = number()?,
+        "space" => layer.space = number()?,
+        "mute" => {
+            layer.mute = value
+                .as_bool()
+                .ok_or_else(|| choice("boolean (true or false)"))?
+        }
+        "voice" => {
+            let voice = value
+                .as_str()
+                .ok_or_else(|| choice(&format!("voice name: {}", words(&model::VOICES))))?;
+            if voice != layer.voice {
+                layer.voice = voice.into();
+                layer.synth = Synth::for_voice(voice);
+                layer.drum = Drum::for_voice(voice);
+            }
+        }
+        "lfo_hz" => patch?.lfo_hz = number()?,
+        "lfo_depth" => patch?.lfo_depth = number()?,
+        "lfo_target" => {
+            let patch = patch?;
+            patch.lfo_target = serde_json::from_value(value.clone())
+                .map_err(|_| choice(&words(&model::TARGETS)))?
+        }
+        "lfo_wave" => {
+            let patch = patch?;
+            patch.lfo_wave =
+                serde_json::from_value(value.clone()).map_err(|_| choice(&words(&model::WAVES)))?
+        }
+        "detune_cents" => patch?.detune_cents = number()?,
+        "drive" => patch?.drive = number()?,
+        "attack_ms" => patch?.attack_ms = number()?,
+        "release_ms" => patch?.release_ms = number()?,
+        "thickness" => patch?.thickness = Some(number()?),
+        "pwm" => patch?.pwm = Some(number()?),
+        "noise" => drum?.noise = number()?,
+        "strike" => drum?.strike = number()?,
+        "damping" => drum?.damping = number()?,
+        "decay_ms" => drum?.decay_ms = number()?,
+        "tune_semitones" => drum?.tune_semitones = number()?,
+        "body" => drum?.body = number()?,
+        _ => {
+            // A note's fields are not layer settings: point at
+            // the op that changes them.
+            let hint = match param {
+                "vel" | "velocity" => {
+                    ". A note's velocity is not a layer setting: use the velocity op ({\"op\":\"velocity\",\"layer\",\"start\",\"end\",\"delta\"}) or modify one note"
+                }
+                "key" | "pitch" | "note" | "beat" | "len" | "length" => {
+                    ". A note's key, beat and len are not layer settings: use the modify op ({\"op\":\"modify\",\"layer\",\"index\",\"note\"}); the length op changes the score's length"
+                }
+                _ => "",
+            };
+            return Err(format!(
+                "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
+                SET_LAYER.join(", "),
+                SET_SYNTH.join(", "),
+                SET_DRUM.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `{"op":"set","layer":L,"values":{PARAM: VALUE or {"by": N}, ...}}`: every
+/// entry applied in the order written, all or nothing with the op (an op
+/// already runs on a private copy of the project, so a later failure here
+/// leaves it unused).
+fn apply_values(layer: &mut Layer, input: ValuesInput) -> Result<(), String> {
+    let entries = match input {
+        ValuesInput::Object(entries) => entries,
+        ValuesInput::Other(v) => {
+            return Err(format!(
+                "values: expected an object, got {}",
+                crate::schema::kind(&v)
+            ));
+        }
+    };
+    if entries.is_empty() {
+        return Err("values: expected at least one entry".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (key, _) in &entries {
+        if !seen.insert(key.as_str()) {
+            return Err(format!("values.{key}: duplicate key"));
+        }
+    }
+    if seen.contains("gain") && seen.contains("gain_db") {
+        return Err("values: gain and gain_db may not both appear".into());
+    }
+    for (key, raw) in entries {
+        if key == "voice" {
+            return Err("values.voice: voice resets the patch; use a standalone set op".into());
+        }
+        let (value, by) = match raw {
+            Value::Object(map) => {
+                if let Some(extra) = map.keys().find(|k| *k != "by") {
+                    return Err(format!(
+                        "values.{key}: unknown field `{extra}`; an entry object allows only `by`"
+                    ));
+                }
+                if !map.contains_key("by") {
+                    return Err(format!("values.{key}: an entry object allows only `by`"));
+                }
+                (None, Some(map["by"].clone()))
+            }
+            other => (Some(other), None),
+        };
+        apply_param(layer, &key, value, by).map_err(|e| format!("values.{key}: {e}"))?;
+    }
+    Ok(())
+}
+
 impl Edit {
     fn checked(self, before: &Project) -> Result<Project, String> {
         // Even a failing op can mutate before validation or the lock check.
@@ -535,154 +810,17 @@ impl Edit {
                 param,
                 value,
                 by,
+                values,
             } => {
+                if values.is_some() && (param.is_some() || value.is_some() || by.is_some()) {
+                    return Err("values: param, value and by may not appear beside values".into());
+                }
                 let layer = target(project, &layer)?;
-                let shown = model::clip(&param);
-                let value = match (value, by) {
-                    (Some(value), None) => value,
-                    (None, Some(by)) => {
-                        let delta = by.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
-                            format!(
-                                "by: {shown} expected a number, got {}",
-                                crate::schema::kind(&by)
-                            )
-                        })?;
-                        match param.as_str() {
-                            "gain_db" => layer.gain = relative_gain_db(layer.gain, delta)?,
-                            "tone" => {
-                                // A sum just outside the range can round to 1.
-                                // Subtract the larger operand for an exact
-                                // comparison near the upper limit.
-                                if layer.tone.min(delta) > 1. - layer.tone.max(delta) {
-                                    return Err("by: tone must stay in 0..=1".into());
-                                }
-                                if delta != 0. {
-                                    layer.tone += delta;
-                                }
-                            }
-                            _ => {
-                                return Err(format!(
-                                    "by: relative set only supports param gain_db or tone, got {shown}"
-                                ));
-                            }
-                        }
-                        // Validation and lock checks are shared with absolute edits.
-                        return Ok(());
-                    }
-                    (Some(_), Some(_)) => {
-                        let expected = match param.as_str() {
-                            "tone" => "a number in 0..=1",
-                            "gain_db" => "a number in dB or \"silence\"",
-                            _ => {
-                                return Err(format!(
-                                    "param: {shown} requires `value` without `by`"
-                                ));
-                            }
-                        };
-                        return Err(format!(
-                            "{shown} requires exactly one of `value` ({expected}) or numeric `by`, not both"
-                        ));
-                    }
-                    (None, None) => {
-                        return Err(match param.as_str() {
-                            "gain_db" | "tone" => "missing field `value` or numeric `by`",
-                            _ => "missing field `value`",
-                        }
-                        .into());
-                    }
-                };
-                let voice = layer.voice.clone();
-                let got = &value;
-                let number = || {
-                    value.as_f64().ok_or_else(|| {
-                        format!(
-                            "value: {shown} expected number, got {}",
-                            crate::schema::kind(got)
-                        )
-                    })
-                };
-                let patch = layer.synth.as_mut().ok_or_else(|| {
-                    format!(
-                        "param: {shown} expected a poly, round or velvet voice; this layer's voice is {voice}"
-                    )
-                });
-                let drum = layer.drum.as_mut().ok_or_else(|| {
-                    format!(
-                        "param: {shown} expected a thump, rim or tick voice; this layer's voice is {voice}"
-                    )
-                });
-                let choice = |allowed: &str| {
-                    format!(
-                        "value: {shown} expected {allowed}, got {}",
-                        crate::schema::kind(got)
-                    )
-                };
-                let words = |values: &[&str]| format!("a string, one of {}", values.join(", "));
-                match param.as_str() {
-                    "gain" => layer.gain = number()?,
-                    "gain_db" => layer.gain = gain_from_db(&value, layer.gain)?,
-                    "pan" => layer.pan = number()?,
-                    "width" => layer.width = number()?,
-                    "bass_mono_hz" => layer.bass_mono_hz = number()?,
-                    "tone" => layer.tone = number()?,
-                    "space" => layer.space = number()?,
-                    "mute" => {
-                        layer.mute = value
-                            .as_bool()
-                            .ok_or_else(|| choice("boolean (true or false)"))?
-                    }
-                    "voice" => {
-                        let voice = value.as_str().ok_or_else(|| {
-                            choice(&format!("voice name: {}", words(&model::VOICES)))
-                        })?;
-                        if voice != layer.voice {
-                            layer.voice = voice.into();
-                            layer.synth = Synth::for_voice(voice);
-                            layer.drum = Drum::for_voice(voice);
-                        }
-                    }
-                    "lfo_hz" => patch?.lfo_hz = number()?,
-                    "lfo_depth" => patch?.lfo_depth = number()?,
-                    "lfo_target" => {
-                        let patch = patch?;
-                        patch.lfo_target = serde_json::from_value(value.clone())
-                            .map_err(|_| choice(&words(&model::TARGETS)))?
-                    }
-                    "lfo_wave" => {
-                        let patch = patch?;
-                        patch.lfo_wave = serde_json::from_value(value.clone())
-                            .map_err(|_| choice(&words(&model::WAVES)))?
-                    }
-                    "detune_cents" => patch?.detune_cents = number()?,
-                    "drive" => patch?.drive = number()?,
-                    "attack_ms" => patch?.attack_ms = number()?,
-                    "release_ms" => patch?.release_ms = number()?,
-                    "thickness" => patch?.thickness = Some(number()?),
-                    "pwm" => patch?.pwm = Some(number()?),
-                    "noise" => drum?.noise = number()?,
-                    "strike" => drum?.strike = number()?,
-                    "damping" => drum?.damping = number()?,
-                    "decay_ms" => drum?.decay_ms = number()?,
-                    "tune_semitones" => drum?.tune_semitones = number()?,
-                    "body" => drum?.body = number()?,
-                    _ => {
-                        // A note's fields are not layer settings: point at
-                        // the op that changes them.
-                        let hint = match param.as_str() {
-                            "vel" | "velocity" => {
-                                ". A note's velocity is not a layer setting: use the velocity op ({\"op\":\"velocity\",\"layer\",\"start\",\"end\",\"delta\"}) or modify one note"
-                            }
-                            "key" | "pitch" | "note" | "beat" | "len" | "length" => {
-                                ". A note's key, beat and len are not layer settings: use the modify op ({\"op\":\"modify\",\"layer\",\"index\",\"note\"}); the length op changes the score's length"
-                            }
-                            _ => "",
-                        };
-                        return Err(format!(
-                            "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
-                            SET_LAYER.join(", "),
-                            SET_SYNTH.join(", "),
-                            SET_DRUM.join(", ")
-                        ));
+                match values {
+                    Some(values) => apply_values(layer, values)?,
+                    None => {
+                        let param = param.ok_or("missing field `param` or `values`")?;
+                        apply_param(layer, &param, value, by)?;
                     }
                 }
             }

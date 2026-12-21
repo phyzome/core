@@ -383,6 +383,26 @@ fn noise_gesture_overrides_fixed_noise_and_later_hits_may_use_noise() {
 }
 
 #[test]
+fn values_op_warnings_equal_the_same_entries_as_separate_set_ops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    score(dir, KEYS, "poly", true);
+    let writer = lane(KEYS, "tone", 0.3);
+    cli(dir, &["edit", "p", &writer.to_string()], true);
+
+    let values_op = json!({"op":"set","layer":KEYS,"values":{"tone":0.9,"pan":0.1}});
+    let separate = json!([
+        {"op":"set","layer":KEYS,"param":"tone","value":0.9},
+        {"op":"set","layer":KEYS,"param":"pan","value":0.1}
+    ]);
+    let values_reply = cli(dir, &["diff", "p", &values_op.to_string()], true);
+    let separate_reply = cli(dir, &["diff", "p", &separate.to_string()], true);
+    let values_warnings = warnings(&values_reply);
+    assert_eq!(values_warnings.len(), 1, "{values_reply}");
+    assert_eq!(values_warnings, warnings(&separate_reply));
+}
+
+#[test]
 fn automation_can_still_use_the_fixed_pan_or_lfo_clock() {
     for (param, held, value) in [("pan", 0.75, 0.750000029), ("lfo_hz", 0.18, 6.)] {
         let tmp = tempfile::tempdir().unwrap();

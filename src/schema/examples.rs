@@ -201,6 +201,8 @@ fn edit_batch() -> Value {
     ops.extend([
         json!({"op": "set", "layer": "pad", "param": "gain_db", "by": 3}),
         json!({"op": "set", "layer": "pad", "param": "tone", "by": -0.05}),
+        json!({"op": "set", "layer": "pad", "values": {
+            "pan": -0.1, "space": 0.3, "tone": {"by": 0.1}}}),
         json!({"op": "insert", "layer": "keys", "note": {"beat": 0, "len": 4, "key": 60, "vel": 80}}),
         json!({"op": "insert", "layer": "bass", "note": {"beat": 0, "len": 1.5, "key": 36, "vel": 90}}),
         json!({"op": "modify", "layer": "bass", "index": 0, "note": {"beat": 0, "len": 1.75, "key": 36, "vel": 96}}),
