@@ -2299,6 +2299,60 @@ pub(crate) fn command(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
+/// `schema edit OP`: one op's branch of `edit_op`, with only the
+/// definitions it reaches, no `notes` or `keywords`. The op names come from
+/// `edit_op`'s own branches, so a new op needs no change here.
+pub(crate) fn command_edit_op(op: &str) -> Result<Value, String> {
+    let defs = defs();
+    let all = inputs();
+    let input = all.iter().find(|i| i.name == "edit").unwrap();
+    let branches = defs["edit_op"]["oneOf"].as_array().unwrap();
+    let names = || {
+        branches
+            .iter()
+            .filter_map(|b| b["properties"]["op"]["const"].as_str())
+    };
+    let branch = branches
+        .iter()
+        .find(|b| b["properties"]["op"]["const"].as_str() == Some(op))
+        .ok_or_else(|| {
+            format!(
+                "unknown edit op: {}; the ops are {}",
+                model::clip(op),
+                names().collect::<Vec<_>>().join(", ")
+            )
+        })?;
+    let mut one_op_defs = defs.clone();
+    one_op_defs.insert("edit_op".into(), json!({"oneOf": [branch.clone()]}));
+    let mut doc = json!({"$schema": DIALECT, "title": input.name});
+    for (k, v) in input.root.as_object().unwrap() {
+        doc[k] = v.clone();
+    }
+    let used = closure(&doc, &one_op_defs);
+    if !used.is_empty() {
+        doc["$defs"] = Value::Object(used);
+    }
+    if let Some(examples) = examples::all().get("edit") {
+        let kept: Vec<Value> = examples
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|ex| match ex.as_array() {
+                Some(ops) => !ops.is_empty() && ops.iter().all(|o| o["op"].as_str() == Some(op)),
+                None => ex["op"].as_str() == Some(op),
+            })
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            doc["examples"] = json!(kept);
+        }
+    }
+    Ok(json!({
+        "ok": true, "command": "schema", "version": env!("CARGO_PKG_VERSION"),
+        "name": "edit", "op": op, "dialect": DIALECT, "usage": input.usage, "schema": doc,
+    }))
+}
+
 /// The schema document of one input, for `explain` and tests.
 pub(crate) fn of(name: &str) -> Option<Value> {
     let defs = defs();

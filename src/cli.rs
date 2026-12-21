@@ -1,10 +1,10 @@
 use crate::{
-    control, diagnose, memory, midi, pattern, recipes, render,
+    control, diagnose, memory, midi, model, pattern, recipes, render,
     store::{self, Step},
     timing,
 };
 use serde_json::{Value, json};
-use std::{ffi::OsString, path::Path};
+use std::{borrow::Cow, ffi::OsString, path::Path};
 
 /// Every command form, `|`-separated. An installer reads `skill` and
 /// `skill install` from it to learn what a binary can do, so keep each form
@@ -62,8 +62,9 @@ fn known(command: &str) -> bool {
 pub enum Output {
     /// One JSON object (every command but two).
     Json(Value),
-    /// Markdown text: `skill`, `guide TOPIC` and `licences`.
-    Text(&'static str),
+    /// Markdown text (`skill`, `guide TOPIC`, `licences`) or one plain line
+    /// (`diff FILE JSON --revision`).
+    Text(Cow<'static, str>),
 }
 
 /// A refusal. `usage` marks a command line PHYZOME could not read (no
@@ -136,15 +137,26 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
         return Err(usage_failure(&args));
     };
     match (command, &args[1..]) {
-        ("skill", []) => return Ok(Output::Text(crate::guide::SKILL)),
+        ("skill", []) => return Ok(Output::Text(crate::guide::SKILL.into())),
         // The licence texts and the notices of the code built into the
         // binary, which travel with it. `licenses` is the same command.
-        ("licences" | "licenses", []) => return Ok(Output::Text(crate::guide::LICENCES)),
-        ("guide", [topic]) => return Ok(Output::Text(crate::guide::topic(topic)?)),
+        ("licences" | "licenses", []) => return Ok(Output::Text(crate::guide::LICENCES.into())),
+        ("guide", [topic]) => return Ok(Output::Text(crate::guide::topic(topic)?.into())),
         ("inspect", [file]) => {
             return Ok(Output::Json(
                 serde_json::to_value(store::load(Path::new(file))?).map_err(|e| e.to_string())?,
             ));
+        }
+        // Same checks as `diff FILE JSON`, same error on a bad project or
+        // ops; only the revision is printed, so a shell helper never has to
+        // pick it out of JSON text (which could hold user text that looks
+        // like a revision field).
+        ("diff", [file, input, flag]) if flag == "--revision" => {
+            let revision = store::snapshot(Path::new(file), Some(input))?["revision"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            return Ok(Output::Text(format!("{revision}\n").into()));
         }
         _ => {}
     }
@@ -168,13 +180,6 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
             .or_insert(json!(env!("CARGO_PKG_VERSION")));
     }
     Ok(Output::Json(value))
-}
-
-/// A recognised form whose implementation is not written yet: refuses
-/// without reading the project file or any argument, so a later lane can
-/// replace it without ever touching `USAGE`.
-fn not_built(form: &str) -> Result<Option<Value>, String> {
-    Err(format!("{form} is not built yet in this development build"))
 }
 
 /// The JSON commands. `Ok(None)`: no such command, or wrong arguments.
@@ -209,7 +214,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         }
         ("guide", []) => Ok(Some(crate::guide::list())),
         ("params", []) => Ok(Some(control::catalog())),
-        ("params", [flag, _voice]) if flag == "--voice" => not_built("params --voice VOICE"),
+        ("params", [flag, voice]) if flag == "--voice" => params_for_voice(voice).map(Some),
         ("musician", []) => Ok(Some(json!({
             "pitch":{"usage":"audio pitch SOURCE.wav","pitch_version":1,"read_only":true,
                 "schema":"schema.outputs.pitch","frame_clock":"source","hop_ms":10,
@@ -243,7 +248,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         }))),
         ("schema", []) => crate::schema::command(None).map(Some),
         ("schema", [name]) => crate::schema::command(Some(name)).map(Some),
-        ("schema", [input, _op]) if input == "edit" => not_built("schema edit OP"),
+        ("schema", [input, op]) if input == "edit" => crate::schema::command_edit_op(op).map(Some),
         ("new", [file, input]) => crate::new::run(Path::new(file), input).map(Some),
         ("recipes", []) => recipes::list("{}").map(Some),
         ("recipes", [input]) => recipes::list(input).map(Some),
@@ -281,9 +286,6 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             store::snapshot(Path::new(file), None).map(Some)
         }
         ("diff", [file, input]) => store::snapshot(Path::new(file), Some(input)).map(Some),
-        ("diff", [_file, _input, flag]) if flag == "--revision" => {
-            not_built("diff FILE JSON --revision")
-        }
         ("edit", [file, input]) => {
             store::change(Path::new(file), Step::Edit(input), None).map(Some)
         }
@@ -357,6 +359,42 @@ fn rendered(
         "mix_peak_before_trim_dbfs": meters["mix_peak_before_trim_dbfs"],
         "synthesized": sources["synthesized"], "reused": sources["reused"], "silent": sources["silent"],
     }))
+}
+
+/// `params` filtered to one voice: `controls`, `params` and
+/// `patch_defaults` keep only that voice's rows; every other key is as
+/// `params` gives it.
+fn params_for_voice(voice: &str) -> Result<Value, String> {
+    if !model::VOICES.contains(&voice) {
+        return Err(format!(
+            "unknown voice: {}; the voices are {}",
+            model::clip(voice),
+            model::VOICES.join(", ")
+        ));
+    }
+    let mut value = control::catalog();
+    let has_voice = |row: &Value| {
+        row["voices"]
+            .as_array()
+            .is_some_and(|voices| voices.iter().any(|v| v.as_str() == Some(voice)))
+    };
+    for key in ["controls", "params"] {
+        let kept: Vec<Value> = value[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| has_voice(row))
+            .cloned()
+            .collect();
+        value[key] = json!(kept);
+    }
+    let patch = value["patch_defaults"]
+        .get(voice)
+        .cloned()
+        .unwrap_or(json!({}));
+    value["patch_defaults"] = json!({ voice: patch });
+    value["voice"] = json!(voice);
+    Ok(value)
 }
 
 /// Write a new project file and say what is in it.
