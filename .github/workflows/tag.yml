@@ -1,0 +1,58 @@
+# Auto-tag: when every check of a commit pushed to main has passed, and that
+# commit's Cargo.toml names a version with a dated changelog entry and no tag
+# yet, tag it vX.Y.Z and start the release workflow. Merging a version bump is
+# therefore what releases it, as a GitHub pre-release; the site's deploy stays a
+# maintainer's step (docs/releasing.md). On every other commit this does nothing.
+#
+# It waits for ci as a whole, so a tag is never made while checks still run.
+# No stored secret and no action is used: the job's own token makes the tag and
+# starts the release.
+name: tag
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: tag a new version
+    # A pull request from a fork's own `main` also matches the branch filter
+    # above; only a push to this repository's main may be tagged.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: tag
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Fetch the commit that passed
+        shell: bash
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -eu
+          git init --quiet .
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$COMMIT"
+          unset auth FETCH_TOKEN
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Tag it if it introduces a version, and start its release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: sh scripts/release/tag.sh "$COMMIT"

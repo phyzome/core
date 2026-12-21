@@ -1,9 +1,9 @@
-# A release: pushing the tag vX.Y.Z builds the two binaries from that commit,
-# tests and checks each on the system that built it, installs each on a fresh
-# system the way a user does, and publishes a GitHub PRE-RELEASE holding the
-# files the site serves. The install line does not change here: the site is
-# deployed from these files afterwards, and only then is the pre-release
-# marked as the latest release (docs/releasing.md).
+# A release: the tag vX.Y.Z, made by tag.yml or pushed by hand, builds the two
+# binaries from that commit, tests and checks each on the system that built it,
+# installs each on a fresh system the way a user does, and publishes a GitHub
+# PRE-RELEASE holding the files the site serves. The install line does not
+# change here: the site is deployed from these files afterwards, and only then
+# is the pre-release marked as the latest release (docs/releasing.md).
 #
 # The only actions used are GitHub's own artifact pair, pinned to full commit
 # ids. No stored secret is used. Every job has read-only access except the
@@ -13,6 +13,9 @@ name: release
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  # How tag.yml starts it, on the tag it made: GitHub starts no workflow for a
+  # tag pushed with a workflow's own token. The gate refuses any other ref.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -51,12 +54,14 @@ jobs:
         shell: bash
         run: |
           set -eu
+          [ "$GITHUB_REF_TYPE" = tag ] || { echo "$GITHUB_REF is not a tag"; exit 1; }
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "the tagged commit is not on main"; exit 1; }
           entry=$(awk -v h="## $version" '$0 == h { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md)
           [ -n "$entry" ] || { echo "CHANGELOG.md has no '## $version' section"; exit 1; }
-          if printf '%s\n' "$entry" | head -n 5 | grep -q -i 'unreleased'; then echo "the changelog entry still says Unreleased"; exit 1; fi
+          # The same test as scripts/release/tag.sh: the first line with text is a date.
+          printf '%s\n' "$entry" | awk 'NF { print; exit }' | grep -q -E '^[0-9]{1,2} [A-Z][a-z]+ 20[0-9]{2}\.' || { echo "the changelog entry does not begin with its release date"; exit 1; }
       - name: Every check of this commit passed
         shell: bash
         env:
