@@ -161,6 +161,28 @@ mod f1 {
     }
 
     #[test]
+    fn a_lane_that_starts_late_wins_from_the_first_frame() {
+        for voice in VOICES {
+            for (param, fixed, from, to) in [
+                (Param::CutoffHz, 300., 6000., 500.),
+                (Param::Resonance, 0.9, 0.1, 0.4),
+            ] {
+                let mut l = phrase(voice);
+                let mut late = lane(param, from, to);
+                late.points[0].beat = 0.5;
+                late.points[1].beat = 1.;
+                l.lanes = vec![late];
+                let expected = dry(&l);
+                match param {
+                    Param::CutoffHz => patch(&mut l).cutoff_hz = Some(fixed),
+                    _ => patch(&mut l).resonance = Some(fixed),
+                }
+                assert!(dry(&l) == expected, "{voice} {param:?}");
+            }
+        }
+    }
+
+    #[test]
     fn auto_gives_back_the_voices_own_sound() {
         for voice in VOICES {
             let mut project = crate::testing::ensemble();
@@ -253,7 +275,7 @@ mod f2 {
                     &format!("{voice} {name}"),
                 );
             }
-            // The same on the plain path, with no other performance setting.
+            // The same with no other performance setting, against the plain path.
             let mut plain = layer(voice);
             plain.notes = vec![note(0., 1., 72)];
             patch(&mut plain).cutoff_hz = Some(800.);
@@ -394,6 +416,60 @@ mod f2 {
             // 1% allows for the boxcar rounding off the two corners of the
             // glide. Jumping to the new key at the join is over 50% off.
             close(&moved, &dry(&l), 0.01, voice);
+        }
+    }
+
+    #[test]
+    fn a_bend_moves_the_cutoff_by_the_power_of_the_amount() {
+        for voice in VOICES {
+            for amount in [0.5, 2.] {
+                let mut l = single(voice, 48);
+                l.lanes = vec![held(Param::PitchSemitones, 7.)];
+                let moved = dry(&tracked(&with_cutoff(&l, 800.), amount));
+                let expected = dry(&with_cutoff(&l, 800. * factor(amount, 55.)));
+                close(&moved, &expected, 1e-4, &format!("{voice} {amount}"));
+            }
+        }
+    }
+
+    /// With no glide the pitch jumps, but the cutoff slews as the voice's own
+    /// does. A lane is too smooth to write that, so run the voice by hand.
+    #[test]
+    fn legato_without_glide_slews_the_tracked_cutoff() {
+        const JOIN: usize = 6000;
+        for voice in VOICES {
+            let l = tracked(&with_cutoff(&layer(voice), 600.), 1.);
+            let run = |hz: Option<&dyn Fn(usize) -> f32>| {
+                let mut c = Controls::new(&l);
+                c.set_filter(Some(600.), Some(0.8));
+                if hz.is_some() {
+                    c.p.cutoff_tracking = 0.;
+                }
+                let mut v = Voice::new(&note(0., 1., 48), BEAT, 42, &c);
+                let mut audio = vec![[0.; 2]; BEAT];
+                for (i, frame) in audio.iter_mut().enumerate() {
+                    if i == JOIN {
+                        v.join(i, &note(0., 1., 72), 0);
+                    }
+                    if let Some(hz) = hz {
+                        c.cutoff = Some(hz(i));
+                    }
+                    v.tick(frame, i, 0.5, &c);
+                }
+                audio
+            };
+            let moved = run(None);
+            let slewed = run(Some(&|i| {
+                let way = (i.saturating_sub(JOIN) as f64 / SLEW as f64).min(1.);
+                (600. * factor(1., 48. + 24. * way)) as f32
+            }));
+            close(&moved, &slewed, 1e-4, voice);
+            let jumped = run(Some(&|i| if i < JOIN { 300. } else { 1200. }));
+            let gap = moved
+                .iter()
+                .zip(&jumped)
+                .fold(0_f32, |a, (x, y)| a.max((x[0] - y[0]).abs()));
+            assert!(gap > 0.01 * peak(&moved), "{voice}: {gap}");
         }
     }
 
@@ -614,6 +690,19 @@ mod f3 {
             // Ideal: 11.9 dB from C/8 to C/4. One pole gives 6, four give 24.
             assert!((9. ..15.).contains(&(r[1] - r[0])), "{what}");
             assert!(r[0] < -28., "{what}");
+        }
+    }
+
+    /// Velvet's second low-pass opens in the new modes; it is not taken out.
+    /// Without it the last octave, where the aliases are, comes out 3 dB up.
+    #[test]
+    fn velvet_is_no_brighter_at_the_top_than_poly() {
+        for (mode, cutoff) in [(FilterMode::High, 880.), (FilterMode::Band, 7040.)] {
+            let [poly, velvet] =
+                ["poly", "velvet"].map(|voice| response(voice, mode, cutoff, 0., [128, 136]));
+            for (p, v) in poly.iter().zip(velvet) {
+                assert!((p - v).abs() < 0.5, "{mode:?}: {poly:.1?} {velvet:.1?}");
+            }
         }
     }
 

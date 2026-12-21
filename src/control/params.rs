@@ -80,8 +80,8 @@ params! {
     LfoHz: "lfo_hz", 0.01, 12., "Hz", "log", "held", ANALOG, Source("synth.lfo_hz");
     Thickness: "thickness", 0., 1., "fraction", "linear", "held", VELVET, Source("synth.thickness");
     Pwm: "pwm", 0., 1., "fraction", "linear", "held", VELVET, Source("synth.pwm");
-    CutoffHz: "cutoff_hz", 35., 16000., "Hz", "log", "held", ANALOG, Source("voice-derived");
-    Resonance: "resonance", 0., 1., "fraction", "linear", "held", ANALOG, Source("voice-derived");
+    CutoffHz: "cutoff_hz", 35., 16000., "Hz", "log", "held", ANALOG, Source("synth.cutoff_hz");
+    Resonance: "resonance", 0., 1., "fraction", "linear", "held", ANALOG, Source("synth.resonance");
     Strike: "strike", 0., 1., "fraction", "linear", "onset", KIT, Source("drum.strike");
     Damping: "damping", 0., 1., "fraction", "linear", "onset", KIT, Source("drum.damping");
     Noise: "noise", 0., 1., "fraction", "linear", "onset", KIT, Source("drum.noise");
