@@ -2577,5 +2577,5 @@
     "audio snap SOURCE.wav JSON",
     "audio import PROJECT.json SOURCE.wav"
   ],
-  "version_line": "0.6"
+  "version_line": "0.7"
 }

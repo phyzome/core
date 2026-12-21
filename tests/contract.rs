@@ -688,7 +688,7 @@ fn the_contract_holds_and_matches_its_snapshot() {
     }
 
     let snapshot = json!({
-        "version_line": "0.6",
+        "version_line": "0.7",
         "commands": help["commands"],
         "usage_forms": forms,
         "outputs": outputs,

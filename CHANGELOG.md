@@ -2,6 +2,21 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.7.0
+
+21 December 2026.
+
+### New and changed
+
+- **Argument forms.** `-` for standard input and `@file` for a file, at every argument that takes JSON.
+- **Narrower catalogs.** `params --voice VOICE` lists one voice's controls instead of all of them; `schema edit OP` lists one edit op's shape instead of the whole edit schema.
+- **A bare revision.** `diff FILE JSON --revision` prints the bare revision, for guarding an edit without reading the reply.
+- **Batched controls.** A `set` op's `values` field changes several of one layer's controls in one operation.
+- **The `notes` op.** Rows of `beat`, `len`, `key` and `vel`, with `key` as an array for a chord.
+- **The skill, rewritten around these.** A guarded edit now needs no scripting tool, and `capture`, `replay` and `recipes` are named on the first screen.
+- **Building from source.** The minimum Rust is now 1.100. The minimum may rise in any minor release.
+- **No project-format change.** Existing scores render identically.
+
 ## 0.6.1
 
 20 December 2026.

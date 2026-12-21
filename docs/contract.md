@@ -2,7 +2,7 @@
 
 What a script or an agent may rely on in PHYZOME, and what it may not.
 
-0.5.1 is the first public version, and these promises start with it: 0.5.1 and every later 0.5.x and 0.6.x release keep everything below. 0.6.0 removed, renamed and retyped nothing that 0.5.1 promised; it only added, as [What 0.6.0 added](#what-060-added) says. 0.5.0, a private build, had the same commands and outputs plus a demo command, removed in 0.5.1. A later minor version may change commands, outputs and inputs and will say what changed; project files are promised for longer ([below](#project-files)). `phyzome --version` gives the version.
+0.5.1 is the first public version, and these promises start with it: 0.5.1 and every later 0.5.x, 0.6.x and 0.7.x release keep everything below. 0.6.0 removed, renamed and retyped nothing that 0.5.1 promised; it only added, as [What 0.6.0 added](#what-060-added) says. 0.5.0, a private build, had the same commands and outputs plus a demo command, removed in 0.5.1. A later minor version may change commands, outputs and inputs and will say what changed; project files are promised for longer ([below](#project-files)). `phyzome --version` gives the version.
 
 ## Commands
 
@@ -29,7 +29,7 @@ What a script or an agent may rely on in PHYZOME, and what it may not.
 
 ## JSON fields
 
-- **Outputs.** From 0.5.1 through 0.6.x no key of a success object is removed or renamed and no key changes its JSON type, at every depth: nested objects and the elements of arrays too (`candidates[].bpm`, `checks[].pass`, `stems[].file`, `windows[].audio.bands_dbfs`). Where `phyzome schema` declares a choice of types, that choice is the type: `levels` `layers[].gain_db` and `outline[].peak_dbfs` are a number or the string `silence`. New keys may be added: read what you need. Key order and spacing are not part of the contract.
+- **Outputs.** From 0.5.1 through 0.7.x no key of a success object is removed or renamed and no key changes its JSON type, at every depth: nested objects and the elements of arrays too (`candidates[].bpm`, `checks[].pass`, `stems[].file`, `windows[].audio.bands_dbfs`). Where `phyzome schema` declares a choice of types, that choice is the type: `levels` `layers[].gain_db` and `outline[].peak_dbfs` are a number or the string `silence`. New keys may be added: read what you need. Key order and spacing are not part of the contract.
 - **Keys that appear only on request or when they apply:** `cues` `export` (on request); `tempo_map` in `cues` and `fit FILE JSON` (when the project has a tempo map); `video` in `cues`, with video_ms on its bars, beats and notes (when the project names a video). The snapshot below does not hold them.
 - **The catalogs** `params`, `musician` and `schema` promise their top-level keys only: what lies below describes the binary and grows with it.
 - **Edit diagnostics.** Successful `diff` and `edit` may include `warnings`, an array of strings about ineffective controls. Ordinary invalid batches report failing operations in order in `error` and save nothing. Diagnostic wording is not a machine-readable format.
@@ -48,11 +48,19 @@ tests/contract.rs pins the command list, each success object's keys and JSON typ
 
 Compared with 0.5.1, 0.6.0 added:
 
-- **Commands and forms:** `summary FILE`, `levels FILE`, `watch FILE` and `watch FILE --since CURSOR`, `transport FILE prepare OUT.wav`, `transport FILE play RENDER_ID TOKEN TICK_US` and the same with `pause`, `position` or `seek` (which adds `FRAME`), `audio probe SOURCE.wav`, `audio pitch SOURCE.wav`, `audio slices SOURCE.wav`, `audio snap SOURCE.wav JSON` and `audio import PROJECT.json SOURCE.wav`.
-- **Edit ops:** `clip`, `duck`, `clear_duck`, `voice_processing`, `clear_voice_processing`, `resonators`, `clear_resonators`, `continuous`, `clear_continuous`, `video`, `clear_video` and `harmony`.
-- **Inputs:** `tempo` takes `tempo_map`; `set` takes `gain_db`; a layer's `voice` may be `audio`; lanes and gesture links take `pitch_semitones`, `am_depth`, `fm_index`, `mod_ratio`, `ring_mix`, `noise_lowpass_hz` and `noise_highpass_hz`; `performance` takes `gear_num`, `gear_den`, `gear_mix` and `gear_phase`; `audition` takes `aligned`; a `cues` request takes `export`. Clips take optional `pitch`, `stretch`, `pitch_curve`, `speed_curve`, `stretch_curve`, `correction_cents` and `formant_preservation`, when added or with the clip's `set` action; see `phyzome guide stretch`. Clips also take optional `beat_offset_frames`, written by `split` and `repeat` of a beat-placed clip so the pieces stay joined when the tempo changes. The project format stays version 1 and gains optional fields only.
-- **Keys on existing outputs:** `audition` `render_id`, `revision` and `source_version`; `take list` `active_take` and `takes[].active`; `params` `controls`; `musician` `levels`, `pitch`, `slices`, `snap`, `transport` and `watch`; `schema` `outputs`; and the conditional keys above.
-- **Format numbers.** `summary_version`, `levels_version`, `watch_version`, `transport_version`, `pitch_version` (in `audio pitch` and `audio snap`), `slices_version` and the `version` inside a cue `export` are integers, each 1. Each names the format of its own output: the rule for outputs above applies to it, and a change that broke that rule would come with a new number. `phyzome schema` describes each of these outputs under `outputs` except the cue export, which has no description there: its keys are the ones `cues` prints.
+- **Commands and forms:** `summary FILE`, `levels FILE`, `watch FILE`, `watch FILE --since CURSOR`, `transport FILE prepare OUT.wav`, `transport FILE play RENDER_ID TOKEN TICK_US` and the same with `pause`, `position` or `seek` (which adds `FRAME`), `audio probe SOURCE.wav`, `audio pitch SOURCE.wav`, `audio slices SOURCE.wav`, `audio snap SOURCE.wav JSON`, `audio import PROJECT.json SOURCE.wav`.
+- **Edit ops:** `clip`, `duck`, `clear_duck`, `voice_processing`, `clear_voice_processing`, `resonators`, `clear_resonators`, `continuous`, `clear_continuous`, `video`, `clear_video`, `harmony`.
+- **Inputs:** `tempo` takes `tempo_map`; `set` takes `gain_db`; a layer's `voice` may be `audio`; lanes and gesture links take `pitch_semitones`, `am_depth`, `fm_index`, `mod_ratio`, `ring_mix`, `noise_lowpass_hz`, `noise_highpass_hz`; `performance` takes `gear_num`, `gear_den`, `gear_mix`, `gear_phase`; `audition` takes `aligned`; `cues` takes `export`. Clips take optional `pitch`, `stretch`, `pitch_curve`, `speed_curve`, `stretch_curve`, `correction_cents`, `formant_preservation` (added or set) and `beat_offset_frames`, set by `split` and `repeat` of a beat-placed clip, keeping pieces joined through tempo changes. The project format stays version 1, gaining optional fields only.
+- **Keys on existing outputs:** `audition` `render_id`, `revision`, `source_version`; `take list` `active_take`, `takes[].active`; `params` `controls`; `musician` `levels`, `pitch`, `slices`, `snap`, `transport`, `watch`; `schema` `outputs`; the conditional keys above.
+- **Format numbers.** `summary_version`, `levels_version`, `watch_version`, `transport_version`, `pitch_version` (`audio pitch`, `audio snap`), `slices_version`, cue `export`'s `version` are integers, each 1, each naming its output's format under the outputs rule; a break raises it. `phyzome schema` describes each under `outputs` except the cue export, whose keys `cues` prints.
+
+## What 0.7.0 added
+
+Compared with 0.6.1, 0.7.0 added:
+
+- A dash for standard input, or an at sign and path for a file, at every JSON argument.
+- `params --voice VOICE`, `schema edit OP` and `diff FILE JSON --revision`; `values` in a `set` op; the `notes` op.
+- Rust 1.100 minimum (may rise in any minor release); no project-format change.
 
 ## Project files
 

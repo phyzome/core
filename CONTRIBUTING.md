@@ -43,7 +43,7 @@ The first downloads the package sources the check reads. `rule` tests the licenc
 
 ## What a change must not do
 
-[docs/contract.md](docs/contract.md) is a promise from 0.5.1 through every later 0.6.x release. Within that range, a change must not change how an existing project file sounds, and must not remove, rename or retype a command, an argument, an output field or an accepted input that the contract covers. `tests/contract.rs` pins the commands and outputs.
+[docs/contract.md](docs/contract.md) is a promise from 0.5.1 through every later 0.7.x release. Within that range, a change must not change how an existing project file sounds, and must not remove, rename or retype a command, an argument, an output field or an accepted input that the contract covers. `tests/contract.rs` pins the commands and outputs.
 
 ## Licence
 
