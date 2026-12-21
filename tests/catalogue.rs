@@ -604,6 +604,12 @@ fn every_wire_control_has_one_complete_row() {
         .unwrap();
     for branch in set["oneOf"].as_array().unwrap() {
         let fields = &branch["properties"];
+        // The `values` branch sets several params in one op and has no
+        // single `param` const; every param it covers is already walked
+        // through its own single-param branch below.
+        if fields.get("param").is_none() {
+            continue;
+        }
         let id = fields["param"]["const"].as_str().unwrap();
         let row = rows
             .remove(&("set", id))

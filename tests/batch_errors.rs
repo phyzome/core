@@ -37,6 +37,31 @@ fn reject_both(dir: &Path, ops: &str) -> String {
     diff["error"].as_str().unwrap().into()
 }
 
+/// Lock contention from another test's briefly-shared child (see the
+/// comment at the call site) is retried; a lock that is never released
+/// would otherwise hang the test instead of failing it.
+const LOCK_RETRIES: u32 = 200;
+
+/// Retries `call` while it answers with "cannot lock output parent", up to
+/// `LOCK_RETRIES` times, then panics naming the lock and the try count
+/// instead of retrying forever.
+fn retry_while_locked<T>(
+    mut call: impl FnMut() -> Result<T, phyzome::cli::Failure>,
+) -> Result<T, phyzome::cli::Failure> {
+    for try_ in 1..=LOCK_RETRIES {
+        match call() {
+            Err(e) if e.error.starts_with("cannot lock output parent") => {
+                if try_ == LOCK_RETRIES {
+                    panic!("cannot lock output parent: still locked after {LOCK_RETRIES} tries");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+    unreachable!()
+}
+
 fn ordered(error: &str, diagnostics: &[&str]) {
     let mut rest = error;
     for want in diagnostics {
@@ -209,6 +234,51 @@ fn duplicate_fields_are_not_erased_when_batch_ops_are_split() {
     );
 }
 
+/// A `notes` op later in a batch, with its last row invalid: the batch
+/// commits nothing, including the earlier valid op, and the error names
+/// the failing row.
+#[test]
+fn a_notes_op_with_an_invalid_last_row_leaves_the_whole_batch_uncommitted() {
+    let temp = project();
+    let dir = temp.path();
+    let before = fs::read(dir.join("p")).unwrap();
+    let error = reject_both(
+        dir,
+        r#"[
+            {"op":"set","layer":"bass","param":"tone","value":0.4},
+            {"op":"notes","layer":"bass","rows":[
+                [0,1,45,80],
+                [1,1,47,80],
+                [2,1,200,80]
+            ]}
+        ]"#,
+    );
+    assert_eq!(
+        error,
+        "op 1 (notes): rows[2][2]: key must be an integer in 0..=127, got number 200"
+    );
+    assert_eq!(fs::read(dir.join("p")).unwrap(), before);
+
+    // An unknown layer, and a layer locked for notes, behave as `insert`.
+    let error = reject_both(dir, r#"{"op":"notes","layer":"nope","rows":[[0,1,45,80]]}"#);
+    assert_eq!(
+        error,
+        "op 0 (notes): layer: unknown layer: nope; the layers are bass, pad"
+    );
+
+    run(
+        dir,
+        &[
+            "edit",
+            "p",
+            r#"{"op":"lock","lock":{"id":"keep","kind":"notes","layer":"bass"}}"#,
+        ],
+        true,
+    );
+    let error = reject_both(dir, r#"{"op":"notes","layer":"bass","rows":[[0,1,45,80]]}"#);
+    assert!(error.contains("lock keep protects layer bass"), "{error}");
+}
+
 #[test]
 fn malformed_batch_reports_whole_input_location_not_partial_diagnostics() {
     let temp = project();
@@ -275,21 +345,17 @@ fn batch_count_and_input_byte_limits_are_preserved() {
         // These calls run inside the test process. While another test thread
         // starts a child, that child briefly shares this directory's lock
         // until it execs, so a lock refusal here is retried.
-        let call = |input: &str| loop {
-            let reply = phyzome::cli::run(
-                [
-                    OsString::from(cmd),
-                    dir.join("p").into_os_string(),
-                    OsString::from(input),
-                ]
-                .into_iter(),
-            );
-            match &reply {
-                Err(e) if e.error.starts_with("cannot lock output parent") => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                _ => break reply,
-            }
+        let call = |input: &str| {
+            retry_while_locked(|| {
+                phyzome::cli::run(
+                    [
+                        OsString::from(cmd),
+                        dir.join("p").into_os_string(),
+                        OsString::from(input),
+                    ]
+                    .into_iter(),
+                )
+            })
         };
         let at_limit = format!("{TEMPO}{}", " ".repeat(128 * 1024 - TEMPO.len()));
         assert!(call(&at_limit).is_ok());
@@ -301,6 +367,31 @@ fn batch_count_and_input_byte_limits_are_preserved() {
             Ok(_) => panic!("{cmd} accepted more than 128 KiB"),
         }
     }
+}
+
+#[test]
+fn lock_retry_gives_up_after_the_cap_names_tries_exceeded() {
+    let calls = std::cell::Cell::new(0u32);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        retry_while_locked(|| -> Result<(), phyzome::cli::Failure> {
+            calls.set(calls.get() + 1);
+            Err("cannot lock output parent: x".to_string().into())
+        })
+    }));
+    let panic = match result {
+        Ok(_) => panic!("a lock that is never released must panic, not hang"),
+        Err(panic) => panic,
+    };
+    let message = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_default();
+    assert!(
+        message.contains("cannot lock output parent") && message.contains("200 tries"),
+        "{message}"
+    );
+    assert_eq!(calls.get(), LOCK_RETRIES);
 }
 
 #[test]

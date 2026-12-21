@@ -794,7 +794,12 @@ impl Walk<'_> {
     }
 
     /// Choose the branch by a property every branch fixes with `const` (the
-    /// op, the param), else by type; report against that branch.
+    /// op, the param), else by type; report against that branch. A branch
+    /// with a shape of its own, keeping no such property at all (`set`'s
+    /// `values` form has no `param`), is tried instead by the one property
+    /// only it declares; a wrong value for the key is only "unknown
+    /// variant" when no such branch even has a place for the key (one that
+    /// does falls through to the plain type-based choice below).
     fn one_of(&self, branches: &[Value], v: &Value, path: &mut Vec<Seg>, out: &mut Vec<Finding>) {
         let resolved: Vec<&Value> = branches.iter().map(|b| self.resolve(b)).collect();
         let tag = |b: &Value, key: &str| {
@@ -805,33 +810,53 @@ impl Walk<'_> {
         };
         if let Some(map) = v.as_object() {
             let keys = resolved[0].get("properties").and_then(Value::as_object);
-            // A key every branch fixes, to values that tell the branches apart.
+            // Two passes: first a key every branch fixes to a distinct
+            // const (the 0.6.1 rule — a fully-tagged `oneOf` always takes
+            // this path, whatever else its branches happen to fix); only
+            // if there is none, fall back to a key only some branches fix
+            // (for a partially-tagged `oneOf`, left for the untagged
+            // check below to decide whether the rest can still apply).
             let key = keys.and_then(|k| {
-                k.keys()
-                    .find(|key| {
-                        let tags: Option<Vec<Value>> =
-                            resolved.iter().map(|b| tag(b, key)).collect();
-                        tags.is_some_and(|t| dedup(t).len() > 1)
-                    })
-                    .cloned()
-            });
-            if let Some(key) = key {
-                let allowed: Vec<Value> = resolved.iter().filter_map(|b| tag(b, &key)).collect();
-                let Some(got) = map.get(&key) else {
-                    let text = format!(
-                        "{}missing field `{key}`; allowed values: {}",
-                        prefix(path),
-                        list_values(&dedup(allowed))
-                    );
-                    return self.found(out, path, text, true);
+                let find = |require_all: bool| {
+                    k.keys()
+                        .find(|key| {
+                            let tags: Vec<Value> =
+                                resolved.iter().filter_map(|b| tag(b, key)).collect();
+                            (!require_all || tags.len() == resolved.len()) && dedup(tags).len() > 1
+                        })
+                        .cloned()
                 };
-                return match resolved
+                find(true).or_else(|| find(false))
+            });
+            if let Some(key) = &key {
+                let tagged: Vec<(usize, Value)> = resolved
                     .iter()
-                    .find(|b| tag(b, &key).is_some_and(|c| same(&c, got)))
-                {
-                    Some(branch) => self.walk(branch, v, path, out),
-                    None => {
-                        path.push(Seg::Key(key));
+                    .enumerate()
+                    .filter_map(|(i, b)| tag(b, key).map(|c| (i, c)))
+                    .collect();
+                let untagged: Vec<&Value> = resolved
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(i, _)| !tagged.iter().any(|(j, _)| j == i))
+                    .map(|(_, b)| b)
+                    .collect();
+                if let Some(got) = map.get(key) {
+                    if let Some((i, _)) = tagged.iter().find(|(_, c)| same(c, got)) {
+                        return self.walk(resolved[*i], v, path, out);
+                    }
+                    // An untagged branch that declares this key itself
+                    // (without fixing it to a const) can still accept the
+                    // value; only call it an unknown variant when no
+                    // untagged branch even has a place for it.
+                    let declared = untagged.iter().any(|b| {
+                        b.get("properties")
+                            .and_then(|p| p.get(key.as_str()))
+                            .is_some()
+                    });
+                    if !declared {
+                        let allowed: Vec<Value> = tagged.into_iter().map(|(_, c)| c).collect();
+                        path.push(Seg::Key(key.clone()));
                         let text = format!(
                             "{}unknown variant {}; allowed: {}",
                             prefix(path),
@@ -840,8 +865,19 @@ impl Walk<'_> {
                         );
                         self.found(out, path, text, true);
                         path.pop();
+                        return;
                     }
-                };
+                } else if tagged.len() == resolved.len() {
+                    let allowed: Vec<Value> = tagged.into_iter().map(|(_, c)| c).collect();
+                    let text = format!(
+                        "{}missing field `{key}`; allowed values: {}",
+                        prefix(path),
+                        list_values(&dedup(allowed))
+                    );
+                    return self.found(out, path, text, true);
+                } else if let [one] = untagged[..] {
+                    return self.walk(one, v, path, out);
+                }
             }
         }
         let fits: Vec<&Value> = resolved
@@ -1009,6 +1045,155 @@ mod tests {
     }
 
     use super::*;
+
+    /// `set`'s own `oneOf` (`src/schema.rs`, the `set` op) is the only
+    /// partially-tagged group in the schema: its single untagged branch
+    /// (`values`) declares no `param` property at all, so a `param` that
+    /// matches no tagged branch is unaffected by `one_of`'s narrowing and
+    /// still reads exactly as 0.6.1 did.
+    #[test]
+    fn set_param_unknown_variant_text_is_unchanged_from_0_6_1() {
+        let dummy = serde_json::from_str::<u8>("\"t\"").unwrap_err();
+        let text = explain(
+            "edit",
+            r#"{"op":"set","layer":"pad","param":"bogus","value":1}"#,
+            &dummy,
+        );
+        assert!(
+            text.ends_with(
+                "op 0 (set): param: unknown variant \"bogus\"; allowed: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\""
+            ),
+            "{text}"
+        );
+    }
+
+    /// `set` with neither `param` nor `values`: the key is absent, so
+    /// `one_of` falls to the single untagged branch (`values`) and reports
+    /// its own missing field, unaffected by this change.
+    #[test]
+    fn set_with_neither_param_nor_values_names_the_values_branch() {
+        let dummy = serde_json::from_str::<u8>("\"t\"").unwrap_err();
+        let text = explain("edit", r#"{"op":"set","layer":"pad"}"#, &dummy);
+        assert!(
+            text.ends_with("op 0 (set): missing field `values`; required: op, layer, values"),
+            "{text}"
+        );
+    }
+
+    /// A malformed `values` (wrong type): the single untagged branch is
+    /// walked and reports the type mismatch on `values` itself.
+    #[test]
+    fn set_with_malformed_values_names_values() {
+        let dummy = serde_json::from_str::<u8>("\"t\"").unwrap_err();
+        let text = explain(
+            "edit",
+            r#"{"op":"set","layer":"pad","values":"nope"}"#,
+            &dummy,
+        );
+        assert!(
+            text.ends_with("op 0 (set): values must be an object, got string \"nope\""),
+            "{text}"
+        );
+    }
+
+    /// `one_of`'s branch choice, directly: a key present but matching no
+    /// tagged branch is only "unknown variant" when no untagged branch has
+    /// a place for it; one that does (even without fixing it to a const) is
+    /// tried instead, so a value it accepts is not refused at all.
+    #[test]
+    fn one_of_only_calls_a_key_unknown_when_no_untagged_branch_declares_it() {
+        use serde_json::json;
+        let walk = |text: &str| Walk {
+            defs: None,
+            order: Box::leak(Box::new(Scan::new(text))),
+        };
+        let tagged_only = [
+            json!({"type":"object","properties":{"op":{"const":"a"},"x":{"type":"number"}},"required":["op"]}),
+            json!({"type":"object","properties":{"op":{"const":"b"},"y":{"type":"string"}},"required":["op"]}),
+        ];
+        let with_untagged = [
+            tagged_only[0].clone(),
+            tagged_only[1].clone(),
+            json!({"type":"object","properties":{"op":{"type":"string"}}}),
+        ];
+        fn texts(out: &[Finding]) -> Vec<&str> {
+            out.iter().map(|f| f.text.as_str()).collect()
+        }
+        // Matching branch: walked normally regardless of the other branches.
+        let a = json!({"op":"a","x":"not a number"});
+        let mut out = vec![];
+        walk(&a.to_string()).one_of(&tagged_only, &a, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert!(
+            out[0].text.contains("x must be a number"),
+            "{:?}",
+            texts(&out)
+        );
+        // No untagged branch declares `op`: unmatched is still "unknown variant".
+        let c = json!({"op":"c"});
+        let mut out = vec![];
+        walk(&c.to_string()).one_of(&tagged_only, &c, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert!(
+            out[0]
+                .text
+                .contains("op: unknown variant \"c\"; allowed: \"a\", \"b\""),
+            "{:?}",
+            texts(&out)
+        );
+        // An untagged branch that declares `op` (without a const) is tried
+        // instead; it accepts any string, so the value is not refused.
+        let mut out = vec![];
+        walk(&c.to_string()).one_of(&with_untagged, &c, &mut vec![], &mut out);
+        assert!(out.is_empty(), "{:?}", texts(&out));
+    }
+
+    /// Every branch fixes `op`, but only two of the three also fix an
+    /// alphabetically earlier property (`kind`) to distinct consts. `op`
+    /// (fixed by all of them) must still be the key used to dispatch,
+    /// whatever else a key search finds first; without the two-pass
+    /// search this fails, since plain iteration order would try `kind`
+    /// before `op` and wrongly call it the discriminator.
+    #[test]
+    fn one_of_prefers_a_key_every_branch_fixes_over_an_earlier_partial_one() {
+        use serde_json::json;
+        let walk = |text: &str| Walk {
+            defs: None,
+            order: Box::leak(Box::new(Scan::new(text))),
+        };
+        let branches = [
+            json!({"type":"object","properties":{"kind":{"const":"x"},"op":{"const":"a"},"n":{"type":"number"}},"required":["op"]}),
+            json!({"type":"object","properties":{"kind":{"const":"y"},"op":{"const":"b"}},"required":["op"]}),
+            json!({"type":"object","properties":{"op":{"const":"c"}},"required":["op"]}),
+        ];
+        fn texts(out: &[Finding]) -> Vec<&str> {
+            out.iter().map(|f| f.text.as_str()).collect()
+        }
+        // Matches the first branch by `op`; its own finding (on `n`) is
+        // reported, not anything about `kind`.
+        let a = json!({"op":"a","kind":"x","n":"not a number"});
+        let mut out = vec![];
+        walk(&a.to_string()).one_of(&branches, &a, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert!(
+            out[0].text.contains("n must be a number"),
+            "{:?}",
+            texts(&out)
+        );
+        // An unknown `op` is reported against `op`, listing every `op`,
+        // not against `kind` (which the third branch does not even have).
+        let unknown = json!({"op":"z","kind":"x"});
+        let mut out = vec![];
+        walk(&unknown.to_string()).one_of(&branches, &unknown, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert!(
+            out[0]
+                .text
+                .contains("op: unknown variant \"z\"; allowed: \"a\", \"b\", \"c\""),
+            "{:?}",
+            texts(&out)
+        );
+    }
 
     #[test]
     fn the_scan_knows_input_order_spans_and_duplicates() {

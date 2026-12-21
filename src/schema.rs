@@ -30,7 +30,7 @@ pub(crate) const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// Every keyword the schemas use. Annotations (`title`, `description`,
 /// `default`, `examples`, `$comment`) never affect validity.
-pub(crate) const KEYWORDS: [&str; 27] = [
+pub(crate) const KEYWORDS: [&str; 29] = [
     "$schema",
     "$defs",
     "$ref",
@@ -46,8 +46,10 @@ pub(crate) const KEYWORDS: [&str; 27] = [
     "required",
     "additionalProperties",
     "items",
+    "prefixItems",
     "minItems",
     "maxItems",
+    "uniqueItems",
     "minProperties",
     "maxProperties",
     "minimum",
@@ -326,6 +328,33 @@ fn defs() -> Map<String, Value> {
                 ],
                 &["beat", "len", "key", "vel"],
             ),
+            "notes on the same key of one layer may not overlap",
+        ),
+    );
+    def(
+        "note_row",
+        cross(
+            json!({
+                "type": "array",
+                "prefixItems": [
+                    cross(
+                        num(0., model::MAX_BEATS),
+                        "before the score's (or motif's) beats",
+                    ),
+                    cross(
+                        with(above(0.), "maximum", model::MAX_BEATS),
+                        "at least one MIDI tick (1/480 beat) once start and end round to ticks; beat + len at most the beats",
+                    ),
+                    doc(
+                        json!({"oneOf": [int(0, 127), with(list(int(0, 127), 1, None), "uniqueItems", true)]}),
+                        "a single MIDI key, or a chord: a nonempty array of distinct keys (each 0..=127), sharing this row's beat, len and vel",
+                    ),
+                    int(1, 127),
+                ],
+                "items": false,
+                "minItems": 4,
+                "maxItems": 4,
+            }),
             "notes on the same key of one layer may not overlap",
         ),
     );
@@ -1124,6 +1153,9 @@ fn edit_op() -> Value {
     let delta = |name: &'static str, what: &str| (name, cross(dflt(int(-128, 127), 0), what));
     // `set`: one branch per param, so each value has its own type and range.
     let mut set = vec![];
+    // One property per param (`voice` excluded: it resets the patch and
+    // must stay its own op), reused for the `values` branch below.
+    let mut values_props: Vec<(&str, Value)> = vec![];
     for (group, needs) in [
         (&edit::SET_LAYER[..], None),
         (
@@ -1160,6 +1192,23 @@ fn edit_op() -> Value {
                 }
                 p => limits(model::DRUM_LIMITS, p),
             };
+            if param != "voice" {
+                let entry = match relative_set(param) {
+                    Some(rule) => json!({"oneOf": [value.clone(),
+                        doc(object(vec![("by", cross(number(), rule))], &["by"]), rule)]}),
+                    None => value.clone(),
+                };
+                // A synth or drum param inside `values` still needs the
+                // right voice; the single-param branches carry that need on
+                // their own `layer` property (its own example already uses
+                // the right voice), but `values` has no room for a note per
+                // entry, so it goes here instead.
+                let entry = match needs {
+                    Some(text) => cross(entry, text),
+                    None => entry,
+                };
+                values_props.push((param, entry));
+            }
             let target = match needs {
                 Some(text) => ("layer", id(text)),
                 None => layer(),
@@ -1176,6 +1225,23 @@ fn edit_op() -> Value {
             set.push(branch);
         }
     }
+    set.push(op(
+        "set",
+        vec![
+            layer(),
+            (
+                "values",
+                doc(
+                    cross(
+                        with(object(values_props, &[]), "minProperties", 1),
+                        "not both gain and gain_db",
+                    ),
+                    "Several parameters of this layer in one op: each entry is what value would be for that param, or {\"by\": number} where a relative form exists.",
+                ),
+            ),
+        ],
+        &["layer", "values"],
+    ));
     let set = json!({"type": "object", "properties": {"op": {"const": "set"}}, "required": ["op"],
                      "oneOf": set});
     let mut add = layer_spec_props();
@@ -1228,6 +1294,14 @@ fn edit_op() -> Value {
             "insert",
             vec![layer(), ("note", rf("note"))],
             &["layer", "note"],
+        ),
+        op(
+            "notes",
+            vec![
+                layer(),
+                ("rows", list(rf("note_row"), 1, Some(edit::MAX_NOTE_ROWS))),
+            ],
+            &["layer", "rows"],
         ),
         op(
             "modify",
@@ -2877,7 +2951,15 @@ const MEANINGS: &[(&str, &str)] = &[
         "The setting to change; each param has its own value type and range.",
     ),
     ("set.value", "The new value of the setting."),
+    (
+        "set.values",
+        "Several settings of this layer at once, applied in the order written; all or nothing with the op.",
+    ),
     ("insert.note", "The note to append to the layer's notes."),
+    (
+        "notes.rows",
+        "Several notes to append in one op: each row [beat, len, key, vel], key a single MIDI key or a chord (a nonempty array of distinct keys), appended in row order, a chord's notes in key order.",
+    ),
     ("modify.note", "The note that replaces the one at index."),
     (
         "index",
@@ -3240,6 +3322,11 @@ fn describe_fields(schema: &mut Value, context: &str) {
             describe_fields(sub, &context);
         }
     }
+    if let Some(Value::Array(prefix)) = map.get_mut("prefixItems") {
+        for sub in prefix {
+            describe_fields(sub, &context);
+        }
+    }
     for key in ["oneOf", "allOf"] {
         if let Some(Value::Array(subs)) = map.get_mut(key) {
             for sub in subs {
@@ -3407,18 +3494,36 @@ mod tests {
         sorted.sort();
         assert_eq!(listed(&error), sorted);
         for (i, name) in names.iter().enumerate() {
-            // The gain_db branch includes both absolute and relative fields.
-            let pointer = if name == "set" {
-                let j = ops[i]["oneOf"]
-                    .as_array()
-                    .unwrap()
+            if name == "set" {
+                // `Edit::Set` carries the fields of both its single-param
+                // branches (gain_db has both the absolute and relative
+                // ones) and its `values` branch (several params at once):
+                // union the two before comparing with what serde accepts.
+                let branches = ops[i]["oneOf"].as_array().unwrap();
+                let j = branches
                     .iter()
                     .position(|b| b["properties"]["param"]["const"] == "gain_db")
                     .unwrap();
-                format!("/$defs/edit_op/oneOf/{i}/oneOf/{j}")
-            } else {
-                format!("/$defs/edit_op/oneOf/{i}")
-            };
+                let k = branches
+                    .iter()
+                    .position(|b| b["properties"].get("values").is_some())
+                    .unwrap();
+                let mut schema =
+                    schema_fields("edit", &format!("/$defs/edit_op/oneOf/{i}/oneOf/{j}"));
+                schema.extend(schema_fields(
+                    "edit",
+                    &format!("/$defs/edit_op/oneOf/{i}/oneOf/{k}"),
+                ));
+                schema.sort();
+                schema.dedup();
+                schema.retain(|f| f != "op");
+                assert_eq!(
+                    check::serde_fields::<edit::Edit>(json!({"op": name})),
+                    schema
+                );
+                continue;
+            }
+            let pointer = format!("/$defs/edit_op/oneOf/{i}");
             assert_fields::<edit::Edit>("edit", &pointer, json!({"op": name}));
         }
     }
@@ -3537,7 +3642,7 @@ mod tests {
         );
         assert_eq!(
             say("edit", r#"{"op":"sett"}"#),
-            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\", \"harmony\""
+            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\", \"harmony\""
         );
         assert_eq!(
             say(

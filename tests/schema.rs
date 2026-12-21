@@ -204,10 +204,33 @@ impl<'a> Schema<'a> {
             {
                 return false;
             }
-            if let Some(item) = s.get("items")
-                && !items.iter().all(|x| self.valid(x, item))
+            let prefix = s.get("prefixItems").and_then(Value::as_array);
+            let fixed = prefix.map_or(0, Vec::len);
+            if let Some(prefix) = prefix
+                && !items.iter().zip(prefix).all(|(x, p)| self.valid(x, p))
             {
                 return false;
+            }
+            match s.get("items") {
+                // A positional tuple (used with `prefixItems`): no item
+                // beyond the fixed ones is allowed.
+                Some(Value::Bool(false)) if items.len() > fixed => return false,
+                Some(Value::Bool(_)) => {}
+                Some(item)
+                    if !items[fixed.min(items.len())..]
+                        .iter()
+                        .all(|x| self.valid(x, item)) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+            if s.get("uniqueItems") == Some(&Value::Bool(true)) {
+                for (i, x) in items.iter().enumerate() {
+                    if items[..i].iter().any(|y| same(x, y)) {
+                        return false;
+                    }
+                }
             }
         }
         if let Some(map) = v.as_object() {
@@ -566,7 +589,9 @@ impl<'a> Generator<'a> {
                 more.resize(hi as usize + 1, items.last().unwrap().clone());
                 self.add(path, Some(json!(more)), "items", "reject", &ctx, &f);
             }
-            if let Some(item) = parts.iter().find_map(|p| p.get("items")) {
+            if let Some(item) = parts.iter().find_map(|p| p.get("items"))
+                && !matches!(item, Value::Bool(_))
+            {
                 for (i, x) in items.iter().enumerate() {
                     if i > 0 && !x.is_object() && !x.is_array() {
                         break;
@@ -574,6 +599,20 @@ impl<'a> Generator<'a> {
                     let mut p = path.to_vec();
                     p.push(P::I(i));
                     self.walk(item, x, &p, &ctx);
+                }
+            }
+            // A positional tuple (`prefixItems`, closed with `items: false`,
+            // as a `notes` row): each slot has its own schema, so walk it
+            // like any other fixed field, by its own index.
+            if let Some(prefix) = parts
+                .iter()
+                .find_map(|p| p.get("prefixItems"))
+                .and_then(Value::as_array)
+            {
+                for (i, (sub, x)) in prefix.iter().zip(items).enumerate() {
+                    let mut p = path.to_vec();
+                    p.push(P::I(i));
+                    self.walk(sub, x, &p, &ctx);
                 }
             }
         }
@@ -1064,6 +1103,15 @@ fn wanted(case: &Case) -> Vec<Vec<String>> {
                 .filter_map(|k| bound(k))
                 .collect(),
         ),
+        // Most closed objects are a fixed set of struct fields, so serde's
+        // own "unknown field" wording names the mistake; inside `set`'s
+        // `values` object the keys are param names read at runtime, so its
+        // own refusal (reusing the single-param form's "unknown parameter")
+        // says it instead. Scoped to `values` itself: everywhere else the
+        // single "unknown field" phrase stays required.
+        "extra" if m.path.iter().any(|p| matches!(p, P::K(k) if k == "values")) => {
+            tokens.push(vec!["unknown field".into(), "unknown parameter".into()]);
+        }
         "extra" => tokens.push(vec!["unknown field".into()]),
         _ => {}
     }
@@ -1128,6 +1176,126 @@ fn set_schema_accepts_exactly_one_amount() {
         op.as_object_mut().unwrap().remove("by");
         assert!(s.valid(&op, doc));
     }
+}
+
+#[test]
+fn set_values_schema_covers_every_eligible_param_and_excludes_voice() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let b = Bin {
+        cache: dir.join("cache"),
+    };
+    fs::create_dir(&b.cache).unwrap();
+    let params = b.ok(dir, &["params"]);
+    let names: Vec<String> = ["layer", "synth", "drum"]
+        .iter()
+        .flat_map(|g| {
+            params["set"][g]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+        })
+        .filter(|n| n != "voice")
+        .collect();
+    assert_eq!(names.len(), 24, "{names:?}");
+
+    let edit = b.ok(dir, &["schema", "edit"]);
+    let doc = &edit["schema"];
+    let s = Schema { doc };
+    let base = json!({"op": "set", "layer": "pad"});
+
+    // `voice` is refused inside `values`, even alone.
+    let mut voice = base.clone();
+    voice["values"] = json!({"voice": "pad"});
+    assert!(!s.valid(&voice, doc), "{voice}");
+
+    // An empty object and a non-object are both refused.
+    let mut empty = base.clone();
+    empty["values"] = json!({});
+    assert!(!s.valid(&empty, doc), "{empty}");
+    let mut not_object = base.clone();
+    not_object["values"] = json!([1]);
+    assert!(!s.valid(&not_object, doc), "{not_object}");
+
+    // `param`, `value` or `by` beside `values` is refused.
+    for extra in [
+        json!({"param": "tone"}),
+        json!({"value": 0.3}),
+        json!({"by": 0.1}),
+    ] {
+        let mut op = base.clone();
+        op["values"] = json!({"tone": 0.3});
+        for (k, v) in extra.as_object().unwrap() {
+            op[k] = v.clone();
+        }
+        assert!(!s.valid(&op, doc), "{op}");
+    }
+
+    let set_branches = doc["$defs"]["edit_op"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| {
+            b["oneOf"].as_array().is_some_and(|set| {
+                set.iter()
+                    .any(|branch| branch["properties"].get("values").is_some())
+            })
+        })
+        .unwrap()["oneOf"]
+        .as_array()
+        .unwrap()
+        .clone();
+
+    for name in &names {
+        let mut op = base.clone();
+        // Every eligible param accepts the single-param branch's own value
+        // as one entry. `gain_db` and `bass_mono_hz` have their own
+        // non-plain-range shape (a string alternative, a zero-or-range
+        // alternative); every other eligible param is a plain number,
+        // boolean or string enum.
+        let value = match name.as_str() {
+            "gain_db" => json!(1),
+            "bass_mono_hz" => json!(0),
+            _ => {
+                let branch = set_branches
+                    .iter()
+                    .find(|branch| branch["properties"]["param"]["const"] == *name)
+                    .unwrap();
+                let v = &branch["properties"]["value"];
+                if let Some(e) = v.get("enum").and_then(Value::as_array) {
+                    e[0].clone()
+                } else if v.get("type").and_then(Value::as_str) == Some("boolean") {
+                    json!(true)
+                } else {
+                    let min = v.get("minimum").and_then(Value::as_f64).unwrap();
+                    let max = v.get("maximum").and_then(Value::as_f64).unwrap();
+                    json!((min + max) / 2.)
+                }
+            }
+        };
+        op["values"] = json!({name.as_str(): value});
+        assert!(s.valid(&op, doc), "{name}: {op}");
+    }
+
+    // `gain` and `gain_db` together is a cross-field rule the binary
+    // enforces (tested on the binary in tests/relative_set.rs); the schema
+    // itself, like every other cross-field rule, allows both as properties.
+    let mut both = base.clone();
+    both["values"] = json!({"gain": 0.5, "gain_db": 1});
+    assert!(s.valid(&both, doc), "{both}");
+
+    // `by` works for the two relative params, and is refused for one
+    // without a relative form.
+    let mut by_tone = base.clone();
+    by_tone["values"] = json!({"tone": {"by": 0.1}});
+    assert!(s.valid(&by_tone, doc), "{by_tone}");
+    let mut by_pan = base.clone();
+    by_pan["values"] = json!({"pan": {"by": 0.1}});
+    assert!(!s.valid(&by_pan, doc), "{by_pan}");
+    let mut by_extra = base.clone();
+    by_extra["values"] = json!({"tone": {"by": 0.1, "surprise": 1}});
+    assert!(!s.valid(&by_extra, doc), "{by_extra}");
 }
 
 #[test]

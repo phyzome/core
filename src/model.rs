@@ -946,7 +946,7 @@ impl Project {
 
 impl Layer {
     /// Return the layer's gate budget in MIDI ticks, using the export endpoints.
-    fn validate(&self, beats: f64) -> Result<u64, String> {
+    pub(crate) fn validate(&self, beats: f64) -> Result<u64, String> {
         if !VOICES.contains(&self.voice.as_str()) {
             return Err(format!(
                 "voice: unknown voice: {:?}; allowed: {}",
@@ -1029,37 +1029,74 @@ impl Layer {
     }
 }
 
+/// The positional slot of a note a problem belongs to (`beat`, `len`, `key`
+/// or `vel`), so a caller with its own naming for a note (the `notes` op
+/// names a row, not a list index) can still point at the right one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slot {
+    Beat,
+    Len,
+    Key,
+    Vel,
+}
+
+/// `note`'s own problem, if any, independent of every other note: the slot
+/// it belongs to and the words. Shared by `validate_notes` (labelled
+/// `notes[i]`) and the `notes` op (labelled by row), so both read the same
+/// way a single `insert` of the same note would.
+pub(crate) fn note_problem(note: &Note, beats: f64) -> Option<(Slot, String)> {
+    if !(0.0..beats).contains(&note.beat) {
+        return Some((
+            Slot::Beat,
+            format!(
+                "beat must be in 0..{beats} (from 0, before the end at beat {beats}), got {}",
+                note.beat
+            ),
+        ));
+    }
+    if note.key > 127 {
+        return Some((
+            Slot::Key,
+            format!("key must be in 0..=127, got {}", note.key),
+        ));
+    }
+    if !(1..=127).contains(&note.vel) {
+        return Some((
+            Slot::Vel,
+            format!("vel must be in 1..=127, got {}", note.vel),
+        ));
+    }
+    let end = note.beat + note.len;
+    let (on, off) = (tick(note.beat), tick(end));
+    if !end.is_finite() || end > beats + 1e-9 || off > tick(beats) {
+        return Some((
+            Slot::Len,
+            format!(
+                "the note ends at beat {end} (beat + len), after the score's end at beat {beats}; shorten len or lengthen the score"
+            ),
+        ));
+    }
+    if note.len + 4. * f64::EPSILON * end < 0.5 / f64::from(PPQ) || off <= on {
+        return Some((
+            Slot::Len,
+            format!(
+                "len must be at least one MIDI tick (1/{PPQ} beat) once start and end are rounded to ticks, got {}",
+                note.len
+            ),
+        ));
+    }
+    None
+}
+
 pub(crate) fn validate_notes(notes: &[Note], beats: f64) -> Result<u64, String> {
     // Preserve note indexes for editing; only sort a private list for MIDI pairing.
     let mut spans = Vec::with_capacity(notes.len());
     let mut held_ticks = 0u64;
     for (i, note) in notes.iter().enumerate() {
-        let end = note.beat + note.len;
-        let (on, off) = (tick(note.beat), tick(end));
-        let bad = |why: String| Err(format!("invalid note {i} (notes[{i}]): {why}"));
-        if !(0.0..beats).contains(&note.beat) {
-            return bad(format!(
-                "beat must be in 0..{beats} (from 0, before the end at beat {beats}), got {}",
-                note.beat
-            ));
+        if let Some((_, why)) = note_problem(note, beats) {
+            return Err(format!("invalid note {i} (notes[{i}]): {why}"));
         }
-        if note.key > 127 {
-            return bad(format!("key must be in 0..=127, got {}", note.key));
-        }
-        if !(1..=127).contains(&note.vel) {
-            return bad(format!("vel must be in 1..=127, got {}", note.vel));
-        }
-        if !end.is_finite() || end > beats + 1e-9 || off > tick(beats) {
-            return bad(format!(
-                "the note ends at beat {end} (beat + len), after the score's end at beat {beats}; shorten len or lengthen the score"
-            ));
-        }
-        if note.len + 4. * f64::EPSILON * end < 0.5 / f64::from(PPQ) || off <= on {
-            return bad(format!(
-                "len must be at least one MIDI tick (1/{PPQ} beat) once start and end are rounded to ticks, got {}",
-                note.len
-            ));
-        }
+        let (on, off) = (tick(note.beat), tick(note.beat + note.len));
         held_ticks += u64::from(off - on);
         spans.push((note.key, on, off, i));
     }
