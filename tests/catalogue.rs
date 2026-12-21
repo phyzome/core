@@ -328,6 +328,25 @@ fn check_duck_clip_tempo(
     }
 }
 
+/// The patch fields a file omits at their default: voices and default.
+fn left_out(id: &str) -> Option<(Value, Value)> {
+    let synths = json!(["poly", "round", "velvet"]);
+    let drums = json!(["thump", "rim", "tick"]);
+    Some(match id {
+        "cutoff_hz" | "resonance" => (synths, json!("auto")),
+        "pulse_width" => (json!(["poly", "velvet"]), json!("auto")),
+        "filter_mode" => (synths, json!("low")),
+        "osc_wave" => (synths, json!("default")),
+        "lfo2_hz" => (synths, json!(1.0)),
+        "lfo2_depth" => (synths, json!(0.0)),
+        "lfo2_wave" => (synths, json!("sine")),
+        "lfo2_target" => (synths, json!("filter")),
+        "sweep_semitones" => (drums, json!(0.0)),
+        "sweep_ms" => (drums, json!(60.0)),
+        _ => return None,
+    })
+}
+
 #[test]
 fn every_wire_control_has_one_complete_row() {
     let tmp = tempfile::tempdir().unwrap();
@@ -366,7 +385,8 @@ fn every_wire_control_has_one_complete_row() {
         strike damping noise body decay_ms tune_semitones gain pan width delay_send room_send chorus_send
         delay_ms delay_feedback delay_hz room_decay room_damping eq_db eq_hz eq_q comp_mix threshold_db
         ratio comp_attack_ms comp_release_ms makeup_db color noise_lowpass_hz noise_highpass_hz
-        mod_ratio am_depth ring_mix fm_index".split_whitespace().collect();
+        mod_ratio am_depth ring_mix fm_index crush fold clip ping_pong delay_sync_beats noise_resonance
+        pulse_width".split_whitespace().collect();
     for id in ["de_ess_db", "ceiling_dbtp"] {
         let row = rows.remove(&("voice_processing", id)).unwrap();
         assert_eq!(row["voices"], json!(["audio"]));
@@ -384,6 +404,15 @@ fn every_wire_control_has_one_complete_row() {
         assert_eq!(row["max"], field["maximum"]);
         assert_eq!(row["max_modes"], defs["resonators"]["maxItems"]);
         assert_eq!(row["min_modes"], defs["resonators"]["minItems"]);
+    }
+    let key = rows.remove(&("resonators", "resonator_key")).unwrap();
+    assert_eq!(key["voices"], json!(["thump", "rim", "tick"]));
+    assert_eq!(key["default"], "absent");
+    let op = branch(&defs["edit_op"], "op", "resonators");
+    for schema in [op, &project_schema["schema"]["$defs"]["layer"]] {
+        let field = &schema["properties"]["resonator_key"];
+        assert_eq!(key["min"], field["minimum"]);
+        assert_eq!(key["max"], field["maximum"]);
     }
     for id in ["seed", "color"] {
         let row = rows.remove(&("continuous", id)).unwrap();
@@ -475,7 +504,10 @@ fn every_wire_control_has_one_complete_row() {
     let fields: BTreeSet<_> =
         "stable legato glide_ms decay_ms sustain filter_attack_ms filter_decay_ms
         filter_sustain filter_release_ms filter_octaves drift scoop stack
-        gear_num gear_den gear_phase gear_mix"
+        gear_num gear_den gear_phase gear_mix mod_attack_ms mod_decay_ms mod_sustain mod_release_ms
+        mod_pitch_semitones mod_cutoff_octaves mod_resonance mod_fm_index mod_level_db fm_index
+        mod_filter cutoff_tracking vel_cutoff_octaves vel_fm_index vel_mod_amount noise_level
+        noise_attack_ms noise_decay_ms"
             .split_whitespace()
             .collect();
     for inventory in [&params["performance"], &defs["performance"]["properties"]] {
@@ -632,6 +664,11 @@ fn every_wire_control_has_one_complete_row() {
                 let default = &row["default"];
                 assert_eq!(default.get(voice).unwrap_or(default), value, "{voice}.{id}");
             }
+        } else if let Some((on, default)) = left_out(id) {
+            // No voice's patch writes these, so the row alone says where
+            // they apply.
+            assert_eq!(row["voices"], on, "{id}");
+            assert_eq!(row["default"], default, "{id}");
         } else {
             assert_eq!(voices(&row["voices"]), all, "{id}");
             for (layer, decoded) in project["layers"]
@@ -685,7 +722,7 @@ fn control_edits_are_atomic_and_undoable() {
     let bad_edits = [
         json!({"op":"set","layer":"round","param":"pwm","value":1}),
         json!({"op":"set","layer":"velvet","param":"pwm","value":1.01}),
-        json!({"op":"set","layer":"velvet","param":"lfo_wave","value":"square"}),
+        json!({"op":"set","layer":"velvet","param":"lfo_wave","value":"saw"}),
         json!({"op":"lane","layer":"velvet","lane":lane["lane"]}),
         json!({"op":"lane","layer":"thump","lane":{"param":"decay_ms","points":[{"beat":0,"value":601}]}}),
         json!({"op":"performance","layer":"velvet","performance":{"decay_ms":5001}}),

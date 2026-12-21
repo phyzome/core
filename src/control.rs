@@ -46,13 +46,15 @@ macro_rules! performance_fields {
 
         impl Performance {
             pub(crate) fn catalog() -> Value {
-                json!({
+                let mut fields = json!({
                     "stable": {"default":false,"voices":crate::model::VOICES.iter().filter(|&&v| v != "audio").collect::<Vec<_>>()},
                     "legato": {"default":false,"voices":ANALOG},
-                    $(stringify!($name): {
-                        "min":$min,"max":$max,"default":$default,"unit":$unit,"scale":$scale,"voices":$voices
-                    },)+
-                })
+                });
+                // One insert each: a single literal outgrows the macro recursion limit.
+                $(fields[stringify!($name)] = json!({
+                    "min":$min,"max":$max,"default":$default,"unit":$unit,"scale":$scale,"voices":$voices
+                });)+
+                fields
             }
             fn validate(self, voice: &str) -> Result<(), String> {
                 if self.legato && !ANALOG.contains(&voice) {
@@ -97,6 +99,24 @@ performance_fields! {
     gear_den: u8, 1, 16, 1, "integer", "linear", ANALOG;
     gear_phase: f64, 0., 1., 0., "cycles", "linear", ANALOG;
     gear_mix: f64, 0., 1., 0., "fraction", "linear", ANALOG;
+    mod_attack_ms: f64, 1., 2500., 10., "ms", "log", ANALOG;
+    mod_decay_ms: f64, 1., 5000., 300., "ms", "log", ANALOG;
+    mod_sustain: f64, 0., 1., 0., "fraction", "linear", ANALOG;
+    mod_release_ms: f64, 10., 3000., 200., "ms", "log", ANALOG;
+    mod_pitch_semitones: f64, -12., 12., 0., "semitones", "linear", ANALOG;
+    mod_cutoff_octaves: f64, -5., 5., 0., "octaves", "linear", ANALOG;
+    mod_resonance: f64, -1., 1., 0., "fraction", "linear", ANALOG;
+    mod_fm_index: f64, -2., 2., 0., "rad", "linear", ANALOG;
+    mod_level_db: f64, -24., 24., 0., "dB", "linear", ANALOG;
+    fm_index: f64, 0., 2., 0., "rad", "linear", ANALOG;
+    mod_filter: f64, 0., 1., 0., "fraction", "linear", ANALOG;
+    cutoff_tracking: f64, 0., 2., 0., "factor", "linear", ANALOG;
+    vel_cutoff_octaves: f64, -5., 5., 0., "octaves", "linear", ANALOG;
+    vel_fm_index: f64, -2., 2., 0., "rad", "linear", ANALOG;
+    vel_mod_amount: f64, 0., 1., 0., "fraction", "linear", ANALOG;
+    noise_level: f64, 0., 1., 0., "fraction", "linear", ANALOG;
+    noise_attack_ms: f64, 1., 2500., 10., "ms", "log", ANALOG;
+    noise_decay_ms: f64, 1., 5000., 300., "ms", "log", ANALOG;
 }
 
 pub(crate) fn default_performance(p: &Option<Performance>) -> bool {

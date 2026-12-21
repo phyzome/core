@@ -146,6 +146,8 @@ fn every_held_control_changes_the_current_voice_only_from_the_edit() {
         for param in HELD {
             let (a, b) = match param {
                 Param::Thickness | Param::Pwm if name != "velvet" => continue,
+                // Declared only: no sound reads it yet.
+                Param::PulseWidth => continue,
                 Param::DetuneCents => (0., 30.),
                 Param::CutoffHz => (35., 16000.),
                 Param::LfoHz => (0.01, 12.),

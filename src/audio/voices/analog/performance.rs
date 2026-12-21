@@ -2,7 +2,7 @@
 use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, smooth};
 use crate::control::{Cursor, Param};
 
-pub(in crate::audio::voices) const HELD: [Param; 14] = [
+pub(in crate::audio::voices) const HELD: [Param; 15] = [
     Param::ModRatio,
     Param::AmDepth,
     Param::RingMix,
@@ -17,6 +17,7 @@ pub(in crate::audio::voices) const HELD: [Param; 14] = [
     Param::Pwm,
     Param::CutoffHz,
     Param::Resonance,
+    Param::PulseWidth,
 ];
 
 // Only analog voices have one, and only settings that must be followed frame by

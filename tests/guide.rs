@@ -339,7 +339,11 @@ impl Catalog {
             for v in voices {
                 e.insert(v.clone(), (lo, hi));
             }
-            c.control_words.insert(name.to_string());
+            // The `clip` lane shares its name with an audio clip, which
+            // the guides write about in plain prose.
+            if name != "clip" {
+                c.control_words.insert(name.to_string());
+            }
         };
         for p in params["params"].as_array().unwrap() {
             let voices: Vec<String> = p["voices"]

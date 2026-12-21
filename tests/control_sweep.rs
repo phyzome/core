@@ -47,6 +47,10 @@ fn edit(op: &str, id: &str, voice: &str, value: &Value, asset: &Value) -> Value 
     let points = json!([{"beat":0,"value":value}]);
     let mut request = match op {
         "voice_processing" => json!({"settings":{(id):value}}),
+        "resonators" if id == "resonator_key" => {
+            json!({"resonator_key": value,
+                "modes":[{"frequency_hz":220,"amplitude":0.5,"decay_ms":300}]})
+        }
         "resonators" => {
             let mut mode = json!({"frequency_hz":220,"amplitude":0.5,"decay_ms":300});
             mode[id] = value.clone();
@@ -125,6 +129,9 @@ fn unavailable(op: &str, id: &str, voice: &str, group: &Value) -> String {
         "set" if matches!(voice, "poly" | "round") && matches!(id, "pwm" | "thickness") => {
             "thickness and pwm require velvet".into()
         }
+        "set" if voice == "round" && id == "pulse_width" => {
+            "pulse_width requires poly or velvet".into()
+        }
         "set" if group == "synth" => format!("{id} expected a poly, round or velvet voice"),
         "set" if group == "drum" => format!("{id} expected a thump, rim or tick voice"),
         "performance" if voice == "audio" => "no notes, instrument patch or performance".into(),
@@ -139,6 +146,7 @@ fn unavailable(op: &str, id: &str, voice: &str, group: &Value) -> String {
 
 fn domain_error(op: &str, id: &str) -> String {
     match (op, id) {
+        ("resonators", "resonator_key") => "resonator_key must be in".into(),
         ("resonators", _) => format!("resonators[0].{id} must be in"),
         ("voice_processing", _) => format!("voice_processing.{id} must be in"),
         ("continuous", "color") => "settings.color".into(),
@@ -162,7 +170,10 @@ fn domain_error(op: &str, id: &str) -> String {
         ("performance", _) => format!("performance.{id} must be in"),
         ("set", "voice") => "voice: unknown voice".into(),
         ("set", "mute") => "mute expected boolean".into(),
-        ("set", "lfo_wave" | "lfo_target") => format!("{id} expected a string, one of"),
+        (
+            "set",
+            "lfo_wave" | "lfo_target" | "lfo2_wave" | "lfo2_target" | "filter_mode" | "osc_wave",
+        ) => format!("{id} expected a string, one of"),
         ("set", "gain_db") => "gain_db expected a number in".into(),
         ("set", "bass_mono_hz") => "bass_mono_hz (or 0 to disable) must be in".into(),
         ("set", _) => format!("{id} must be in"),
@@ -310,6 +321,11 @@ fn sweep(dir: &Path, voice: &str, asset: &Value, row: &Value, accepted: &mut Vec
     if let Some(off) = row.get("off") {
         valid.push(off.clone());
     }
+    // Round has no pulse wave for an LFO to move.
+    if voice == "round" && matches!(id, "lfo_target" | "lfo2_target") {
+        valid.retain(|v| v != "pulse_width");
+        probe(&json!("pulse_width"), Some("requires poly or velvet"));
+    }
     for value in valid {
         accepted.push(edit(op, id, voice, &value, asset));
         if op == "set" && id == "voice" {
@@ -437,7 +453,7 @@ fn every_control_domain_and_voice_is_enforced_by_edit() {
     let params = cli(tmp.path(), &["params"], true);
     let rows = params["controls"].as_array().unwrap();
     let voices = params["voices"].as_array().unwrap();
-    assert_eq!(rows.len(), 113);
+    assert_eq!(rows.len(), 150);
     assert_eq!(voices.len(), 14);
     for voice in voices {
         let dir = tempfile::tempdir_in(tmp.path()).unwrap();

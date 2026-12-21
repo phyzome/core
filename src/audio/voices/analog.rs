@@ -209,6 +209,11 @@ impl Controls {
                 self.pitch_ratio = 1.;
                 self.sweep = (value * 1.65).exp2();
             }
+            // Declared only: these targets sound as if the LFO were off.
+            Target::Level | Target::Pan | Target::PulseWidth => {
+                self.pitch_ratio = 1.;
+                self.sweep = 1.;
+            }
         }
     }
 }
@@ -218,6 +223,8 @@ fn wave(shape: Wave, p: f32) -> f32 {
     match shape {
         Wave::Sine => (TAU * p).sin(),
         Wave::Triangle => 1. - 4. * (p - 0.5).abs(),
+        // Declared only: these shapes sound as if the LFO were off.
+        Wave::Square | Wave::SampleHold | Wave::SmoothRandom => 0.,
     }
 }
 

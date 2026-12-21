@@ -58,6 +58,7 @@ pub(super) fn perform(audio: &mut [Stereo], cc: &[f32], layer: &Layer, beat: f64
                 body: get(Param::Body, base.body),
                 decay_ms: get(Param::DecayMs, base.decay_ms),
                 tune_semitones: get(Param::TuneSemitones, base.tune_semitones),
+                ..base
             };
         }
     }

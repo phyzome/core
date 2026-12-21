@@ -199,6 +199,8 @@ pub(crate) enum Edit {
         layer: String,
         #[serde(deserialize_with = "objects")]
         modes: Vec<model::Resonator>,
+        #[serde(default, deserialize_with = "model::present")]
+        resonator_key: Option<f64>,
     },
     ClearResonators {
         layer: String,
@@ -527,7 +529,7 @@ pub(crate) const VALUES_LAYER: [&str; 8] = [
     "space",
     "mute",
 ];
-pub(crate) const SET_SYNTH: [&str; 10] = [
+pub(crate) const SET_SYNTH: [&str; 19] = [
     "lfo_hz",
     "lfo_depth",
     "lfo_target",
@@ -538,14 +540,25 @@ pub(crate) const SET_SYNTH: [&str; 10] = [
     "release_ms",
     "thickness",
     "pwm",
+    "cutoff_hz",
+    "resonance",
+    "pulse_width",
+    "filter_mode",
+    "osc_wave",
+    "lfo2_hz",
+    "lfo2_depth",
+    "lfo2_wave",
+    "lfo2_target",
 ];
-pub(crate) const SET_DRUM: [&str; 6] = [
+pub(crate) const SET_DRUM: [&str; 8] = [
     "noise",
     "strike",
     "damping",
     "decay_ms",
     "tune_semitones",
     "body",
+    "sweep_semitones",
+    "sweep_ms",
 ];
 
 pub(crate) fn gain_db_limits() -> (f64, f64) {
@@ -707,6 +720,15 @@ fn apply_param(
             )
         })
     };
+    // `"auto"` removes an optional value; it is never stored.
+    let optional = || match value.as_f64() {
+        Some(n) => Ok(Some(n)),
+        None if value.as_str() == Some("auto") => Ok(None),
+        None => Err(format!(
+            "value: {shown} expected number or \"auto\", got {}",
+            crate::schema::kind(got)
+        )),
+    };
     // `param:` names the plain form's own field; `values` has no such
     // field, so it drops the prefix the way the unknown-parameter arm
     // below already does for the same reason.
@@ -769,12 +791,39 @@ fn apply_param(
         "release_ms" => patch?.release_ms = number()?,
         "thickness" => patch?.thickness = Some(number()?),
         "pwm" => patch?.pwm = Some(number()?),
+        "cutoff_hz" => patch?.cutoff_hz = optional()?,
+        "resonance" => patch?.resonance = optional()?,
+        "pulse_width" => patch?.pulse_width = optional()?,
+        "filter_mode" => {
+            let patch = patch?;
+            patch.filter_mode = serde_json::from_value(value.clone())
+                .map_err(|_| choice(&words(&model::FILTER_MODES)))?
+        }
+        "osc_wave" => {
+            let patch = patch?;
+            patch.osc_wave = serde_json::from_value(value.clone())
+                .map_err(|_| choice(&words(&model::OSC_WAVES)))?
+        }
+        "lfo2_hz" => patch?.lfo2_hz = number()?,
+        "lfo2_depth" => patch?.lfo2_depth = number()?,
+        "lfo2_wave" => {
+            let patch = patch?;
+            patch.lfo2_wave =
+                serde_json::from_value(value.clone()).map_err(|_| choice(&words(&model::WAVES)))?
+        }
+        "lfo2_target" => {
+            let patch = patch?;
+            patch.lfo2_target = serde_json::from_value(value.clone())
+                .map_err(|_| choice(&words(&model::TARGETS)))?
+        }
         "noise" => drum?.noise = number()?,
         "strike" => drum?.strike = number()?,
         "damping" => drum?.damping = number()?,
         "decay_ms" => drum?.decay_ms = number()?,
         "tune_semitones" => drum?.tune_semitones = number()?,
         "body" => drum?.body = number()?,
+        "sweep_semitones" => drum?.sweep_semitones = number()?,
+        "sweep_ms" => drum?.sweep_ms = number()?,
         _ => {
             // A note's fields are not layer settings: point at
             // the op that changes them.
@@ -1139,8 +1188,20 @@ impl Edit {
                 }
                 layer.voice_processing = None;
             }
-            Self::Resonators { layer, modes } => target(project, &layer)?.resonators = Some(modes),
-            Self::ClearResonators { layer } => target(project, &layer)?.resonators = None,
+            Self::Resonators {
+                layer,
+                modes,
+                resonator_key,
+            } => {
+                let layer = target(project, &layer)?;
+                layer.resonators = Some(modes);
+                layer.resonator_key = resonator_key;
+            }
+            Self::ClearResonators { layer } => {
+                let layer = target(project, &layer)?;
+                layer.resonators = None;
+                layer.resonator_key = None;
+            }
             Self::Continuous { layer, settings } => {
                 target(project, &layer)?.continuous = Some(settings)
             }

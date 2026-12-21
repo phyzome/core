@@ -8,6 +8,7 @@ enum Source {
     Lane,
     Gesture(String),
     Automation,
+    Performance,
 }
 
 pub(super) struct Target {
@@ -71,6 +72,9 @@ pub(super) fn targets(edit: &Edit) -> Vec<Target> {
             .map(|link| target(layer, Source::Gesture(gesture.id.clone()), link.param.id()))
             .collect(),
         Edit::Automation { layer, .. } => vec![target(layer, Source::Automation, "cc1")],
+        Edit::Performance { layer, performance } if performance.cutoff_tracking != 0. => {
+            vec![target(layer, Source::Performance, "cutoff_tracking")]
+        }
         _ => vec![],
     }
 }
@@ -92,6 +96,9 @@ fn fixed(l: &Layer, param: &str) -> Option<f64> {
         "lfo_depth" => l.synth?.lfo_depth,
         "thickness" => l.synth?.thickness?,
         "pwm" => l.synth?.pwm?,
+        "cutoff_hz" => l.synth?.cutoff_hz?,
+        "resonance" => l.synth?.resonance?,
+        "pulse_width" => l.synth?.pulse_width?,
         "noise" => l.drum?.noise,
         "strike" => l.drum?.strike,
         "body" => l.drum?.body,
@@ -121,6 +128,10 @@ impl Target {
         match &self.source {
             Source::Base => fixed(new, p).is_some_and(|v| Some(v) != old.and_then(|l| fixed(l, p))),
             Source::Automation => old.is_none_or(|l| l.automation != new.automation),
+            Source::Performance => {
+                let tracking = |l: &Layer| l.performance.map_or(0., |p| p.cutoff_tracking);
+                tracking(new) != 0. && old.map(tracking) != Some(tracking(new))
+            }
             Source::Lane => lane(new, p).is_some_and(|v| Some(v) != old.and_then(|l| lane(l, p))),
             Source::Gesture(id) => link(new, p).is_some_and(|(g, a)| {
                 g.id == *id
@@ -179,12 +190,13 @@ impl Changes {
                 if !t.changed(layer(before, &t.layer), l) {
                     return None;
                 }
+                let at = format!("op {index} ({})", l.id);
+                if t.param == "delay_sync_beats" {
+                    return delay_sync(after, l).map(|why| format!("{at}: {why}"));
+                }
                 let why = reason(l, t.param, t.source == Source::Base)?;
                 let name = if t.db { "gain_db" } else { t.param };
-                Some(format!(
-                    "op {index} ({}): {name} has no effect here; {why}",
-                    l.id
-                ))
+                Some(format!("{at}: {name} has no effect here; {why}"))
             })
             .collect()
     }
@@ -206,6 +218,36 @@ fn noise_off(l: &Layer) -> bool {
     l.drum.is_some_and(|d| d.noise == 0.)
 }
 
+// The delay line holds 1.5 seconds, and a synced delay keeps one length
+// for the whole score.
+fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
+    const PARAM: &str = "delay_sync_beats";
+    // Both kinds of writer stay between their anchors.
+    let peak = if let Some(a) = lane(l, PARAM) {
+        a.points.iter().map(|p| p.value).fold(0., f64::max)
+    } else {
+        let (g, a) = link(l, PARAM)?;
+        g.points
+            .iter()
+            .map(|p| a.from + (a.to - a.from) * p.value)
+            .fold(0., f64::max)
+    };
+    let bpm = project.bpm;
+    let seconds = peak * 60. / bpm;
+    let mut why = vec![];
+    if seconds > 1.5 {
+        why.push(format!(
+            "{PARAM} {peak} is {seconds} seconds at {bpm} BPM, longer than the 1.5 second delay line"
+        ));
+    }
+    if peak > 0. && !project.tempo_map.is_empty() {
+        why.push(format!(
+            "{PARAM} follows the base tempo ({bpm} BPM), not tempo_map"
+        ));
+    }
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
 fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
     if base && lane(l, param).is_some() {
         return Some("a lane overrides the fixed value; edit or remove the lane");
@@ -217,8 +259,19 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
         "cutoff_hz" | "resonance" if l.continuous.is_some() && l.notes.is_empty() => {
             Some("the continuous bed has no notes; use noise_lowpass_hz or noise_highpass_hz")
         }
-        "body" | "strike" | "tune_semitones" if l.resonators.is_some() => {
+        "body" | "strike" if l.resonators.is_some() => {
             Some("custom resonators replace the pitched bank; edit the modes instead")
+        }
+        // With a `resonator_key` the bank follows the note, and its tuning.
+        "tune_semitones" if l.resonators.is_some() && l.resonator_key.is_none() => {
+            Some("custom resonators replace the pitched bank; edit the modes instead")
+        }
+        "cutoff_tracking"
+            if l.synth.is_none_or(|s| s.cutoff_hz.is_none())
+                && lane(l, "cutoff_hz").is_none()
+                && link(l, "cutoff_hz").is_none() =>
+        {
+            Some("no cutoff_hz is set or laned; the voice's own cutoff already follows the key")
         }
         "damping" | "decay_ms" | "tone" | "cc1" if l.resonators.is_some() && noise_off(l) => Some(
             "custom resonators bypass this control with noise off; edit the modes or enable noise",

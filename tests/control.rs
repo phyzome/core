@@ -42,7 +42,7 @@ fn catalog_matches_all_wire_names_ranges_and_voice_rules() {
     assert_eq!(catalog["version"], env!("CARGO_PKG_VERSION"));
     let rows = catalog["params"].as_array().unwrap();
     assert_eq!(rows.len(), Param::ALL.len());
-    assert_eq!(rows.len(), 43);
+    assert_eq!(rows.len(), 50);
     for (param, min, max, unit, scale, default) in [
         (Param::PitchSemitones, -12., 12., "semitones", "linear", 0.),
         (Param::ModRatio, 0.25, 16., "ratio", "log", 2.),

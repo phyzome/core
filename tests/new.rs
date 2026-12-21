@@ -450,7 +450,7 @@ fn errors_say_where_and_what_is_allowed() {
         ),
         (
             json!({"op":"set","layer":"bass","param":"lfo_wave","value":"saw"}),
-            "op 0 (set): value: lfo_wave expected a string, one of sine, triangle, got string \"saw\"",
+            "op 0 (set): value: lfo_wave expected a string, one of sine, triangle, square, sample_hold, smooth_random, got string \"saw\"",
         ),
         (
             json!({"op":"set","layer":"bass","param":"colour","value":1}),

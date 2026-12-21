@@ -396,7 +396,7 @@ fn harmony_is_standalone_even_with_a_valid_companion() {
 const SET_PARAM_ALLOWED: &str = "\"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \
     \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \
     \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \
-    \"pwm\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\"";
+    \"pwm\", \"cutoff_hz\", \"resonance\", \"pulse_width\", \"filter_mode\", \"osc_wave\", \"lfo2_hz\", \"lfo2_depth\", \"lfo2_wave\", \"lfo2_target\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\", \"sweep_semitones\", \"sweep_ms\"";
 
 /// All seven ways a `set` is malformed that `tests/relative_set.rs` and
 /// `tests/schema.rs` do not already cover, each read exactly as the 0.6.1
@@ -449,8 +449,8 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
         ),
         "op 0 (set): param: unknown parameter: bogus; allowed: gain, gain_db, pan, width, \
          bass_mono_hz, tone, space, mute, voice, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
-         detune_cents, drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and \
-         noise, strike, damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+         detune_cents, drive, attack_ms, release_ms, thickness, pwm, cutoff_hz, resonance, pulse_width, filter_mode, osc_wave, lfo2_hz, lfo2_depth, lfo2_wave, lfo2_target (poly, round, velvet) and \
+         noise, strike, damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick)"
     );
     assert_eq!(file(), before, "case 4 must leave the project untouched");
     // 5: a missing `layer`.

@@ -294,6 +294,11 @@ fn layer_spec_props() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn resonator_key() -> Value {
+    let [min, max] = model::RESONATOR_KEY;
+    num(min, max)
+}
+
 fn defs() -> Map<String, Value> {
     let mut d = Map::new();
     let mut def = |name: &str, v: Value| {
@@ -429,16 +434,22 @@ fn defs() -> Map<String, Value> {
         .iter()
         .map(|(name, min, max)| {
             let v = num(*min, *max);
-            let v = if matches!(*name, "thickness" | "pwm") {
-                cross(v, "velvet only, and required on velvet")
-            } else {
-                v
+            let v = match *name {
+                "thickness" | "pwm" => cross(v, "velvet only, and required on velvet"),
+                "pulse_width" => cross(v, "poly and velvet only"),
+                "lfo2_hz" => dflt(v, 1),
+                "lfo2_depth" => dflt(v, 0),
+                _ => v,
             };
             (*name, v)
         })
         .collect();
     synth.push(("lfo_target", strings(&model::TARGETS)));
     synth.push(("lfo_wave", strings(&model::WAVES)));
+    synth.push(("filter_mode", dflt(strings(&model::FILTER_MODES), "low")));
+    synth.push(("osc_wave", dflt(strings(&model::OSC_WAVES), "default")));
+    synth.push(("lfo2_wave", dflt(strings(&model::WAVES), "sine")));
+    synth.push(("lfo2_target", dflt(strings(&model::TARGETS), "filter")));
     def(
         "synth",
         doc(
@@ -480,9 +491,22 @@ fn defs() -> Map<String, Value> {
     );
     let drum: Vec<(&str, Value)> = model::DRUM_LIMITS
         .iter()
-        .map(|(name, min, max)| (*name, num(*min, *max)))
+        .map(|(name, min, max)| {
+            let v = num(*min, *max);
+            let v = match *name {
+                "sweep_semitones" => dflt(v, 0),
+                "sweep_ms" => dflt(v, model::SWEEP_MS),
+                _ => v,
+            };
+            (*name, v)
+        })
         .collect();
-    let names: Vec<&str> = model::DRUM_LIMITS.iter().map(|(n, ..)| *n).collect();
+    // The sweep is left out of a file at its default.
+    let names: Vec<&str> = model::DRUM_LIMITS
+        .iter()
+        .map(|(n, ..)| *n)
+        .filter(|n| !n.starts_with("sweep_"))
+        .collect();
     def(
         "drum",
         doc(
@@ -577,6 +601,10 @@ fn defs() -> Map<String, Value> {
                     cross(rf("resonators"), "only on thump, rim or tick"),
                 ),
                 ("drum", cross(rf("drum"), "only on thump, rim or tick")),
+                (
+                    "resonator_key",
+                    cross(resonator_key(), "only with resonators"),
+                ),
                 ("performance", rf("performance")),
                 ("duck", rf("duck")),
                 (
@@ -1162,7 +1190,9 @@ fn edit_op() -> Value {
         (&edit::SET_LAYER[..], None),
         (
             &edit::SET_SYNTH[..],
-            Some("a layer whose voice is poly, round or velvet (thickness and pwm: velvet)"),
+            Some(
+                "a layer whose voice is poly, round or velvet (thickness and pwm: velvet; pulse_width: poly, velvet)",
+            ),
         ),
         (
             &edit::SET_DRUM[..],
@@ -1186,6 +1216,14 @@ fn edit_op() -> Value {
                 ),
                 "lfo_target" => strings(&model::TARGETS),
                 "lfo_wave" => strings(&model::WAVES),
+                "cutoff_hz" | "resonance" | "pulse_width" => json!({"oneOf": [
+                    limits(model::SYNTH_LIMITS, param),
+                    {"type":"string","const":"auto"},
+                ]}),
+                "filter_mode" => strings(&model::FILTER_MODES),
+                "osc_wave" => strings(&model::OSC_WAVES),
+                "lfo2_wave" => strings(&model::WAVES),
+                "lfo2_target" => strings(&model::TARGETS),
                 p if model::LAYER_LIMITS.iter().any(|(n, ..)| *n == p) => {
                     limits(model::LAYER_LIMITS, p)
                 }
@@ -1286,7 +1324,11 @@ fn edit_op() -> Value {
         ),
         op(
             "resonators",
-            vec![layer(), ("modes", rf("resonators"))],
+            vec![
+                layer(),
+                ("modes", rf("resonators")),
+                ("resonator_key", resonator_key()),
+            ],
             &["layer", "modes"],
         ),
         op("clear_resonators", vec![layer()], &["layer"]),
@@ -2786,9 +2828,111 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "lfo_target",
-        "What the LFO moves: the filter (brightness) or the pitch (vibrato).",
+        "What the LFO moves: the filter (brightness), pitch (vibrato), level, pan or pulse_width.",
     ),
-    ("lfo_wave", "The LFO's shape: sine (smooth) or triangle."),
+    (
+        "lfo_wave",
+        "The LFO's shape: sine (smooth), triangle, square, sample_hold or smooth_random.",
+    ),
+    (
+        "cutoff_hz",
+        "Filter cutoff in Hz; omitted, the voice's own, which set restores with \"auto\".",
+    ),
+    (
+        "resonance",
+        "Filter resonance, 0..1; omitted, the voice's own, which set restores with \"auto\".",
+    ),
+    (
+        "pulse_width",
+        "Poly and velvet: pulse width; omitted, the voice's own, which set restores with \"auto\".",
+    ),
+    ("filter_mode", "What the filter passes: low, band or high."),
+    (
+        "osc_wave",
+        "Oscillator waveform; default is the voice's own.",
+    ),
+    ("lfo2_hz", "Second LFO rate in cycles per second."),
+    ("lfo2_depth", "Second LFO amount; 0 is off."),
+    ("lfo2_wave", "The second LFO's shape."),
+    ("lfo2_target", "What the second LFO moves."),
+    (
+        "sweep_semitones",
+        "Pitch distance of each strike's sweep, in semitones; 0 is none.",
+    ),
+    (
+        "sweep_ms",
+        "Length of the strike's pitch sweep, in milliseconds.",
+    ),
+    (
+        "resonator_key",
+        "MIDI key at which the custom bank sounds as written; omitted, note keys leave it unchanged.",
+    ),
+    (
+        "mod_attack_ms",
+        "Modulation envelope: rise time in milliseconds.",
+    ),
+    (
+        "mod_decay_ms",
+        "Modulation envelope: decay time in milliseconds, down to mod_sustain.",
+    ),
+    (
+        "mod_sustain",
+        "Modulation envelope: level held while the note lasts, 0..1.",
+    ),
+    (
+        "mod_release_ms",
+        "Modulation envelope: release time after the note ends, in milliseconds.",
+    ),
+    (
+        "mod_pitch_semitones",
+        "How far the modulation envelope moves the pitch, in semitones.",
+    ),
+    (
+        "mod_cutoff_octaves",
+        "How far the modulation envelope moves the cutoff, in octaves.",
+    ),
+    (
+        "mod_resonance",
+        "How far the modulation envelope moves the resonance.",
+    ),
+    (
+        "mod_fm_index",
+        "How far the modulation envelope moves the FM index, in radians.",
+    ),
+    (
+        "mod_level_db",
+        "How far the modulation envelope moves the level, in dB.",
+    ),
+    ("performance.fm_index", "FM index of each note, in radians."),
+    (
+        "mod_filter",
+        "How much the modulator shakes the filter cutoff, 0..1.",
+    ),
+    (
+        "cutoff_tracking",
+        "How far a set or laned cutoff follows the note's key; 0 not at all.",
+    ),
+    (
+        "vel_cutoff_octaves",
+        "How far velocity moves the cutoff, in octaves.",
+    ),
+    (
+        "vel_fm_index",
+        "How far velocity moves the FM index, in radians.",
+    ),
+    (
+        "vel_mod_amount",
+        "How much velocity scales the modulation envelope, 0..1.",
+    ),
+    ("noise_level", "Level of the noise inside each note, 0..1."),
+    (
+        "noise_attack_ms",
+        "The note noise's rise time in milliseconds.",
+    ),
+    (
+        "noise_decay_ms",
+        "The note noise's decay time in milliseconds.",
+    ),
     (
         "detune_cents",
         "Pitch spread between the oscillators, in cents: more is wider and more chorused.",
