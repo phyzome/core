@@ -415,6 +415,21 @@ fn k1_a_shifted_mode_well_below_the_limit_keeps_its_level() {
     assert!((0.89..1.12).contains(&kept), "{kept}");
 }
 
+#[test]
+fn k1_a_shifted_mode_is_full_at_18_khz_and_fading_above_it() {
+    let written = peak(&audible(&bank("thump", 60, &[(6000., 0.8, 2000.)])));
+    let shifted = |hz: f64| {
+        peak(&render(&keyed(
+            bank("thump", 60, &[(hz / 2., 0.8, 2000.)]),
+            48.,
+        ))) / written
+    };
+    let kept = shifted(17_990.);
+    assert!((0.97..1.03).contains(&kept), "{kept}");
+    let fading = shifted(18_750.);
+    assert!((0.05..0.95).contains(&fading), "{fading}");
+}
+
 // ---- K2: up to eight modes ------------------------------------------------
 
 #[test]
@@ -646,6 +661,34 @@ fn k3_a_bank_swept_past_the_limit_is_silent_there_and_returns_without_folding() 
             let back = magnitude(&x, 0.45, 0.02, 12_000. * swept(0.45, 24., 100.))
                 / magnitude(&written, 0.45, 0.02, 12_000.);
             assert!((0.85..1.15).contains(&back), "{voice} {path:?}: {back}");
+        }
+    }
+}
+
+#[test]
+fn k3_the_limit_follows_the_swept_pitch_not_the_settled_one() {
+    // 12 kHz an octave up settles at 24 kHz, but two octaves of sweep start it
+    // at 6 kHz: heard in full to 18 kHz (157 ms), gone from 19.5 kHz (190 ms).
+    for voice in KIT {
+        for path in PATHS {
+            let written = audible(&on(bank(voice, 60, &[(6000., 0.8, 2000.)]), path));
+            let l = keyed(bank(voice, 60, &[(12_000., 0.8, 2000.)]), 48.);
+            let x = audible(&on(sweep(l, -24., 100.), path));
+            // Peaks of one millisecond, against a mode that is never faded.
+            let level = |t: f64| {
+                let near = |x: &[f64]| peak(&x[(t * RATE) as usize - 24..][..48]);
+                near(&x) / near(&written)
+            };
+            for t in [0.02, 0.05, 0.1, 0.15, 0.155] {
+                let kept = level(t);
+                assert!((0.95..1.05).contains(&kept), "{voice} {path:?} {t}: {kept}");
+            }
+            let fade = [0.155, 0.165, 0.173, 0.181, 0.191].map(level);
+            assert!(
+                fade.windows(2).all(|w| w[1] < w[0] - 0.05),
+                "{voice} {path:?}: {fade:?}"
+            );
+            assert!(peak(&x[9170..]) <= 4. * WORD, "{voice} {path:?}");
         }
     }
 }

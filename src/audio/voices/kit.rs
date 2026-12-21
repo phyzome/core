@@ -35,34 +35,86 @@ pub(super) fn patch(layer: &Layer) -> Drum {
         .unwrap()
 }
 
+/// One strike's pitch sweep: what is left of it, and its fall per sample.
+struct Sweep {
+    octaves: f64,
+    fall: f64,
+}
+
+impl Sweep {
+    fn new(drum: &Drum) -> Option<Self> {
+        (drum.sweep_semitones != 0.).then(|| Self {
+            octaves: drum.sweep_semitones / 12.,
+            fall: (-1000. / (drum.sweep_ms * RATE as f64)).exp(),
+        })
+    }
+
+    /// The ratio to the written pitch at the next sample, from the strike on.
+    fn step(&mut self) -> f64 {
+        // Settled: stop before the rest decays into slow subnormal numbers.
+        if self.octaves.abs() < 1e-12 {
+            return 1.;
+        }
+        let ratio = self.octaves.exp2();
+        self.octaves *= self.fall;
+        ratio
+    }
+}
+
+/// The level of a custom mode moved to `hz`: full to 18 kHz, where a written
+/// bank ends, and gone by 19.5, before it can alias.
+fn headroom(hz: f64) -> f64 {
+    f64::from(smooth(((19_500. - hz) / 1_500.) as f32))
+}
+
 fn resonators(
     audio: &mut [Stereo],
     bank: &[Resonator],
+    // The bank's transposition, if it follows the note.
+    shift: Option<f64>,
+    mut sweep: Option<Sweep>,
     gate: usize,
-    rise: f32,
-    gain: f32,
+    (rise, gain): (f32, f32),
     vel: f32,
 ) {
     let release = RATE / 25;
     let stop = gate + release;
     // Absolute phase from sample time; the amplitude falls to 0.001 at T60.
-    let mut modes = [(0., 0., 0.); crate::model::MAX_RESONATORS];
+    let mut modes = [(0., 0., 0., 0.); crate::model::MAX_RESONATORS];
     let modes = &mut modes[..bank.len()];
     for (mode, spec) in modes.iter_mut().zip(bank) {
+        let (mut hz, mut amplitude) = (spec.frequency_hz, spec.amplitude);
+        if let Some(shift) = shift {
+            hz *= shift;
+            // A swept mode keeps moving: its level is taken at every sample.
+            if sweep.is_none() {
+                amplitude *= headroom(hz);
+            }
+        }
         *mode = (
-            std::f64::consts::TAU * spec.frequency_hz / RATE as f64,
-            spec.amplitude,
+            hz,
+            std::f64::consts::TAU * hz / RATE as f64,
+            amplitude,
             (-3. * std::f64::consts::LN_10 * 1000. / (spec.decay_ms * RATE as f64)).exp(),
         );
     }
+    // Sample time, run fast or slow by the sweep. All modes sweep alike, so
+    // one clock gives every phase; without a sweep it counts whole samples.
+    let mut time = 0_f64;
     for (i, frame) in audio.iter_mut().take(stop).enumerate() {
+        let ratio = sweep.as_mut().map(Sweep::step);
         let mut hit = 0.;
-        for (step, amplitude, fall) in &mut *modes {
+        for (hz, step, amplitude, fall) in &mut *modes {
             if *amplitude >= f32::MIN_POSITIVE as f64 {
-                hit += (*step * i as f64).sin() * *amplitude;
+                let mut wave = (*step * time).sin() * *amplitude;
+                if let Some(ratio) = ratio {
+                    wave *= headroom(*hz * ratio);
+                }
+                hit += wave;
                 *amplitude *= *fall;
             }
         }
+        time += ratio.unwrap_or(1.);
         let envelope = smooth(i as f32 * DT / rise) * smooth((stop - i) as f32 / release as f32);
         let y = hit as f32 * envelope * gain * vel * (0.78 + 0.22 * vel);
         frame[0] += y;
@@ -93,7 +145,18 @@ pub(super) fn sound(
     };
     // Only replace the pitched bank. Noise keeps its original, shorter gate.
     let modes: &[Mode] = if let Some(bank) = &layer.resonators {
-        resonators(audio, bank, gate, rise, gain, vel);
+        let shift = layer
+            .resonator_key
+            .map(|root| ((f64::from(note.key) - root + drum.tune_semitones) / 12.).exp2());
+        resonators(
+            audio,
+            bank,
+            shift,
+            Sweep::new(&drum),
+            gate,
+            (rise, gain),
+            vel,
+        );
         if drum.noise == 0. {
             return;
         }
@@ -107,12 +170,15 @@ pub(super) fn sound(
     let (mut low, mut wire, mut soft) = (0., 0., 0.);
     let release = (length / 3).min(RATE / 25);
     let stop = length.min(gate + release);
+    // The noise does not move.
+    let mut sweep = Sweep::new(&drum).filter(|_| !modes.is_empty());
     for (i, frame) in audio.iter_mut().take(stop).enumerate() {
         let t = i as f32 * DT;
         let age = i as f32 / length as f32;
         let color = 0.51 * layer.tone as f32 + 0.36 * cc[i] + 0.13 * vel;
         let envelope = smooth(t / rise) * smooth((stop - i) as f32 / release as f32);
-        let bend = match layer.voice.as_str() {
+        let mut pitch = pitch;
+        let mut bend = match layer.voice.as_str() {
             "thump" => {
                 pitch * (1. + 1.45 * decay(t, 52.))
                     + strike * (350. + 750. * color) * decay(t, 480.)
@@ -120,6 +186,11 @@ pub(super) fn sound(
             "rim" => pitch * (1. + 0.13 * strike * decay(t, 115.)),
             _ => pitch,
         };
+        if let Some(sweep) = &mut sweep {
+            let ratio = sweep.step() as f32;
+            pitch *= ratio;
+            bend *= ratio;
+        }
         let mut hit = 0.;
         for (j, &(ratio, level, rate)) in modes.iter().enumerate() {
             let hz = ratio * if j < 3 { bend } else { pitch };
