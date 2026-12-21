@@ -2,7 +2,7 @@
 
 Choosing instruments and shaping their sound. For recordings see `phyzome guide audio`.
 
-A layer plays one voice. `phyzome params` lists `controls` by operation and id, including `set` fields and lane targets.
+A layer plays one voice. `phyzome params` lists `controls` by operation and id, including `set` fields and lane targets; `phyzome params --voice VOICE` narrows to one voice.
 
 | Voice | Family | Good for |
 | --- | --- | --- |
@@ -29,18 +29,18 @@ A voice's dry sound is either the same on both sides or different:
 - Mono: `round`, `bass`, `pluck`, `kick`, `snare`, `hat`, `thump`, `rim`, `tick`.
 - Stereo: `poly`, `velvet`, `pad`, `lead`.
 
-`pan` places either kind. `width` widens or narrows only what differs between the sides: on a mono voice that is its echoes, room and chorus, never the dry sound. `space` and the sends return different signals on the two sides, so they make any voice partly stereo.
+`pan` places either kind. `width` widens or narrows only what differs between the sides: on a mono voice, its echoes, room and chorus, not the dry sound. `space` and the sends return different signals on the two sides, so they make any voice partly stereo.
 
 ## Choosing
 
 - Prefer the synths and drums: they have a patch.
-- Every voice reads MIDI keys, middle C being sixty; on drums the key sets where the hit settles.
+- Every voice reads MIDI keys, middle C sixty; on drums the key sets where the hit settles.
 - `diagnose` leaves the drum voices out of its harmony reading.
 
 ## What every voice shares
 
 - `tone` is the baseline brightness. Velocity mostly sets level and adds a little brightness; CC1 (`automation`) moves brightness over time, plus more on some voices (`phyzome guide motion`).
-- Each note's small variations come from the project `seed`, the layer, the key and the note's start, so moving a note can change its colour slightly. The `stable` performance option drops the note's start time from those variations. On `poly`, `round` and `velvet` the LFO still follows the piece's clock, and every default synth patch has it moving, so identical repeats there also need `lfo_depth` at zero.
+- Each note's small variations come from the project `seed`, the layer, the key and the note's start, so moving a note can change its colour slightly. The `stable` performance option drops the note's start time from those variations. On `poly`, `round` and `velvet` the LFO follows the piece's clock and moves by default, so exact repeats need `lfo_depth` at zero.
 
 ## Changing a voice
 

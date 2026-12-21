@@ -14,7 +14,7 @@ The rendered mix sums all stems. Optional limiting is for delivery only.
 
 ## Levels
 
-`phyzome levels FILE` reports isolated peaks and base gain. For `set`, use exactly one of `value` (absolute) or numeric `by` (relative, only for `gain_db` and `tone`).
+`phyzome levels FILE` reports isolated peaks and base gain. For `set`, use exactly one of `value` (absolute) or numeric `by` (relative, only for `gain_db` and `tone`); `values` sets several of one layer's controls at once (not `voice`).
 
 `{"op":"set","layer":"bass","param":"gain_db","by":3}` adds three decibels: `gain 0.42` becomes about `gain 0.593266`. Silence stays silent. `{"op":"set","layer":"bass","param":"gain_db","value":3}` replaces the level. Maximum: about +6.02 dB. Use "silence" for zero.
 
@@ -34,7 +34,7 @@ The rendered mix sums all stems. Optional limiting is for delivery only.
 ## Inserts
 
 - EQ: `eq_db` boosts or cuts around `eq_hz`; a larger `eq_q` narrows the band; at zero decibels it does nothing.
-- Compressor: `comp_mix` blends compressed and dry; at zero it does nothing. Above `threshold_db` the level is reduced by the `ratio`. A partial blend (`comp_mix 0.3–0.6`) with a moderate `ratio 2–4` keeps the attacks of the dry signal; listen for them before going further.
+- Compressor: `comp_mix` blends compressed and dry; at zero it does nothing. Above `threshold_db` the level is reduced by the `ratio`. A partial blend (`comp_mix 0.3–0.6`) with a moderate `ratio 2–4` keeps the attacks of the dry signal; listen for them.
 - `color` blends in soft saturation; at zero it does nothing. It adds harmonics and rounds peaks; on bright material strong settings can alias (fold harmonics back down).
 
 ## A balance in five steps

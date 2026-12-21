@@ -21,7 +21,8 @@ Ready-made edit batches for common moves: what each one writes and how to use it
 1. Find it: `phyzome recipes '{"tags":["arp"]}'`, or by `kind`, `role`, `character`.
 2. Ask for it adapted: `id`, then `layer`, `start`, `end` and the `values` you want to change. Missing values keep their defaults.
 3. Preview the ops with `phyzome diff FILE JSON` on a copy. Check each `before` and after, including what a lane or gesture on the same control replaces and whether a voice change resets the patch.
-4. Apply with `phyzome edit FILE JSON --if-match REVISION`, using the diff's `revision`. One undo removes the whole batch.
+4. Apply with `phyzome edit FILE JSON --if-match REVISION`, using the diff's `revision`: one guarded edit. One undo removes the whole batch.
+5. For a long `ops` array, save it beside the project as `ops.json`, then pass `@ops.json` to `diff` and `edit` instead of inlining it, or read it from standard input, as in `phyzome edit FILE -`.
 
 The gestures hold their end values outward: match `from` to the layer's current value so nothing jumps.
 
