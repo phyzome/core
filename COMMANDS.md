@@ -534,8 +534,8 @@ not a guarantee that it will be audible in the current patch.
   Keep off values outside a logarithmic slider. `required` means no default.
 - `default` is a constant, a map keyed by voice for new layers and patches,
   or a source. `layer.voice` means keep the required current voice. A missing
-  lane falls back to its named layer, synth or drum field, a constant, or
-  `voice-derived` filtering. Empty clip curves use the named clip scalar.
+  lane falls back to its named layer, synth or drum field, or a constant; a
+  field at `auto` leaves it to the voice. Empty clip curves use the named clip scalar.
   Clip `gain`, `speed`, `pitch`, `stretch`, `fade_in`, `fade_out` and boolean
   `reverse` go on the added clip or in a clip `change` with `action:"set"`,
   not a layer `set`. Each fade is at most the clip's playback duration in seconds.
