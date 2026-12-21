@@ -370,6 +370,26 @@ fn values_op_clips_a_long_or_control_character_key_to_one_safe_line() {
     }
 }
 
+/// `"values": null` is a present field (`present_values`), not an absent
+/// one, so it is refused as a malformed `values`, not as the single-param
+/// form's own "missing field `param` or `values`".
+#[test]
+fn values_op_treats_an_explicit_null_as_present_and_malformed() {
+    let tmp = project();
+    let dir = tmp.path();
+    let error = reject_both(dir, r#"{"op":"set","layer":"pad","values":null}"#);
+    assert_eq!(error, "op 0 (set): values: expected an object, got null");
+
+    let error = reject_both(
+        dir,
+        r#"{"op":"set","layer":"pad","param":"tone","value":0.3,"values":null}"#,
+    );
+    assert_eq!(
+        error,
+        "op 0 (set): values: param, value and by may not appear beside values"
+    );
+}
+
 #[test]
 fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
     let tmp = values_project();

@@ -810,17 +810,23 @@ impl Walk<'_> {
         };
         if let Some(map) = v.as_object() {
             let keys = resolved[0].get("properties").and_then(Value::as_object);
-            // A key most branches fix to a distinct const, used to tell
-            // them apart; a branch that leaves the key out of its shape
-            // entirely is left for the untagged check below.
+            // Two passes: first a key every branch fixes to a distinct
+            // const (the 0.6.1 rule — a fully-tagged `oneOf` always takes
+            // this path, whatever else its branches happen to fix); only
+            // if there is none, fall back to a key only some branches fix
+            // (for a partially-tagged `oneOf`, left for the untagged
+            // check below to decide whether the rest can still apply).
             let key = keys.and_then(|k| {
-                k.keys()
-                    .find(|key| {
-                        let tags: Vec<Value> =
-                            resolved.iter().filter_map(|b| tag(b, key)).collect();
-                        dedup(tags).len() > 1
-                    })
-                    .cloned()
+                let find = |require_all: bool| {
+                    k.keys()
+                        .find(|key| {
+                            let tags: Vec<Value> =
+                                resolved.iter().filter_map(|b| tag(b, key)).collect();
+                            (!require_all || tags.len() == resolved.len()) && dedup(tags).len() > 1
+                        })
+                        .cloned()
+                };
+                find(true).or_else(|| find(false))
             });
             if let Some(key) = &key {
                 let tagged: Vec<(usize, Value)> = resolved
@@ -1140,6 +1146,53 @@ mod tests {
         let mut out = vec![];
         walk(&c.to_string()).one_of(&with_untagged, &c, &mut vec![], &mut out);
         assert!(out.is_empty(), "{:?}", texts(&out));
+    }
+
+    /// Every branch fixes `op`, but only two of the three also fix an
+    /// alphabetically earlier property (`kind`) to distinct consts. `op`
+    /// (fixed by all of them) must still be the key used to dispatch,
+    /// whatever else a key search finds first; without the two-pass
+    /// search this fails, since plain iteration order would try `kind`
+    /// before `op` and wrongly call it the discriminator.
+    #[test]
+    fn one_of_prefers_a_key_every_branch_fixes_over_an_earlier_partial_one() {
+        use serde_json::json;
+        let walk = |text: &str| Walk {
+            defs: None,
+            order: Box::leak(Box::new(Scan::new(text))),
+        };
+        let branches = [
+            json!({"type":"object","properties":{"kind":{"const":"x"},"op":{"const":"a"},"n":{"type":"number"}},"required":["op"]}),
+            json!({"type":"object","properties":{"kind":{"const":"y"},"op":{"const":"b"}},"required":["op"]}),
+            json!({"type":"object","properties":{"op":{"const":"c"}},"required":["op"]}),
+        ];
+        fn texts(out: &[Finding]) -> Vec<&str> {
+            out.iter().map(|f| f.text.as_str()).collect()
+        }
+        // Matches the first branch by `op`; its own finding (on `n`) is
+        // reported, not anything about `kind`.
+        let a = json!({"op":"a","kind":"x","n":"not a number"});
+        let mut out = vec![];
+        walk(&a.to_string()).one_of(&branches, &a, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert!(
+            out[0].text.contains("n must be a number"),
+            "{:?}",
+            texts(&out)
+        );
+        // An unknown `op` is reported against `op`, listing every `op`,
+        // not against `kind` (which the third branch does not even have).
+        let unknown = json!({"op":"z","kind":"x"});
+        let mut out = vec![];
+        walk(&unknown.to_string()).one_of(&branches, &unknown, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert!(
+            out[0]
+                .text
+                .contains("op: unknown variant \"z\"; allowed: \"a\", \"b\", \"c\""),
+            "{:?}",
+            texts(&out)
+        );
     }
 
     #[test]
