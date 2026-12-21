@@ -201,9 +201,11 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
         ("guide [TOPIC]", v(&["guide", "contract"])),
         ("licences", v(&["licences"])),
         ("params", v(&["params"])),
+        ("params --voice VOICE", v(&["params", "--voice", "pad"])),
         ("musician", v(&["musician"])),
         ("schema [NAME]", v(&["schema"])),
         ("schema [NAME]", v(&["schema", "new"])),
+        ("schema edit OP", v(&["schema", "edit", "set"])),
         ("new FILE JSON", vec![s("new"), s("song.json"), s(piece)]),
         (
             "edit FILE JSON [--if-match HASH]",
@@ -306,6 +308,15 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
                 "diff",
                 "song.json",
                 r#"{"op":"set","layer":"pad","param":"tone","value":0.3}"#,
+            ]),
+        ),
+        (
+            "diff FILE JSON --revision",
+            v(&[
+                "diff",
+                "song.json",
+                r#"{"op":"set","layer":"pad","param":"tone","value":0.3}"#,
+                "--revision",
             ]),
         ),
         (
@@ -423,29 +434,12 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
 }
 
 /// (usage form, arguments, isolated?): forms whose pinned behaviour is a
-/// refusal rather than a success, because the form is not built yet, or,
-/// for `upgrade`, because a development build must never replace itself or
-/// reach the network. The test runs the isolated entries (the `upgrade`
-/// ones) with an install address on a closed loopback port.
+/// refusal rather than a success, because a development build must never
+/// replace itself or reach the network. The test runs the isolated entries
+/// (the `upgrade` ones) with an install address on a closed loopback port.
 fn refusals() -> Vec<(&'static str, Vec<String>, bool)> {
     let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     vec![
-        (
-            "params --voice VOICE",
-            v(&["params", "--voice", "pad"]),
-            false,
-        ),
-        ("schema edit OP", v(&["schema", "edit", "set"]), false),
-        (
-            "diff FILE JSON --revision",
-            v(&[
-                "diff",
-                "song.json",
-                r#"{"op":"set","layer":"pad","param":"tone","value":0.3}"#,
-                "--revision",
-            ]),
-            false,
-        ),
         ("upgrade", v(&["upgrade"]), true),
         ("upgrade --check", v(&["upgrade", "--check"]), true),
         ("upgrade VERSION", v(&["upgrade", "9.9.9"]), true),
@@ -588,6 +582,17 @@ fn the_contract_holds_and_matches_its_snapshot() {
                 "{label}: Markdown"
             );
             json!({"exit": 0, "stdout": "markdown"})
+        } else if *form == "diff FILE JSON --revision" {
+            let text = String::from_utf8(r.stdout).unwrap();
+            assert!(
+                text.len() == 65
+                    && text.ends_with('\n')
+                    && text[..64]
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{label}: not 64 lowercase hex digits and a newline: {text:?}"
+            );
+            json!({"exit": 0, "stdout": "text"})
         } else {
             let v = one_json_line(&r.stdout, &label);
             if args[0] == "inspect" && args.len() == 2 {

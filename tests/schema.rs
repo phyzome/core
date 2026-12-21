@@ -1534,3 +1534,234 @@ fn the_pattern_matcher_reads_the_schemas_patterns() {
         assert_eq!(pattern_ok(p, t), ok, "{p} {t}");
     }
 }
+
+// ---------------------------------------------------------------- schema edit OP
+
+/// Every `$ref` target name found anywhere within `v`.
+fn ref_targets(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(Value::String(r)) = m.get("$ref") {
+                out.push(r.trim_start_matches("#/$defs/").to_string());
+            }
+            m.values().for_each(|v| ref_targets(v, out));
+        }
+        Value::Array(a) => a.iter().for_each(|v| ref_targets(v, out)),
+        _ => {}
+    }
+}
+
+/// The `$ref` names reachable from `doc`'s root (everything but `$defs` and
+/// `examples`), transitively through `doc["$defs"]`, and any name referenced
+/// but missing there.
+fn reachable_defs(doc: &Value) -> (BTreeSet<String>, Vec<String>) {
+    let mut root = doc.clone();
+    let root_obj = root.as_object_mut().unwrap();
+    root_obj.remove("$defs");
+    root_obj.remove("examples");
+    let empty = Map::new();
+    let defs = doc["$defs"].as_object().unwrap_or(&empty);
+    let mut todo = vec![];
+    ref_targets(&root, &mut todo);
+    let mut used = BTreeSet::new();
+    let mut dangling = vec![];
+    while let Some(name) = todo.pop() {
+        if !used.insert(name.clone()) {
+            continue;
+        }
+        match defs.get(&name) {
+            Some(def) => ref_targets(def, &mut todo),
+            None => dangling.push(name),
+        }
+    }
+    (used, dangling)
+}
+
+#[test]
+fn schema_edit_op_matches_the_full_schema() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let b = Bin { cache };
+    let full = b.ok(temp.path(), &["schema", "edit"]);
+    let full_doc = &full["schema"];
+    let branches = full_doc["$defs"]["edit_op"]["oneOf"].as_array().unwrap();
+    let op_names: Vec<&str> = branches
+        .iter()
+        .map(|br| br["properties"]["op"]["const"].as_str().unwrap())
+        .collect();
+    let batch = full_doc["examples"][0].as_array().unwrap().clone();
+    let required_keys: BTreeSet<String> = [
+        "ok", "command", "version", "name", "op", "dialect", "usage", "schema",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    let mut without_examples: Vec<&str> = vec![];
+    for &op in &op_names {
+        let reply = b.ok(temp.path(), &["schema", "edit", op]);
+        assert_eq!(
+            reply
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            required_keys,
+            "{op}: keys"
+        );
+        assert_eq!(reply["ok"], true, "{op}");
+        assert_eq!(reply["command"], "schema", "{op}");
+        assert_eq!(reply["name"], "edit", "{op}");
+        assert_eq!(reply["op"], op, "{op}");
+        assert_eq!(reply["dialect"], full_doc["$schema"], "{op}");
+        assert_eq!(reply["usage"], full["usage"], "{op}");
+
+        let doc = &reply["schema"];
+        assert_eq!(doc["$schema"], full_doc["$schema"], "{op}");
+        assert_eq!(doc["title"], full_doc["title"], "{op}");
+        assert_eq!(doc["oneOf"], full_doc["oneOf"], "{op}");
+
+        let doc_branches = doc["$defs"]["edit_op"]["oneOf"].as_array().unwrap();
+        assert_eq!(doc_branches.len(), 1, "{op}");
+        let full_branch = branches
+            .iter()
+            .find(|br| br["properties"]["op"]["const"] == op)
+            .unwrap();
+        assert_eq!(&doc_branches[0], full_branch, "{op}");
+
+        let (used, dangling) = reachable_defs(doc);
+        assert!(dangling.is_empty(), "{op}: dangling refs {dangling:?}");
+        let present: BTreeSet<String> = doc["$defs"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(used, present, "{op}: unreachable or missing definitions");
+        for name in &present {
+            if name == "edit_op" {
+                continue;
+            }
+            assert_eq!(
+                doc["$defs"][name], full_doc["$defs"][name],
+                "{op}: {name} changed"
+            );
+        }
+
+        // Accepts and rejects the same instances as the full document: the
+        // op's own occurrences in the worked batch (plus, for `harmony`,
+        // which needs a real media binding the generic batch cannot hold,
+        // the standalone example `docs/harmony.md` carries), and mutations
+        // of them.
+        let mut occurrences: Vec<Value> = batch.iter().filter(|o| o["op"] == op).cloned().collect();
+        if op == "harmony" {
+            let line = include_str!("../docs/harmony.md")
+                .lines()
+                .find_map(|line| line.strip_prefix("phyzome diff song.json '"))
+                .unwrap();
+            occurrences.push(serde_json::from_str(line.strip_suffix('\'').unwrap()).unwrap());
+        }
+        assert!(
+            !occurrences.is_empty(),
+            "{op}: no example in the edit batch"
+        );
+        let full_schema = Schema { doc: full_doc };
+        let op_schema = Schema { doc };
+        for instance in &occurrences {
+            assert_eq!(
+                full_schema.valid(instance, full_doc),
+                op_schema.valid(instance, doc),
+                "{op}: {instance}"
+            );
+            let mut g = Generator {
+                s: &full_schema,
+                out: vec![],
+                seen: BTreeSet::new(),
+            };
+            g.walk(&full_doc["$defs"]["edit_op"], instance, &[], &[]);
+            for m in g.out {
+                let mutated = apply(instance, &m.path, &m.value);
+                assert_eq!(
+                    full_schema.valid(&mutated, full_doc),
+                    op_schema.valid(&mutated, doc),
+                    "{op} {:?} {} {:?}: schema disagreement",
+                    m.path,
+                    m.kind,
+                    m.value
+                );
+            }
+        }
+
+        // Every kept example is OP alone, accepted by both schemas, and a
+        // genuine occurrence in the full schema's own worked batch; track
+        // which ops end up with no `examples` key at all.
+        match doc.get("examples") {
+            Some(examples) => {
+                for ex in examples.as_array().unwrap() {
+                    assert_eq!(ex["op"], op, "{op}: {ex}");
+                    assert!(
+                        full_schema.valid(ex, full_doc),
+                        "{op}: {ex} invalid against the full schema"
+                    );
+                    assert!(
+                        op_schema.valid(ex, doc),
+                        "{op}: {ex} invalid against its own schema"
+                    );
+                    assert!(
+                        batch.contains(ex),
+                        "{op}: {ex} is not an occurrence in the full schema's examples"
+                    );
+                }
+            }
+            None => without_examples.push(op),
+        }
+    }
+
+    // `harmony` needs a real media binding (see its standalone example
+    // above), which the worked batch cannot hold, so it has no occurrence
+    // there and so no `examples` key; every other op does.
+    assert_eq!(
+        without_examples,
+        vec!["harmony"],
+        "the ops with no examples key changed"
+    );
+
+    let (ok, err) = b.run(temp.path(), &["schema", "edit", "not_an_op"]);
+    assert!(!ok, "{err}");
+    for &op in &op_names {
+        assert!(err.contains(op), "{err}: missing {op}");
+    }
+}
+
+/// Prints the stdout size of `schema edit OP` for every op and of
+/// `schema edit` (run with `-- --nocapture` to see the table).
+#[test]
+fn schema_edit_op_shrinks_the_reply() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let b = Bin { cache };
+    let (ok, full_text) = b.run(temp.path(), &["schema", "edit"]);
+    assert!(ok, "{full_text}");
+    let full_len = full_text.len();
+    println!("schema edit: {full_len} bytes");
+    let full: Value = serde_json::from_str(&full_text).unwrap();
+    let op_names: Vec<String> = full["schema"]["$defs"]["edit_op"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|br| {
+            br["properties"]["op"]["const"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    for op in &op_names {
+        let (ok, text) = b.run(temp.path(), &["schema", "edit", op]);
+        assert!(ok, "{op}: {text}");
+        println!("schema edit {op}: {} bytes", text.len());
+        assert!(
+            text.len() < full_len,
+            "schema edit {op}: {} >= {full_len}",
+            text.len()
+        );
+    }
+}

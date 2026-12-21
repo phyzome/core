@@ -1,10 +1,18 @@
 use crate::{
-    control, diagnose, memory, midi, pattern, recipes, render,
+    control, diagnose, edit, memory, midi, model, pattern, recipes, render,
     store::{self, Step},
     timing,
 };
+use rustix::fs::{Mode, OFlags};
 use serde_json::{Value, json};
-use std::{ffi::OsString, path::Path};
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    fs::{self, File},
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
+    path::Path,
+};
 
 /// Every command form, `|`-separated. An installer reads `skill` and
 /// `skill install` from it to learn what a binary can do, so keep each form
@@ -62,8 +70,9 @@ fn known(command: &str) -> bool {
 pub enum Output {
     /// One JSON object (every command but two).
     Json(Value),
-    /// Markdown text: `skill`, `guide TOPIC` and `licences`.
-    Text(&'static str),
+    /// Markdown text (`skill`, `guide TOPIC`, `licences`) or one plain line
+    /// (`diff FILE JSON --revision`).
+    Text(Cow<'static, str>),
 }
 
 /// A refusal. `usage` marks a command line PHYZOME could not read (no
@@ -123,6 +132,100 @@ fn usage_failure(args: &[String]) -> Failure {
     Failure { error, usage: true }
 }
 
+/// `-` reads standard input; `@PATH` reads that file; anything else is
+/// returned unchanged, with no copy. Bounded so a JSON argument never holds
+/// more than one byte over the largest command's own size limit in memory,
+/// whichever of the three routes carried it.
+fn json_arg(source: &str) -> Result<Cow<'_, str>, String> {
+    if source != "-" && !source.starts_with('@') {
+        return Ok(Cow::Borrowed(source));
+    }
+    let bound = edit::MAX_INPUT + 1;
+    let (name, data): (String, Result<Vec<u8>, String>) = if source == "-" {
+        (
+            "standard input".to_string(),
+            read_bounded(io::stdin(), bound),
+        )
+    } else {
+        let path = &source[1..];
+        if path.is_empty() {
+            return Err(format!("{}: @ needs a path", model::clip(source)));
+        }
+        (model::clip(path), read_file(Path::new(path), bound))
+    };
+    let data = data.map_err(|e| format!("{name}: {e}"))?;
+    if data.is_empty() {
+        return Err(format!("{name}: empty input"));
+    }
+    String::from_utf8(data)
+        .map(Cow::Owned)
+        .map_err(|_| format!("{name}: input is not UTF-8"))
+}
+
+/// `@PATH`'s file: a symbolic link, a file with more than one hard link, a
+/// directory, a device or a FIFO are all refused, named by the caller (never
+/// repeated here, so a long path cannot make a long message); a FIFO never
+/// blocks, because this metadata check alone already answers "not a regular
+/// file" before any `open` is attempted. The open itself uses the same
+/// flags `store::regular` does (read-only, no-follow, non-blocking,
+/// close-on-exec) and re-checks the opened handle, guarding the race
+/// between the two checks. Unlike calling `store::regular`, a failure of
+/// the open itself (no read permission, say) is told apart from a failure
+/// of that second check: the former is reported as the operating system's
+/// own reason, the latter as "expected a regular file with one link". A
+/// file over `bound` is refused later by `read_bounded`, not here, so both
+/// routes give the identical "too long" message.
+fn read_file(path: &Path, bound: usize) -> Result<Vec<u8>, String> {
+    let is_regular = |m: &fs::Metadata| m.is_file() && m.nlink() == 1;
+    let meta = fs::symlink_metadata(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => "no such file".to_string(),
+        _ => e.to_string(),
+    })?;
+    if !is_regular(&meta) {
+        return Err("expected a regular file with one link".to_string());
+    }
+    let file = File::from(
+        rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if !is_regular(&opened) {
+        return Err("expected a regular file with one link".to_string());
+    }
+    read_bounded(file, bound)
+}
+
+/// Reads at most one byte over `bound` through a bounded reader, so the
+/// caller can tell "within bound" from "longer" without ever holding more
+/// than that much in memory.
+fn read_bounded(mut reader: impl Read, bound: usize) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    reader
+        .by_ref()
+        .take(bound as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > bound {
+        return Err(format!(
+            "exceeds the {bound}-byte bound for a JSON argument"
+        ));
+    }
+    Ok(data)
+}
+
+/// A live preview reads its own edits from standard input, so its request
+/// cannot also come from there.
+fn requests_live(text: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    value["live"].as_bool() == Some(true)
+}
+
 /// Run one command line. Every JSON success object carries `ok`, `command`
 /// and `version`, except `inspect FILE`, which prints exactly the project.
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
@@ -136,15 +239,27 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
         return Err(usage_failure(&args));
     };
     match (command, &args[1..]) {
-        ("skill", []) => return Ok(Output::Text(crate::guide::SKILL)),
+        ("skill", []) => return Ok(Output::Text(crate::guide::SKILL.into())),
         // The licence texts and the notices of the code built into the
         // binary, which travel with it. `licenses` is the same command.
-        ("licences" | "licenses", []) => return Ok(Output::Text(crate::guide::LICENCES)),
-        ("guide", [topic]) => return Ok(Output::Text(crate::guide::topic(topic)?)),
+        ("licences" | "licenses", []) => return Ok(Output::Text(crate::guide::LICENCES.into())),
+        ("guide", [topic]) => return Ok(Output::Text(crate::guide::topic(topic)?.into())),
         ("inspect", [file]) => {
             return Ok(Output::Json(
                 serde_json::to_value(store::load(Path::new(file))?).map_err(|e| e.to_string())?,
             ));
+        }
+        // Same checks as `diff FILE JSON`, same error on a bad project or
+        // ops; only the revision is printed, so a shell helper never has to
+        // pick it out of JSON text (which could hold user text that looks
+        // like a revision field).
+        ("diff", [file, input, flag]) if flag == "--revision" => {
+            let input = json_arg(input)?;
+            let revision = store::snapshot(Path::new(file), Some(&input))?["revision"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            return Ok(Output::Text(format!("{revision}\n").into()));
         }
         _ => {}
     }
@@ -170,13 +285,6 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
     Ok(Output::Json(value))
 }
 
-/// A recognised form whose implementation is not written yet: refuses
-/// without reading the project file or any argument, so a later lane can
-/// replace it without ever touching `USAGE`.
-fn not_built(form: &str) -> Result<Option<Value>, String> {
-    Err(format!("{form} is not built yet in this development build"))
-}
-
 /// The JSON commands. `Ok(None)`: no such command, or wrong arguments.
 fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
     match (command, rest) {
@@ -190,7 +298,8 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             crate::media::slices(Path::new(source)).map(Some)
         }
         ("audio", [op, source, options]) if op == "snap" => {
-            let snap = crate::snap::Snap::parse(options)?;
+            let options = json_arg(options)?;
+            let snap = crate::snap::Snap::parse(&options)?;
             crate::media::pitch(Path::new(source), Some(snap)).map(Some)
         }
         ("audio", [op, file, source]) if op == "import" => {
@@ -209,7 +318,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         }
         ("guide", []) => Ok(Some(crate::guide::list())),
         ("params", []) => Ok(Some(control::catalog())),
-        ("params", [flag, _voice]) if flag == "--voice" => not_built("params --voice VOICE"),
+        ("params", [flag, voice]) if flag == "--voice" => params_for_voice(voice).map(Some),
         ("musician", []) => Ok(Some(json!({
             "pitch":{"usage":"audio pitch SOURCE.wav","pitch_version":1,"read_only":true,
                 "schema":"schema.outputs.pitch","frame_clock":"source","hop_ms":10,
@@ -243,27 +352,54 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         }))),
         ("schema", []) => crate::schema::command(None).map(Some),
         ("schema", [name]) => crate::schema::command(Some(name)).map(Some),
-        ("schema", [input, _op]) if input == "edit" => not_built("schema edit OP"),
-        ("new", [file, input]) => crate::new::run(Path::new(file), input).map(Some),
+        ("schema", [input, op]) if input == "edit" => crate::schema::command_edit_op(op).map(Some),
+        ("new", [file, input]) => {
+            let input = json_arg(input)?;
+            crate::new::run(Path::new(file), &input).map(Some)
+        }
         ("recipes", []) => recipes::list("{}").map(Some),
-        ("recipes", [input]) => recipes::list(input).map(Some),
+        ("recipes", [input]) => {
+            let input = json_arg(input)?;
+            recipes::list(&input).map(Some)
+        }
         ("diagnose", [file]) => diagnose::report(Path::new(file), None).map(Some),
         ("diagnose", [file, mix]) => {
             diagnose::report(Path::new(file), Some(Path::new(mix))).map(Some)
         }
-        ("suggest", [file, input]) => diagnose::suggest(Path::new(file), input).map(Some),
+        ("suggest", [file, input]) => {
+            let input = json_arg(input)?;
+            diagnose::suggest(Path::new(file), &input).map(Some)
+        }
         ("preview", [file, out, input]) => {
-            crate::audio::preview(Path::new(file), Path::new(out), input).map(Some)
+            let resolved = json_arg(input)?;
+            if input == "-" && requests_live(&resolved) {
+                Err("a live preview reads its edits from standard input; \
+                     pass the request as an argument or @file"
+                    .to_string())
+            } else {
+                crate::audio::preview(Path::new(file), Path::new(out), &resolved).map(Some)
+            }
         }
         ("audition", [file, out, input]) => {
-            crate::audio::audition(Path::new(file), Path::new(out), input).map(Some)
+            let input = json_arg(input)?;
+            crate::audio::audition(Path::new(file), Path::new(out), &input).map(Some)
         }
-        ("fit", [input]) => timing::fit(input).map(Some),
-        ("fit", [file, input]) => crate::audio::fit_file(Path::new(file), input).map(Some),
+        ("fit", [input]) => {
+            let input = json_arg(input)?;
+            timing::fit(&input).map(Some)
+        }
+        ("fit", [file, input]) => {
+            let input = json_arg(input)?;
+            crate::audio::fit_file(Path::new(file), &input).map(Some)
+        }
         ("cues", [file]) => timing::cues(Path::new(file), None).map(Some),
-        ("cues", [file, input]) => timing::cues(Path::new(file), Some(input)).map(Some),
+        ("cues", [file, input]) => {
+            let input = json_arg(input)?;
+            timing::cues(Path::new(file), Some(&input)).map(Some)
+        }
         ("deliver", [file, out, input]) => {
-            crate::audio::deliver(Path::new(file), Path::new(out), input).map(Some)
+            let input = json_arg(input)?;
+            crate::audio::deliver(Path::new(file), Path::new(out), &input).map(Some)
         }
         ("summary", [file]) => store::project_summary(Path::new(file)).map(Some),
         ("watch", [file]) => store::watch(Path::new(file), None).map(Some),
@@ -280,15 +416,17 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         ("inspect", [file, flag]) if flag == "--revision" => {
             store::snapshot(Path::new(file), None).map(Some)
         }
-        ("diff", [file, input]) => store::snapshot(Path::new(file), Some(input)).map(Some),
-        ("diff", [_file, _input, flag]) if flag == "--revision" => {
-            not_built("diff FILE JSON --revision")
+        ("diff", [file, input]) => {
+            let input = json_arg(input)?;
+            store::snapshot(Path::new(file), Some(&input)).map(Some)
         }
         ("edit", [file, input]) => {
-            store::change(Path::new(file), Step::Edit(input), None).map(Some)
+            let input = json_arg(input)?;
+            store::change(Path::new(file), Step::Edit(&input), None).map(Some)
         }
         ("edit", [file, input, flag, hash]) if flag == "--if-match" => {
-            store::change(Path::new(file), Step::Edit(input), Some(hash)).map(Some)
+            let input = json_arg(input)?;
+            store::change(Path::new(file), Step::Edit(&input), Some(hash)).map(Some)
         }
         ("undo", [file]) => store::change(Path::new(file), Step::Undo, None).map(Some),
         ("undo", [file, flag, hash]) if flag == "--if-match" => {
@@ -359,6 +497,42 @@ fn rendered(
     }))
 }
 
+/// `params` filtered to one voice: `controls`, `params` and
+/// `patch_defaults` keep only that voice's rows; every other key is as
+/// `params` gives it.
+fn params_for_voice(voice: &str) -> Result<Value, String> {
+    if !model::VOICES.contains(&voice) {
+        return Err(format!(
+            "unknown voice: {}; the voices are {}",
+            model::clip(voice),
+            model::VOICES.join(", ")
+        ));
+    }
+    let mut value = control::catalog();
+    let has_voice = |row: &Value| {
+        row["voices"]
+            .as_array()
+            .is_some_and(|voices| voices.iter().any(|v| v.as_str() == Some(voice)))
+    };
+    for key in ["controls", "params"] {
+        let kept: Vec<Value> = value[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| has_voice(row))
+            .cloned()
+            .collect();
+        value[key] = json!(kept);
+    }
+    let patch = value["patch_defaults"]
+        .get(voice)
+        .cloned()
+        .unwrap_or(json!({}));
+    value["patch_defaults"] = json!({ voice: patch });
+    value["voice"] = json!(voice);
+    Ok(value)
+}
+
 /// Write a new project file and say what is in it.
 fn wrote(file: &Path, project: &crate::model::Project) -> Result<Value, String> {
     store::create(file, &store::serialize(project)?)?;
@@ -384,7 +558,10 @@ fn take(file: &Path, rest: &[String]) -> Result<Option<Value>, String> {
         ([action, name], _) if action == "restore" => {
             store::change(file, Step::Restore(name), guard)
         }
-        ([action, input], _) if action == "mix" => store::change(file, Step::Mix(input), guard),
+        ([action, input], _) if action == "mix" => {
+            let input = json_arg(input)?;
+            store::change(file, Step::Mix(&input), guard)
+        }
         _ => return Ok(None),
     }
     .map(Some)

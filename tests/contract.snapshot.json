@@ -1079,13 +1079,8 @@
       "stdout": "json"
     },
     "diff FILE JSON --revision | diff --revision | #0": {
-      "exit": 1,
-      "keys": {
-        "error": "string",
-        "ok": "boolean",
-        "version": "string"
-      },
-      "stderr": "json"
+      "exit": 0,
+      "stdout": "text"
     },
     "diff FILE JSON | diff | #0": {
       "exit": 0,
@@ -1739,13 +1734,24 @@
       "stdout": "json"
     },
     "params --voice VOICE | params --voice pad | #0": {
-      "exit": 1,
+      "exit": 0,
       "keys": {
-        "error": "string",
+        "about": "object",
+        "command": "string",
+        "controls": "array",
+        "curves": "array",
+        "limits": "object",
         "ok": "boolean",
-        "version": "string"
+        "params": "array",
+        "patch_defaults": "object",
+        "performance": "object",
+        "set": "object",
+        "time": "string",
+        "version": "string",
+        "voice": "string",
+        "voices": "array"
       },
-      "stderr": "json"
+      "stdout": "json"
     },
     "params | params | #0": {
       "exit": 0,
@@ -2182,13 +2188,18 @@
       "stdout": "json"
     },
     "schema edit OP | schema edit set | #0": {
-      "exit": 1,
+      "exit": 0,
       "keys": {
-        "error": "string",
+        "command": "string",
+        "dialect": "string",
+        "name": "string",
         "ok": "boolean",
+        "op": "string",
+        "schema": "object",
+        "usage": "string",
         "version": "string"
       },
-      "stderr": "json"
+      "stdout": "json"
     },
     "skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill install --dir skills | #0": {
       "exit": 0,
