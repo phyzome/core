@@ -559,12 +559,14 @@ fn stock(voice: &str, key: u8, body: f64, strike: f64) -> Layer {
 #[test]
 fn k3_stock_tones_sweep_and_keep_their_own_bend() {
     for path in PATHS {
-        // Key 69 is 440 Hz. At 40 ms thump's own bend is still 1.18 (it falls
-        // as 1 + 1.45 e^-52t), so the sweep must multiply it.
-        let bend = 440. * (1. + 1.45 * (-52. * 0.04_f64).exp());
+        // Key 69 is 440 Hz. Thump's own bend falls as 1 + 1.45 e^-52t and is
+        // still 1.18 at 40 ms, so the sweep must multiply it.
         for semitones in [12., -12.] {
             let l = stock("thump", 69, 1., 0.);
-            moves(l.clone(), path, bend, [0.04, 0.04, 0.04], semitones, 500.);
+            for at in [0.04_f64, 0.05, 0.06] {
+                let bend = 440. * (1. + 1.45 * (-52. * at).exp());
+                moves(l.clone(), path, bend, [at; 3], semitones, 500.);
+            }
             moves(l, path, 440., [0.12, 0.2, 0.3], semitones, 300.);
         }
         for (voice, partial) in [("rim", 1.), ("tick", 1.92)] {
