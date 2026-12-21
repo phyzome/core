@@ -111,12 +111,13 @@ impl<'de> Deserialize<'de> for ValuesInput {
     }
 }
 
-/// `set`'s own fields: `param`/`value`/`by` or `values`, mutually exclusive,
-/// with exactly one of `param` or `values` required. The derive on `Edit`
-/// cannot check two fields against each other, so this type has its own
-/// `Deserialize`, decoding the same fields `Edit`'s other ops decode inline
-/// and then checking them, so a `set` missing both fails to decode (and is
-/// explained) exactly as any other malformed op is.
+/// `set`'s own fields: `param`/`value`/`by` or `values`. Decoding refuses a
+/// `set` with neither `param` nor `values`; `values` beside `param`,
+/// `value` or `by` is refused separately, when the op is applied. The
+/// derive on `Edit` cannot check two fields against each other, so this
+/// type has its own `Deserialize`, decoding the same fields `Edit`'s other
+/// ops decode inline and then checking them, so a `set` missing both fails
+/// to decode (and is explained) exactly as any other malformed op is.
 pub(crate) struct SetOp {
     pub(crate) layer: String,
     pub(crate) param: Option<String>,

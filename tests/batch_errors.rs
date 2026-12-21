@@ -436,6 +436,8 @@ const SET_PARAM_ALLOWED: &str = "\"gain\", \"gain_db\", \"pan\", \"width\", \"ba
 fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
     let temp = project();
     let dir = temp.path();
+    let file = || fs::read(dir.join("p")).unwrap();
+    let before = file();
 
     // 1: a single op, neither `param` nor `values`.
     assert_eq!(
@@ -444,6 +446,7 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
             "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
         )
     );
+    assert_eq!(file(), before, "case 1 must leave the project untouched");
     // 2: the same, as the later op of a batch.
     assert_eq!(
         reject_both(
@@ -454,6 +457,7 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
             "invalid edit: op 1 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 1, column 81)"
         )
     );
+    assert_eq!(file(), before, "case 2 must leave the project untouched");
     // 3: `value` alone does not count as `param`.
     assert_eq!(
         reject_both(dir, r#"{"op":"set","layer":"pad","value":0.4}"#),
@@ -461,6 +465,7 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
             "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
         )
     );
+    assert_eq!(file(), before, "case 3 must leave the project untouched");
     // 4: an unknown `param`.
     assert_eq!(
         reject_both(
@@ -472,12 +477,14 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
          detune_cents, drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and \
          noise, strike, damping, decay_ms, tune_semitones, body (thump, rim, tick)"
     );
+    assert_eq!(file(), before, "case 4 must leave the project untouched");
     // 5: a missing `layer`.
     assert_eq!(
         reject_both(dir, r#"{"op":"set","param":"tone","value":0.4}"#),
         "invalid edit: op 0 (set): missing field `layer`; required: op, layer, param \
          (at line 0, column 0)"
     );
+    assert_eq!(file(), before, "case 5 must leave the project untouched");
     // 6: a wrong `value` type.
     assert_eq!(
         reject_both(
@@ -486,6 +493,7 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
         ),
         "op 0 (set): value: tone expected number, got string \"x\""
     );
+    assert_eq!(file(), before, "case 6 must leave the project untouched");
     // 7: an unknown field; `values` is not among the allowed fields here,
     // since beside `param` it is not allowed.
     assert_eq!(
@@ -496,6 +504,7 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
         "invalid edit: op 0 (set): unknown field `extra`; allowed fields: by, layer, op, \
          param, value (at line 0, column 0)"
     );
+    assert_eq!(file(), before, "case 7 must leave the project untouched");
 
     // Case 1 as the first op of a batch: the position is the first op's
     // own, not the second op's.
@@ -508,6 +517,11 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
             "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 1, column 27)"
         )
     );
+    assert_eq!(
+        file(),
+        before,
+        "case 1 as the first op of a batch must leave the project untouched"
+    );
     // Neither `param` nor `values`, with `by` alone: still both named.
     assert_eq!(
         reject_both(dir, r#"{"op":"set","layer":"pad","by":0.1}"#),
@@ -515,17 +529,16 @@ fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
             "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
         )
     );
-    // A valid `values` op: the untagged branch is still chosen and applies.
     assert_eq!(
-        run(
-            dir,
-            &[
-                "edit",
-                "p",
-                r#"{"op":"set","layer":"pad","values":{"tone":0.4}}"#
-            ],
-            true,
-        )["changed"],
-        true
+        file(),
+        before,
+        "neither param nor values, with by alone, must leave the project untouched"
     );
+    // A valid `values` op: the untagged branch is still chosen; `diff`
+    // reports it without writing, `edit` writes it.
+    let valid = r#"{"op":"set","layer":"pad","values":{"tone":0.4}}"#;
+    assert_eq!(run(dir, &["diff", "p", valid], true)["changed"], true);
+    assert_eq!(file(), before, "diff of a valid values op must not write");
+    assert_eq!(run(dir, &["edit", "p", valid], true)["changed"], true);
+    assert_ne!(file(), before, "edit of a valid values op must write");
 }
