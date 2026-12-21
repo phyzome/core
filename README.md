@@ -72,7 +72,7 @@ To try it, tell your agent: "Use the phyzome command to make a 30-second piece a
 
 - **Released binaries:** Linux on x86_64 with glibc 2.34 or newer (for example Ubuntu 22.04, Debian 12, RHEL 9 and newer), and macOS 11 or newer on Apple silicon. The installer refuses older systems rather than install a binary that will not run. Intel Macs, Windows and musl-based Linux get no binary.
 - **Bytes across machines:** both the Linux and the macOS binary use the system's math library, so the same binary can render different bytes on machines with different system libraries (a glibc or macOS version) or CPUs; each machine is consistent with itself, render after render and cached or not ([details](docs/install.md#the-same-binary-different-machines)).
-- **From source:** Linux and macOS with Rust 1.89 or newer. Other systems are untested.
+- **From source:** Linux and macOS with Rust 1.100 or newer. The minimum may rise in any minor release, with a note in the changelog. Other systems are untested.
 
 ## Build from source
 
