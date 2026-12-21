@@ -1,6 +1,6 @@
 # PHYZOME
 
-PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes played by built-in synthesizer and drum voices, or of WAV clips) and PHYZOME renders it to WAV: a stereo mix, one stem per layer, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text; every other command prints one JSON object.
+PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes played by built-in synthesizer and drum voices, or of WAV clips) and PHYZOME renders it to WAV: a stereo mix, one stem per layer, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text, `diff FILE JSON --revision` prints a bare revision, and every other command prints one JSON object.
 
 Version 0.6.1. Licensed under MIT or Apache-2.0.
 

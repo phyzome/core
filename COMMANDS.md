@@ -653,6 +653,7 @@ Use `inspect` to get exact layer IDs and zero-based note indexes. Each line belo
 {"op":"insert","layer":"lead","note":{"beat":94,"len":0.5,"key":76,"vel":72}}
 {"op":"modify","layer":"lead","index":0,"note":{"beat":8.5,"len":0.5,"key":75,"vel":86}}
 {"op":"remove","layer":"lead","index":1}
+{"op":"notes","layer":"lead","rows":[[90,0.5,72,72],[91,0.5,[76,79],72]]}
 {"op":"automation","layer":"lead","points":[{"beat":0,"value":0.2},{"beat":94,"value":0.8}]}
 {"op":"velocity","layer":"hat","start":32,"end":48,"delta":-8}
 {"op":"lane","layer":"chord","lane":{"param":"eq_db","points":[{"beat":0,"value":-2}]}}
@@ -678,9 +679,10 @@ To reach an exact endpoint, prefer `value`. Bounds apply to the parsed floating-
 
 `add_layer` appends an empty layer set up as `new` sets up a starting layer (only `id` and `voice` are required; see the [starting levels](docs/new.md#starting-levels-per-voice)). `remove_layer` refuses the only layer. `length` changes the score's length in beats; everything in the score must still fit. All three are refused under any lock. `schema edit` describes every op.
 
-- `set` controls linear `gain` 0–2, `pan` −1 (left) to 1 (right), [width and bass_mono_hz](#placement-and-width), `tone` and `space` 0–1, boolean `mute`, or `voice`: `kick`, `bass`, `hat`, `snare`, `pad`, `lead`, `pluck`, `poly`, `round`, `velvet`, `thump`, `rim`, `tick`. Patch voices also accept the appropriate [synth](#shape-a-patch) or [drum](#compare-drum-sounds) fields.
+- `set` controls linear `gain` 0–2, `pan` −1 (left) to 1 (right), [width and bass_mono_hz](#placement-and-width), `tone` and `space` 0–1, boolean `mute`, or `voice`: `kick`, `bass`, `hat`, `snare`, `pad`, `lead`, `pluck`, `poly`, `round`, `velvet`, `thump`, `rim`, `tick`. Patch voices also accept the appropriate [synth](#shape-a-patch) or [drum](#compare-drum-sounds) fields. `values` sets several of these (not `voice`) in one op, as `{"param":value,…}` or `{"param":{"by":delta}}` for `gain_db`/`tone`.
 - `set` also accepts `gain_db` (numeric dB up to `20*log10(2)` or `"silence"` for zero). This alias converts to stored `gain`; use `params` → `set.static_only.gain_db` for exact limits. Lanes still use amplitude. `levels FILE` reports both forms and isolated one-second sample peaks before ducking, trim and rounding. See [cache](docs/cache.md).
 - `insert` appends; `modify` replaces a whole note. `remove` shifts later indexes down. Indexes refer to the array **after** earlier operations, not sorted playback order. Remove multiple indexes in descending order.
+- `notes` appends 1 to 1024 rows in one op, each `[beat,len,key,vel]` (`key` may be an array of distinct keys, a chord): the notes that repeated `insert`s would store. A refusal names the row and slot, as in `rows[0][2]`, and nothing is appended.
 - `beat` and `len` are quarter notes from zero in 4/4. MIDI `key` 0–127, `vel` 1–127. A note must fit within the score, last at least half a 480-PPQ tick and have distinct rounded start/end ticks. On one layer, repeated keys cannot overlap on this grid.
 - `automation` replaces the entire CC1 lane. Supply increasing beats on distinct ticks, values 0–1. The renderer interpolates linearly and holds the endpoints. `[]` resets to constant 0.5.
 - `velocity` adds an integer delta to note **starts** in `[start,end)` beats, not notes already ringing. Empty selections, invalid windows and results outside 1–127 fail. Preview with `diff`; velocity can change timbre too.
