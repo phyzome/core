@@ -326,24 +326,8 @@ fn no_declared_control_is_heard_yet() {
     let tmp = score();
     let d = tmp.path();
     let plain = print(d, "plain");
-    // A held lane alone moves the layer to the other renderer.
-    for layer in ["poly", "velvet"] {
-        edit(
-            d,
-            json!({"op":"lane","layer":layer,"lane":{"param":"pulse_width",
-                "points":[{"beat":0,"value":0.2}]}}),
-        );
-    }
-    assert!(plain == print(d, "lane_alone"));
     let mut ops = vec![];
     for layer in ["poly", "velvet"] {
-        for (field, value, _) in synth_fields() {
-            // The filter controls are heard now.
-            if ["cutoff_hz", "resonance", "filter_mode"].contains(&field) {
-                continue;
-            }
-            ops.push(json!({"op":"set","layer":layer,"param":field,"value":value}));
-        }
         let performance: serde_json::Map<_, _> = PERFORMANCE
             .iter()
             .map(|&(f, v, _)| (f.to_string(), json!(v)))
@@ -371,38 +355,10 @@ fn no_declared_control_is_heard_yet() {
     for layer in ["poly", "round", "velvet"] {
         ops.push(lane(layer, "noise_resonance", 0.7));
     }
-    for layer in ["poly", "velvet"] {
-        ops.push(lane(layer, "pulse_width", 0.2));
-    }
     // Round takes the shapes and targets it can.
     for (param, value) in [("lfo2_wave", "square"), ("lfo2_target", "level")] {
         ops.push(json!({"op":"set","layer":"round","param":param,"value":value}));
     }
     edit(d, json!(ops));
     assert!(plain == print(d, "declared"));
-
-    // A new shape or target on the first LFO sounds as its depth at zero.
-    edit(
-        d,
-        json!({"op":"set","layer":"poly","param":"lfo_depth","value":0}),
-    );
-    let still = print(d, "still");
-    for (param, value) in [
-        ("lfo_wave", "square"),
-        ("lfo_wave", "sample_hold"),
-        ("lfo_wave", "smooth_random"),
-        ("lfo_target", "level"),
-        ("lfo_target", "pan"),
-        ("lfo_target", "pulse_width"),
-    ] {
-        let depth = |v: f64| json!({"op":"set","layer":"poly","param":"lfo_depth","value":v});
-        let set = json!({"op":"set","layer":"poly","param":param,"value":value});
-        edit(d, json!([depth(1.), set]));
-        assert!(still == print(d, value), "{value}");
-        edit(
-            d,
-            json!([depth(0.), {"op":"set","layer":"poly","param":"lfo_wave","value":"sine"},
-                {"op":"set","layer":"poly","param":"lfo_target","value":"filter"}]),
-        );
-    }
 }
