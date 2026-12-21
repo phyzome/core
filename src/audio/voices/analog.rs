@@ -196,17 +196,28 @@ impl Controls {
     }
 
     fn lfo(&mut self, p: f32, depth: f32) {
-        let wave = match self.patch.lfo_wave {
-            Wave::Sine => (TAU * p).sin(),
-            Wave::Triangle => 1. - 4. * (p - 0.5).abs(),
-        } * depth;
-        match self.patch.lfo_target {
-            Target::Pitch => self.pitch_ratio = (wave * 45. / 1200.).exp2(),
+        let value = wave(self.patch.lfo_wave, p) * depth;
+        self.modulate(self.patch.lfo_target, value);
+    }
+
+    // This assigns rather than accumulates. A second source aimed at the same
+    // target has to be combined with the first, not applied after it.
+    fn modulate(&mut self, target: Target, value: f32) {
+        match target {
+            Target::Pitch => self.pitch_ratio = (value * 45. / 1200.).exp2(),
             Target::Filter => {
                 self.pitch_ratio = 1.;
-                self.sweep = (wave * 1.65).exp2();
+                self.sweep = (value * 1.65).exp2();
             }
         }
+    }
+}
+
+// An LFO's value, -1..1, at a phase given in cycles.
+fn wave(shape: Wave, p: f32) -> f32 {
+    match shape {
+        Wave::Sine => (TAU * p).sin(),
+        Wave::Triangle => 1. - 4. * (p - 0.5).abs(),
     }
 }
 
