@@ -1,11 +1,12 @@
 //! A reader that stops reading (`phyzome schema | head -c 100`) is not a
 //! failure: the command exits 0 and says nothing. Any other write failure
 //! is still reported as "completed, but writing failed".
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -464,27 +465,16 @@ fn run_route(
     }
 }
 
-/// `deliver`'s `.OUT.wav.phyzome-delivery` receipt carries the destination
-/// path's own digest (necessarily unique per temporary directory) and the
-/// delivered file's device/inode/mtime/ctime (necessarily unique per file
-/// instance, by design: binding the receipt to this exact location and
-/// file, not a product of the command's input). Keep only `digest`, the
-/// delivered content's own hash, which a real difference would still change.
-fn normalize_file(name: &str, bytes: Vec<u8>) -> Vec<u8> {
-    if name.starts_with('.')
-        && name.ends_with(".phyzome-delivery")
-        && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
-    {
-        return json!({ "digest": v["digest"] }).to_string().into_bytes();
-    }
-    bytes
-}
-
 /// Every entry under `dir`, recursively, by its path relative to `dir`, each
-/// regular file with its bytes (a directory, or a FIFO fixture a refusal
-/// test created, gets none: opening a FIFO to read it would block forever
-/// with no writer); excludes the `@file` route's own input carrier, which
-/// is not an output of any command.
+/// regular file with its exact bytes (a directory, or a FIFO fixture a
+/// refusal test created, gets none: opening a FIFO to read it would block
+/// forever with no writer; a file this process cannot read, a fixture for
+/// that kind of refusal test, gets none either, rather than panicking —
+/// still enough to prove nothing was written where nothing could have
+/// been); excludes the `@file` route's own input carrier, which is not an
+/// output of any command. Nothing is normalized here: see `Allowed` for the
+/// declared fields a real difference may fall on without failing the
+/// three-way test.
 fn snapshot_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -498,9 +488,7 @@ fn snapshot_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             if file_type.is_dir() {
                 walk(base, &path, out);
             } else if file_type.is_file() {
-                let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                let bytes = normalize_file(name, fs::read(&path).unwrap());
-                out.insert(rel, bytes);
+                out.insert(rel, fs::read(&path).unwrap_or_default());
             } else {
                 out.insert(rel, vec![]);
             }
@@ -512,13 +500,8 @@ fn snapshot_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// Every leaf of a JSON value, by its path, as text; an object or array
-/// becomes its children's paths, a scalar its own. Not JSON (the bare
-/// revision line, or an error body that failed to parse) is one leaf at
-/// `""`. A path inside `dir` is normalised to `$DIR`, the only way two
-/// identical runs in different temporary directories could otherwise
-/// disagree.
-fn reply_fields(stdout: &[u8], dir: &Path) -> BTreeMap<String, String> {
-    let text = String::from_utf8_lossy(stdout).replace(&dir.display().to_string(), "$DIR");
+/// becomes its children's paths, a scalar its own.
+fn flatten_value(v: &Value) -> BTreeMap<String, String> {
     fn walk(v: &Value, path: String, out: &mut BTreeMap<String, String>) {
         match v {
             Value::Object(m) => {
@@ -537,13 +520,21 @@ fn reply_fields(stdout: &[u8], dir: &Path) -> BTreeMap<String, String> {
         }
     }
     let mut out = BTreeMap::new();
-    match serde_json::from_str::<Value>(&text) {
-        Ok(v) => walk(&v, String::new(), &mut out),
-        Err(_) => {
-            out.insert(String::new(), text);
-        }
-    }
+    walk(v, String::new(), &mut out);
     out
+}
+
+/// Every field of a command's stdout, by `flatten_value`. Not JSON (the bare
+/// revision line, or an error body that failed to parse) is one field at
+/// `""`. A path inside `dir` is normalised to `$DIR`, the only way two
+/// identical runs in different temporary directories could otherwise
+/// disagree.
+fn reply_fields(stdout: &[u8], dir: &Path) -> BTreeMap<String, String> {
+    let text = String::from_utf8_lossy(stdout).replace(&dir.display().to_string(), "$DIR");
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) => flatten_value(&v),
+        Err(_) => BTreeMap::from([(String::new(), text)]),
+    }
 }
 
 /// Every field path where the two maps disagree (including one holding it
@@ -556,6 +547,46 @@ fn differing_paths(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -
         .collect()
 }
 
+/// Every field that differs between two directory snapshots, qualified by
+/// the file it is in (`"file:/json/pointer"`) when both sides of that one
+/// file parse as JSON; a file present on only one side, or one whose bytes
+/// are not JSON on either side (a WAV, for instance), is reported by its own
+/// path alone, with no pointer, since there is then no finer way to say what
+/// differs — and no risk of a lossy text conversion of binary bytes masking
+/// a real difference, which comparing as JSON values directly avoids.
+fn differing_file_fields(
+    a: &BTreeMap<PathBuf, Vec<u8>>,
+    b: &BTreeMap<PathBuf, Vec<u8>>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let names: BTreeSet<&PathBuf> = a.keys().chain(b.keys()).collect();
+    for path in names {
+        let name = path.display().to_string();
+        match (a.get(path), b.get(path)) {
+            (Some(x), Some(y)) if x == y => {}
+            (Some(x), Some(y)) => {
+                match (
+                    serde_json::from_slice::<Value>(x),
+                    serde_json::from_slice::<Value>(y),
+                ) {
+                    (Ok(vx), Ok(vy)) => {
+                        for field in differing_paths(&flatten_value(&vx), &flatten_value(&vy)) {
+                            out.insert(format!("{name}:{field}"));
+                        }
+                    }
+                    _ => {
+                        out.insert(name);
+                    }
+                }
+            }
+            _ => {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
 struct Recorded {
     status: Option<i32>,
     stderr: Vec<u8>,
@@ -563,6 +594,8 @@ struct Recorded {
     files: BTreeMap<PathBuf, Vec<u8>>,
 }
 
+/// Does not assert success: a status divergence between routes is the
+/// three-way test's own concern, not this helper's.
 fn record(form: &str, guarded: bool, route: Route) -> Recorded {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -574,12 +607,6 @@ fn record(form: &str, guarded: bool, route: Route) -> Recorded {
         &prepared.suffix,
         route,
     );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{form} (guarded={guarded}) via {route:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
     Recorded {
         status: out.status.code(),
         stderr: out.stderr.clone(),
@@ -588,41 +615,177 @@ fn record(form: &str, guarded: bool, route: Route) -> Recorded {
     }
 }
 
-/// From two identical fresh starting states, run the argument form twice: a
-/// control establishing what two runs that did exactly the same thing may
-/// still disagree on, so later comparisons can tell a real difference from
-/// one of these.
-fn legitimate_differences(form: &str, guarded: bool) -> BTreeSet<String> {
-    let a = record(form, guarded, Route::Argument);
-    let b = record(form, guarded, Route::Argument);
-    assert_eq!(
-        a.files, b.files,
-        "{form} (guarded={guarded}): two argument-form runs from identical fresh states wrote \
-         different files; the test has no control for that"
-    );
-    differing_paths(&a.fields, &b.fields)
+/// Exactly which reply fields and file fields two runs of the same form,
+/// from identical fresh states, are allowed to disagree on — declared here,
+/// ahead of any run, from reading the code that produces each one, never
+/// from what one control run happened to show. A control run that tied by
+/// chance (the same wall-clock second, or the same file-system timestamp
+/// resolution, as the other) would make an empirically-derived list flip
+/// between passing and failing the very next time it runs; naming the field
+/// instead cannot.
+struct Allowed {
+    /// Reply field paths, `reply_fields`'s own format.
+    fields: &'static [&'static str],
+    /// `"file:/json/pointer"`, `differing_file_fields`'s own format.
+    files: &'static [&'static str],
 }
 
-/// Prints, for every form, the control's own reply-field differences (run
-/// with `-- --nocapture` to see it; put the table in the notes).
+const NOTHING_ALLOWED: Allowed = Allowed {
+    fields: &[],
+    files: &[],
+};
+
+/// `preview`'s wall-clock measurements of how long this run's own synthesis
+/// took, and everything derived from them (`src/audio/preview.rs`'s
+/// `offline_ms`/`warm_ms`; `src/audio/preview/capture.rs`'s `timing()`,
+/// every field there but `blocks`, `period_ms`, `last_block_frames` and
+/// `basis`, which come from the request or the grid, not the clock).
+const PREVIEW: Allowed = Allowed {
+    fields: &[
+        "/preparation/offline_ms",
+        "/preparation/warm_ms",
+        "/timing/elapsed_ms",
+        "/timing/processing_ms",
+        "/timing/processing_mean_ms",
+        "/timing/processing_p99_ms",
+        "/timing/processing_max_ms",
+        "/timing/mean_headroom_percent",
+        "/timing/worst_headroom_percent",
+        "/timing/processing_misses",
+        "/timing/wall_deadline_misses",
+        "/timing/worst_start_delay_ms",
+        "/timing/minimum_wall_slack_ms",
+        "/timing/worst_wall_headroom_percent",
+    ],
+    files: &[],
+};
+
+/// `deliver`'s `.out.wav.phyzome-delivery` receipt (`src/store/delivery.rs`'s
+/// `Receipt`/`Stamp`): every field that identifies this exact destination
+/// path and this exact file instance, not its content — the destination's
+/// own digest, the device and inode, and the modification/change times in
+/// both seconds and nanoseconds. Not `digest` (the delivered bytes' own
+/// hash) or `wav/len` (their length): both describe the content, and a real
+/// difference there must still fail.
+const DELIVER: Allowed = Allowed {
+    fields: &[],
+    files: &[
+        ".out.wav.phyzome-delivery:/phyzome_delivery_v1",
+        ".out.wav.phyzome-delivery:/wav/dev",
+        ".out.wav.phyzome-delivery:/wav/ino",
+        ".out.wav.phyzome-delivery:/wav/mtime",
+        ".out.wav.phyzome-delivery:/wav/mtime_nsec",
+        ".out.wav.phyzome-delivery:/wav/ctime",
+        ".out.wav.phyzome-delivery:/wav/ctime_nsec",
+    ],
+};
+
+fn allowed_differences(form: &str) -> Allowed {
+    match form {
+        "preview FILE OUT.wav JSON" => PREVIEW,
+        "deliver FILE OUT.wav JSON" => DELIVER,
+        _ => NOTHING_ALLOWED,
+    }
+}
+
+/// Whether `entry` (`"file:/json/pointer"`) is a field actually present,
+/// parsed as JSON, in that file in either snapshot — so a stale entry in
+/// `Allowed` is caught, not silently ignored.
+fn file_field_present(
+    a: &BTreeMap<PathBuf, Vec<u8>>,
+    b: &BTreeMap<PathBuf, Vec<u8>>,
+    entry: &str,
+) -> bool {
+    let (file, field) = entry.split_once(':').unwrap();
+    [a, b].into_iter().any(|files| {
+        files.get(Path::new(file)).is_some_and(|bytes| {
+            serde_json::from_slice::<Value>(bytes)
+                .is_ok_and(|v| flatten_value(&v).contains_key(field))
+        })
+    })
+}
+
+/// From two identical fresh starting states, run the argument form twice: a
+/// control proving the declared `allowed` list is neither hiding an unknown
+/// non-determinism (everything that actually differs between the two is in
+/// it) nor stale (everything declared is actually present to differ on).
+fn check_allowed_differences(form: &str, guarded: bool, allowed: &Allowed) {
+    let a = record(form, guarded, Route::Argument);
+    let b = record(form, guarded, Route::Argument);
+    for (label, r) in [("a", &a), ("b", &b)] {
+        assert_eq!(
+            r.status,
+            Some(0),
+            "{form} (guarded={guarded}): control run {label} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+    let field_diff = differing_paths(&a.fields, &b.fields);
+    let unknown: Vec<&String> = field_diff
+        .iter()
+        .filter(|f| !allowed.fields.contains(&f.as_str()))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "{form} (guarded={guarded}): two argument-form runs from identical fresh states \
+         disagree on undeclared reply field(s) {unknown:?}; add each to `Allowed` with a \
+         reason, or this is a real non-determinism"
+    );
+    for &f in allowed.fields {
+        assert!(
+            a.fields.contains_key(f) || b.fields.contains_key(f),
+            "{form} (guarded={guarded}): declared field {f:?} is not present in the reply; \
+             stale entry in `Allowed`"
+        );
+    }
+    let file_diff = differing_file_fields(&a.files, &b.files);
+    let unknown_files: Vec<&String> = file_diff
+        .iter()
+        .filter(|f| !allowed.files.contains(&f.as_str()))
+        .collect();
+    assert!(
+        unknown_files.is_empty(),
+        "{form} (guarded={guarded}): two argument-form runs from identical fresh states \
+         disagree on undeclared file field(s) {unknown_files:?}; add each to `Allowed` with \
+         a reason, or this is a real non-determinism"
+    );
+    for &f in allowed.files {
+        assert!(
+            file_field_present(&a.files, &b.files, f),
+            "{form} (guarded={guarded}): declared file field {f:?} is not present; stale \
+             entry in `Allowed`"
+        );
+    }
+}
+
 #[test]
 fn stdin_and_file_are_equivalent_to_the_argument_for_every_json_form() {
     for &form in JSON_FORMS {
         for &guarded in guarded_variants(form) {
-            let legit = legitimate_differences(form, guarded);
-            if legit.is_empty() {
-                println!("{form} (guarded={guarded}): no legitimate differences");
-            } else {
-                println!("{form} (guarded={guarded}): legitimately differs at {legit:?}");
-            }
+            let allowed = allowed_differences(form);
+            check_allowed_differences(form, guarded, &allowed);
             let arg = record(form, guarded, Route::Argument);
+            assert_eq!(
+                arg.status,
+                Some(0),
+                "{form} (guarded={guarded}) via Argument: {}",
+                String::from_utf8_lossy(&arg.stderr)
+            );
             for (name, route) in [("-", Route::Stdin), ("@file", Route::File)] {
                 let other = record(form, guarded, route);
                 let label = format!("{form} (guarded={guarded}) via {name}");
-                assert_eq!(other.status, arg.status, "{label}: exit status");
+                assert_eq!(
+                    other.status,
+                    arg.status,
+                    "{label}: exit status differs from the argument form: {}",
+                    String::from_utf8_lossy(&other.stderr)
+                );
                 assert!(other.stderr.is_empty(), "{label}: stderr");
                 let diff = differing_paths(&arg.fields, &other.fields);
-                let unexpected: Vec<&String> = diff.difference(&legit).collect();
+                let unexpected: Vec<&String> = diff
+                    .iter()
+                    .filter(|f| !allowed.fields.contains(&f.as_str()))
+                    .collect();
                 assert!(
                     unexpected.is_empty(),
                     "{label}: unexpected reply differences {unexpected:?} (arg={:?} other={:?})",
@@ -635,7 +798,15 @@ fn stdin_and_file_are_equivalent_to_the_argument_for_every_json_form() {
                         .map(|k| &other.fields[*k])
                         .collect::<Vec<_>>()
                 );
-                assert_eq!(other.files, arg.files, "{label}: output files differ");
+                let file_diff = differing_file_fields(&arg.files, &other.files);
+                let unexpected_files: Vec<&String> = file_diff
+                    .iter()
+                    .filter(|f| !allowed.files.contains(&f.as_str()))
+                    .collect();
+                assert!(
+                    unexpected_files.is_empty(),
+                    "{label}: unexpected file differences {unexpected_files:?}"
+                );
             }
         }
     }
@@ -723,7 +894,7 @@ fn a_live_preview_request_cannot_also_come_from_standard_input() {
     // Not specially refused as an argument or through `@file`: both reach
     // `preview` itself and fail identically (there is no dedicated stdin
     // pipe here for the live session itself to read from, a separate,
-    // pre-existing requirement this lane does not change).
+    // pre-existing requirement unaffected by any of this).
     let via_argument = run_route(dir, &prefix, live, &[], Route::Argument);
     let via_file = run_route(dir, &prefix, live, &[], Route::File);
     assert_eq!(via_argument.status.code(), via_file.status.code());
@@ -867,4 +1038,163 @@ fn the_128_kib_boundary_is_identical_through_stdin_and_file_for_edit_and_diff() 
             assert_eq!(snapshot_files(dir), before);
         }
     }
+}
+
+/// Every `@PATH` refusal names the path exactly once (counted, not merely
+/// found), so a hostile long path cannot make a hostile long message twice
+/// over.
+#[test]
+fn an_at_path_refusal_names_the_path_exactly_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    fs::create_dir(dir.join("adir")).unwrap();
+    fs::write(dir.join("big.json"), " ".repeat(128 * 1024 + 2)).unwrap();
+    let fifo_path = dir.join("afifo");
+    let status = Command::new("mkfifo").arg(&fifo_path).status().unwrap();
+    assert!(status.success());
+
+    for (arg, name) in [
+        ("@missing.json", "missing.json"),
+        ("@adir", "adir"),
+        ("@/dev/null", "/dev/null"),
+        ("@afifo", "afifo"),
+        ("@big.json", "big.json"),
+    ] {
+        let out = phyzome(dir).args(["edit", "p.json", arg]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{arg}");
+        let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+        let message = v["error"].as_str().unwrap();
+        assert_eq!(
+            message.matches(name).count(),
+            1,
+            "{arg}: {message:?} names {name:?} other than exactly once"
+        );
+    }
+}
+
+/// A path about 5000 characters long that does not exist gives one short
+/// line, not an error proportional to the path's own length.
+#[test]
+fn a_very_long_missing_at_path_gives_a_short_one_line_message() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    let long = "x".repeat(5000);
+    let out = phyzome(dir)
+        .args(["edit", "p.json", &format!("@{long}")])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let message = v["error"].as_str().unwrap();
+    assert!(!message.contains('\n'), "{message:?}: more than one line");
+    assert!(
+        message.len() < 200,
+        "{message:?}: {} bytes, not bounded well under the path's own 5000",
+        message.len()
+    );
+}
+
+/// A symbolic link to a valid JSON file, and a file with more than one hard
+/// link, are each refused, and the message says so.
+#[test]
+fn a_symlink_and_a_hard_link_are_both_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    fs::write(dir.join("real.json"), EDIT_OP).unwrap();
+
+    symlink(dir.join("real.json"), dir.join("link.json")).unwrap();
+    let out = phyzome(dir)
+        .args(["edit", "p.json", "@link.json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let message = v["error"].as_str().unwrap();
+    assert!(message.contains("link.json"), "{message}");
+    assert!(message.contains("link"), "{message}: doesn't say so");
+
+    fs::hard_link(dir.join("real.json"), dir.join("hardlinked.json")).unwrap();
+    let out = phyzome(dir)
+        .args(["edit", "p.json", "@hardlinked.json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let message = v["error"].as_str().unwrap();
+    assert!(message.contains("hardlinked.json"), "{message}");
+    assert!(message.contains("link"), "{message}: doesn't say so");
+}
+
+/// A file this process cannot read is refused with the operating system's
+/// own reason (not the generic "expected a regular file" of a wrong type),
+/// the path named exactly once, nothing written. Skipped, with a printed
+/// line rather than a failure, if this process can read a `0o000` file
+/// regardless, as a privileged user can.
+#[test]
+fn an_unreadable_file_is_refused_with_the_operating_systems_reason() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    let secret = dir.join("secret.json");
+    fs::write(&secret, EDIT_OP).unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+
+    if fs::File::open(&secret).is_ok() {
+        println!(
+            "an_unreadable_file_is_refused_with_the_operating_systems_reason: skipped, this \
+             process can read a 0o000 file regardless (running as root?)"
+        );
+        return;
+    }
+
+    let before = snapshot_files(dir);
+    let out = phyzome(dir)
+        .args(["edit", "p.json", "@secret.json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let message = v["error"].as_str().unwrap();
+    assert_eq!(
+        message.matches("secret.json").count(),
+        1,
+        "{message:?}: names secret.json other than exactly once"
+    );
+    assert!(
+        !message.contains("expected a regular file"),
+        "{message:?}: should be the operating system's own reason, not the type refusal"
+    );
+    assert_eq!(snapshot_files(dir), before);
+}
+
+/// A file over the bound and standard input of the same length give the
+/// same message, apart from which names the source.
+#[test]
+fn an_oversized_file_and_standard_input_give_the_same_message_apart_from_the_source() {
+    const BOUND: usize = 128 * 1024;
+    let two_over = format!("{EDIT_OP}{}", " ".repeat(BOUND - EDIT_OP.len() + 2));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    let prefix = v(&["edit", "p.json"]);
+
+    let via_stdin = run_route(dir, &prefix, &two_over, &[], Route::Stdin);
+    let stdin_err: Value = serde_json::from_slice(&via_stdin.stderr).unwrap();
+    let stdin_message = stdin_err["error"].as_str().unwrap();
+    let (stdin_name, stdin_rest) = stdin_message.split_once(": ").unwrap();
+    assert_eq!(stdin_name, "standard input");
+
+    let via_file = run_route(dir, &prefix, &two_over, &[], Route::File);
+    let file_err: Value = serde_json::from_slice(&via_file.stderr).unwrap();
+    let file_message = file_err["error"].as_str().unwrap();
+    let (file_name, file_rest) = file_message.split_once(": ").unwrap();
+    assert_eq!(file_name, INPUT_CARRIER);
+
+    assert_eq!(
+        stdin_rest, file_rest,
+        "messages differ beyond the source's own name: {stdin_message:?} vs {file_message:?}"
+    );
 }

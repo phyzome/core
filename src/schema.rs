@@ -3569,4 +3569,14 @@ mod tests {
             "layers[0] (a): bass_mono_hz must be a number: 0 or in 40..=300, got string \"x\""
         );
     }
+
+    #[test]
+    fn dedup_keeps_the_first_of_each_repeated_value_in_order() {
+        let a = json!({"op":"set","layer":"x","param":"tone","value":0.1});
+        let b = json!({"op":"set","layer":"y","param":"tone","value":0.2});
+        assert_eq!(
+            dedup(vec![a.clone(), b.clone(), a.clone(), a.clone(), b.clone()]),
+            vec![a, b]
+        );
+    }
 }

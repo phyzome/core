@@ -3,11 +3,14 @@ use crate::{
     store::{self, Step},
     timing,
 };
+use rustix::fs::{Mode, OFlags};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     ffi::OsString,
+    fs::{self, File},
     io::{self, Read},
+    os::unix::fs::MetadataExt,
     path::Path,
 };
 
@@ -148,11 +151,7 @@ fn json_arg(source: &str) -> Result<Cow<'_, str>, String> {
         if path.is_empty() {
             return Err(format!("{}: @ needs a path", model::clip(source)));
         }
-        let name = model::clip(path);
-        let data = store::regular(Path::new(path), bound)
-            .map_err(|e| e.to_string())
-            .and_then(|file| read_bounded(file, bound));
-        (name, data)
+        (model::clip(path), read_file(Path::new(path), bound))
     };
     let data = data.map_err(|e| format!("{name}: {e}"))?;
     if data.is_empty() {
@@ -161,6 +160,43 @@ fn json_arg(source: &str) -> Result<Cow<'_, str>, String> {
     String::from_utf8(data)
         .map(Cow::Owned)
         .map_err(|_| format!("{name}: input is not UTF-8"))
+}
+
+/// `@PATH`'s file: a symbolic link, a file with more than one hard link, a
+/// directory, a device or a FIFO are all refused, named by the caller (never
+/// repeated here, so a long path cannot make a long message); a FIFO never
+/// blocks, because this metadata check alone already answers "not a regular
+/// file" before any `open` is attempted. The open itself uses the same
+/// flags `store::regular` does (read-only, no-follow, non-blocking,
+/// close-on-exec) and re-checks the opened handle, guarding the race
+/// between the two checks. Unlike calling `store::regular`, a failure of
+/// the open itself (no read permission, say) is told apart from a failure
+/// of that second check: the former is reported as the operating system's
+/// own reason, the latter as "expected a regular file with one link". A
+/// file over `bound` is refused later by `read_bounded`, not here, so both
+/// routes give the identical "too long" message.
+fn read_file(path: &Path, bound: usize) -> Result<Vec<u8>, String> {
+    let is_regular = |m: &fs::Metadata| m.is_file() && m.nlink() == 1;
+    let meta = fs::symlink_metadata(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => "no such file".to_string(),
+        _ => e.to_string(),
+    })?;
+    if !is_regular(&meta) {
+        return Err("expected a regular file with one link".to_string());
+    }
+    let file = File::from(
+        rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if !is_regular(&opened) {
+        return Err("expected a regular file with one link".to_string());
+    }
+    read_bounded(file, bound)
 }
 
 /// Reads at most one byte over `bound` through a bounded reader, so the
