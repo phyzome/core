@@ -63,12 +63,41 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.app.slug == "github-actions") | select(.name != "the tag is releasable")]')
-          printf '%s\n' "$runs" | jq -r '.[] | "\(.name): \(.status) \(.conclusion)"'
-          passed=$(printf '%s\n' "$runs" | jq '[.[] | select(.conclusion == "success")] | length')
-          other=$(printf '%s\n' "$runs" | jq '[.[] | select(.conclusion != "success")] | length')
-          [ "$passed" -ge 6 ] && [ "$other" -eq 0 ] || { echo "the commit's checks are not all green ($passed passed, $other not)"; exit 1; }
+          # The six check runs of ci.yml decide this, by name. Every other
+          # check run on the commit is excluded on purpose: the later jobs of
+          # this workflow declare `needs: gate`, so while this step runs they
+          # are queued with a null conclusion, and ci.yml cancels a superseded
+          # run, whose check runs stay on the commit beside the newest ones.
+          # So take the highest id for each name -- ids increase, so that is
+          # the latest attempt -- and require all six, completed and green.
+          # The reply is filtered by jq itself, not by `gh --jq`, so that the
+          # filter runs in the implementation it was written and tried against.
+          #
+          # Nothing ties this list of names to ci.yml: adding a job there that
+          # a release must wait for means adding its name here by hand. The
+          # names must match ci.yml character for character, or the job they
+          # name counts as absent and no tag can pass this step.
+          reply=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100")
+          summary=$(printf '%s\n' "$reply" | jq -c '
+            ["Linux, Rust minimum","Linux, Rust stable","macOS, Rust minimum",
+             "macOS, Rust stable","dependency licences","no private text"] as $want
+            | [.check_runs[] | select(.app.slug == "github-actions")
+                             | select(.name | IN($want[]))]
+            | group_by(.name) | map(max_by(.id))
+            | {found: [.[] | .name] | sort,
+               bad: [.[] | select(.status != "completed" or .conclusion != "success")
+                         | "\(.name): \(.status) \(.conclusion)"]}')
+          # A reply jq could not read at all aborts the step on jq's own exit
+          # status; an empty one does not, because jq reads no values and
+          # succeeds. Say why rather than leaving the counts below to fail on
+          # an empty string.
+          [ -n "$summary" ] || { echo "the check-runs reply was empty"; exit 1; }
+          printf '%s\n' "$summary" | jq -r '"found: \(.found | join(", "))", "not green: \(.bad | join(", "))"'
+          found=$(printf '%s\n' "$summary" | jq '.found | length')
+          bad=$(printf '%s\n' "$summary" | jq '.bad | length')
+          [ "$found" -eq 6 ] && [ "$bad" -eq 0 ] || {
+            echo "the six ci checks are not all present and green ($found of 6 found, $bad not green)"
+            exit 1; }
 
   linux:
     name: Linux binary (built in ubuntu:22.04)
