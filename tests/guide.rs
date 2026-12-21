@@ -1450,9 +1450,9 @@ fn r4_compose_and_edit_rules() {
     assert!(commands.contains("Preflight every edit"));
 }
 
-/// B-13: `@file`/`-` are not special to `edit`/`diff`; every JSON argument,
-/// on any command, accepts them. B-10: `@PATH` refuses a symbolic link or a
-/// file with more than one hard link, and the ground rule says so.
+/// `@file`/`-` are not special to `edit`/`diff`; every JSON argument, on
+/// any command, accepts them. `@PATH` refuses a symbolic link or a file
+/// with more than one hard link, and the ground rule says so.
 #[test]
 fn the_ground_rule_covers_every_json_argument_and_the_link_restriction() {
     let temp = tempfile::tempdir().unwrap();
@@ -1478,7 +1478,7 @@ fn the_ground_rule_covers_every_json_argument_and_the_link_restriction() {
     );
 }
 
-/// B-19: changing `voice` resets the `synth`/`drum` patch, not `tone` or the
+/// Changing `voice` resets the `synth`/`drum` patch, not `tone` or the
 /// layer's other fields.
 #[test]
 fn changing_voice_does_not_claim_tone_resets() {

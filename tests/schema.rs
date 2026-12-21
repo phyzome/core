@@ -1946,7 +1946,7 @@ fn schema_edit_op_shrinks_the_reply() {
     }
 }
 
-/// B-17: `notes` rows are kept in the order they were written (`inspect`'s
+/// `notes` rows are kept in the order they were written (`inspect`'s
 /// indexes follow that order), not resorted into key order.
 #[test]
 fn notes_rows_description_says_written_order_not_key_order() {
@@ -1969,7 +1969,7 @@ fn notes_rows_description_says_written_order_not_key_order() {
     );
 }
 
-/// B-10: `@PATH` refuses a symbolic link and any file with more than one
+/// `@PATH` refuses a symbolic link and any file with more than one
 /// hard link; that restriction is named in the schema's general notes.
 #[test]
 fn schema_notes_state_the_at_path_link_restriction() {

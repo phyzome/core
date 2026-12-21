@@ -474,7 +474,7 @@ fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
             "values.gain_db: by: gain_db expected a number in",
         ),
         // An absolute value out of range, caught by the same validation a
-        // separate `set` would hit, now named by its entry (reader finding 1).
+        // separate `set` would hit, and named by its entry.
         (
             r#"{"op":"set","layer":"pad","values":{"pan":5}}"#,
             "layers[0] (pad): values.pan: pan must be in -1..=1, got 5",

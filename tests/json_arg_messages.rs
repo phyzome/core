@@ -1,8 +1,8 @@
-//! Regression tests for the F2 bug-bash fixes to `json_arg` (`src/cli.rs`):
-//! the real per-position bound named in an oversize message, and `audio
-//! snap`'s stated exception (B-01, B-09); a long `@PATH` clipped so its
-//! file name survives (B-11); and a dangling link, a directory and a live
-//! link each named for what they are (B-12).
+//! What `json_arg` (`src/cli.rs`) says when it refuses an argument: the
+//! real per-position bound named in an oversize message, and `audio snap`'s
+//! stated exception; a long `@PATH` clipped so its file name survives; and
+//! a dangling link, a directory and a live link each named for what they
+//! are.
 mod common;
 
 use common::phyzome;
@@ -41,7 +41,7 @@ fn refused(dir: &Path, args: &[&str]) -> String {
     v["error"].as_str().unwrap().to_string()
 }
 
-/// B-01: `edit` and `diff` share one real bound, `edit::MAX_INPUT` (128
+/// `edit` and `diff` share one real bound, `edit::MAX_INPUT` (128
 /// KiB, 131072 bytes); the message must name that, not 131073 (one byte
 /// over it — the point at which `json_arg`'s own, unmoved read threshold
 /// decides this is its message to print, not the number to print in it).
@@ -63,8 +63,8 @@ fn edit_and_diff_name_their_own_131072_byte_bound() {
     }
 }
 
-/// B-01: `suggest`'s real bound is 4096 bytes, 32 times smaller than the
-/// 131073 the bug bash found every position's message naming instead.
+/// `suggest`'s real bound is 4096 bytes, 32 times smaller than the 131073
+/// every position's message named before.
 #[test]
 fn suggest_names_its_own_4096_byte_bound_not_131073() {
     let temp = tempfile::tempdir().unwrap();
@@ -78,7 +78,7 @@ fn suggest_names_its_own_4096_byte_bound_not_131073() {
     );
 }
 
-/// B-01, F2b: `preview`'s real bound (measured from `phyzome schema`'s own
+/// `preview`'s real bound (measured from `phyzome schema`'s own
 /// `limits.request_bytes.preview`, 65536) is read at run time through
 /// `schema_request_bound`, which panics if that key ever goes missing or
 /// is renamed — unlike `suggest` above, this position had no test at all,
@@ -100,7 +100,7 @@ fn preview_names_its_own_65536_byte_bound() {
     );
 }
 
-/// B-01, F2b: `audition`'s real bound, measured and read the same way as
+/// `audition`'s real bound, measured and read the same way as
 /// `preview`'s, through the same `schema_request_bound` helper and so the
 /// same unguarded panic risk if its key ever disappeared.
 #[test]
@@ -116,7 +116,7 @@ fn audition_names_its_own_65536_byte_bound() {
     );
 }
 
-/// B-01, F2b: `take FILE mix`'s real bound, the fourth and last position
+/// `take FILE mix`'s real bound, the fourth and last position
 /// that reads its bound through `schema_request_bound` rather than a
 /// constant named directly in `cli.rs`.
 #[test]
@@ -132,7 +132,7 @@ fn take_mix_names_its_own_65536_byte_bound() {
     );
 }
 
-/// B-01, F2b: `new`'s bound is named directly from `new::MAX_REQUEST`
+/// `new`'s bound is named directly from `new::MAX_REQUEST`
 /// rather than through `schema_request_bound`, and so far had no test
 /// either. The oversize argument is refused before `new::run` ever looks
 /// at whether FILE already exists (confirmed by reading `dispatch`'s `new`
@@ -150,7 +150,7 @@ fn new_names_its_own_65536_byte_bound() {
     );
 }
 
-/// B-01, F2b: `cues`'s bound is named directly from
+/// `cues`'s bound is named directly from
 /// `timing::MAX_CUES_REQUEST`, and so far had no test either.
 #[test]
 fn cues_names_its_own_4096_byte_bound() {
@@ -275,7 +275,7 @@ fn a_131073_byte_input_still_reaches_edits_own_message_unchanged() {
     );
 }
 
-/// B-11: a long `@PATH` is clipped so the identifying end — the file name —
+/// A long `@PATH` is clipped so the identifying end — the file name —
 /// survives, rather than the 64 characters of parent directories that
 /// identify nothing and were kept before.
 #[test]
@@ -301,7 +301,7 @@ fn a_long_at_path_keeps_its_file_name_not_its_parents() {
     assert!(message.ends_with(": no such file"), "{message:?}");
 }
 
-/// B-12: a dangling link is a missing file, and should say so — the same
+/// A dangling link is a missing file, and should say so — the same
 /// message as a path that never existed.
 #[test]
 fn a_dangling_symlink_says_no_such_file() {
@@ -313,7 +313,7 @@ fn a_dangling_symlink_says_no_such_file() {
     assert_eq!(message, "dangle.json: no such file");
 }
 
-/// B-12: a directory names itself, rather than the generic "regular file"
+/// A directory names itself, rather than the generic "regular file"
 /// refusal that used to also cover a symbolic link.
 #[test]
 fn a_directory_says_it_is_a_directory() {
@@ -325,7 +325,7 @@ fn a_directory_says_it_is_a_directory() {
     assert_eq!(message, "somedir: is a directory");
 }
 
-/// B-12: a live symbolic link is still refused on purpose, but is now
+/// A live symbolic link is still refused on purpose, but is now
 /// named as a link, not as "not a regular file" (true of a directory too,
 /// and naming neither). A file with more than one hard link keeps its old
 /// message, which was already accurate, and is still refused.
@@ -352,7 +352,7 @@ fn a_live_symlink_and_a_two_link_file_are_still_refused_and_now_named() {
     );
 }
 
-/// B-09: `audio snap` has no bound of its own. A request passed directly
+/// `audio snap` has no bound of its own. A request passed directly
 /// as an argument is still accepted at any size (0.7.0 adds no refusal
 /// 0.6.1 did not have), while `@file` and `-` still carry `json_arg`'s own
 /// reading limit — named honestly as that reading limit, not as this
