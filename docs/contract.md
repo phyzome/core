@@ -7,7 +7,7 @@ What a script or an agent may rely on in PHYZOME, and what it may not.
 ## Commands
 
 - The command forms are the ones `phyzome help` lists under `usage`; each keeps its name, arguments and order, and new commands and forms may be added.
-- A JSON argument is one shell argument: a JSON value, a dash to read standard input, or an at sign and a path to read that file. Paths are ordinary file paths.
+- A JSON argument is one shell argument: a JSON value, a dash for standard input, or an at sign and path for a file, with limits in [COMMANDS.md](../COMMANDS.md#interface). Paths are ordinary file paths.
 - `phyzome`, `phyzome help`, `phyzome --help` and `phyzome -h` all say, in the field `help`, that `phyzome skill` prints the working instructions.
 
 ## Output and exit status
@@ -23,7 +23,7 @@ What a script or an agent may rely on in PHYZOME, and what it may not.
 - **The one exception:** `inspect FILE` prints exactly the project object, so it can be saved as a project file. Its `version` is the project format version, integer 1. `inspect FILE --revision` follows the rule above, holding the project under `project`.
 - A check that runs and fails is a success: `fit FILE JSON` exits 0 with `pass` false.
 - Every error object has `ok` false, `version` and `error` (a string). It may also have `completed` true: the operation finished but its response could not be written; don't repeat it. A command line PHYZOME cannot read (no command, an unknown command, wrong arguments) also gets `help` and `usage`, both strings.
-- Exit status 0 means success. Every refusal or failure PHYZOME reports exits with 1 and its error object; a crash that PHYZOME could not report (a panic) exits non-zero with another code and may print no JSON. A bare `phyzome` is an unread command line: exit 1, with the help in its error object. When the reader of stdout closes the pipe early (`phyzome schema` piped into head, say), the command still completes and exits 0 without a message.
+- Exit status 0 means success. Every refusal or failure PHYZOME reports exits with 1 and its error object; a crash that PHYZOME could not report (a panic) exits non-zero with another code, such as 101, and may print no JSON. A bare `phyzome` is an unread command line: exit 1, with help in its error object. When the reader of stdout closes the pipe early (`phyzome schema` piped into head), the command still completes and exits 0 without a message.
 - Opt-in lines on stderr, written only after a success: `PHYZOME_METERS=1` with `render` adds one JSON object of meters; `PHYZOME_CACHE_LOG=1` adds one JSON object under `phyzome_cache`; a live `preview` writes one JSON object when it is ready. Each carries `version`; with several, stderr has one object per line.
 - **Polls take the writer lock.** A `watch` poll and every `transport` call take the same exclusive, non-blocking lock as a command that writes, and the lock is on the project's folder, not the file. So a poll and a writer, or two polls, on any project in the same folder can refuse each other: the second exits 1 with an error (today `cannot lock output parent`) and writes nothing. Retry it.
 
@@ -50,7 +50,7 @@ Compared with 0.5.1, 0.6.0 added:
 
 - **Commands and forms:** `summary FILE`, `levels FILE`, `watch FILE`, `watch FILE --since CURSOR`, `transport FILE prepare OUT.wav`, `transport FILE play RENDER_ID TOKEN TICK_US` and the same with `pause`, `position` or `seek` (which adds `FRAME`), `audio probe SOURCE.wav`, `audio pitch SOURCE.wav`, `audio slices SOURCE.wav`, `audio snap SOURCE.wav JSON`, `audio import PROJECT.json SOURCE.wav`.
 - **Edit ops:** `clip`, `duck`, `clear_duck`, `voice_processing`, `clear_voice_processing`, `resonators`, `clear_resonators`, `continuous`, `clear_continuous`, `video`, `clear_video`, `harmony`.
-- **Inputs:** `tempo` takes `tempo_map`; `set` takes `gain_db`; a layer's `voice` may be `audio`; lanes and gesture links take `pitch_semitones`, `am_depth`, `fm_index`, `mod_ratio`, `ring_mix`, `noise_lowpass_hz`, `noise_highpass_hz`; `performance` takes `gear_num`, `gear_den`, `gear_mix`, `gear_phase`; `audition` takes `aligned`; `cues` takes `export`. Clips take optional `pitch`, `stretch`, `pitch_curve`, `speed_curve`, `stretch_curve`, `correction_cents`, `formant_preservation` (added or set) and `beat_offset_frames`, set by `split` and `repeat` of a beat-placed clip, keeping pieces joined through tempo changes. The project format stays version 1, gaining optional fields only.
+- **Inputs:** `tempo` takes `tempo_map`; `set` takes `gain_db`; a layer's `voice` may be `audio`; lanes and gesture links take `pitch_semitones`, `am_depth`, `fm_index`, `mod_ratio`, `ring_mix`, `noise_lowpass_hz`, `noise_highpass_hz`; `performance` takes `gear_num`, `gear_den`, `gear_mix`, `gear_phase`; `audition` takes `aligned`; `cues` takes `export`. Clips take optional `pitch`, `stretch`, `pitch_curve`, `speed_curve`, `stretch_curve`, `correction_cents`, `formant_preservation` (added or set; see `phyzome guide stretch`) and `beat_offset_frames`, set by `split` and `repeat` of a beat-placed clip, keeping pieces joined through tempo changes. The project format stays version 1, gaining optional fields only.
 - **Keys on existing outputs:** `audition` `render_id`, `revision`, `source_version`; `take list` `active_take`, `takes[].active`; `params` `controls`; `musician` `levels`, `pitch`, `slices`, `snap`, `transport`, `watch`; `schema` `outputs`; the conditional keys above.
 - **Format numbers.** `summary_version`, `levels_version`, `watch_version`, `transport_version`, `pitch_version` (`audio pitch`, `audio snap`), `slices_version`, cue `export`'s `version` are integers, each 1, each naming its output's format under the outputs rule; a break raises it. `phyzome schema` describes each under `outputs` except the cue export, whose keys `cues` prints.
 
@@ -58,7 +58,7 @@ Compared with 0.5.1, 0.6.0 added:
 
 Compared with 0.6.1, 0.7.0 added:
 
-- A dash for standard input, or an at sign and path for a file, at every JSON argument.
+- A dash or an at sign and path, at every JSON argument.
 - `params --voice VOICE`, `schema edit OP` and `diff FILE JSON --revision`; `values` in a `set` op; the `notes` op.
 - Rust 1.100 minimum (may rise in any minor release); no project-format change.
 
