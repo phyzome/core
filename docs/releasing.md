@@ -4,7 +4,7 @@ A release is one commit of `main`, built and checked by the release workflow, th
 
 ## Before the tag
 
-1. Every change reaches `main` through a pull request whose checks pass: formatting, lint and tests on Linux and macOS with the minimum and the current Rust, the dependency licences, and the scan for private text.
+1. Every change reaches `main` through a pull request whose checks pass: formatting, lint and tests on Linux and macOS with the current Rust, a compile-only check with the minimum Rust, the dependency licences, and the scan for private text.
 2. `Cargo.toml` and `Cargo.lock` name the new version, and `CHANGELOG.md` has a `## <version>` section whose first line is the release date.
 
 ## The tag builds the release

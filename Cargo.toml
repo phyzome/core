@@ -2,7 +2,7 @@
 name = "phyzome"
 version = "0.6.1"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 description = "A headless music instrument for agents: you write a score as JSON and it renders WAV audio and MIDI."

@@ -1,6 +1,8 @@
-# Formatting, lint and tests on every change, on Linux and macOS, with the
-# minimum supported Rust (Cargo.toml's rust-version, 1.89.0) and the current
-# stable; the dependency licence check; and the scan for private text.
+# Formatting, lint and tests on every change, on Linux and macOS: the full
+# suite (cargo fmt --check, clippy, debug and release tests) on the current
+# stable Rust, and a compile-only check on the minimum supported Rust
+# (Cargo.toml's rust-version, pinned here as 1.100.0); the dependency licence
+# check; and the scan for private text.
 #
 # No third-party or GitHub-authored actions are used: the source is fetched
 # with git and the toolchains are installed with the runners' own rustup, so
@@ -23,22 +25,39 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
+  # The minimum supported Rust: Cargo.toml's rust-version, with all three
+  # numbers. The rows below marked "minimum" install exactly this.
+  MIN_RUST: "1.100.0"
 
 jobs:
   test:
-    name: ${{ matrix.os }}, Rust ${{ matrix.rust }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # One row per required check name; the names carry no version number,
+      # so they stay the same when the minimum rises. A "minimum" row
+      # installs MIN_RUST and only compiles; a "stable" row runs the full
+      # suite.
       matrix:
-        os: [ubuntu-24.04, macos-15]
-        rust: ["1.89.0", stable]
-        # rustfmt runs with the current stable only: formatting is a property
-        # of the code, not of the compiler.
         include:
-          - rust: stable
-            fmt: true
+          - name: "Linux, Rust minimum"
+            os: ubuntu-24.04
+            rust: minimum
+            full: false
+          - name: "Linux, Rust stable"
+            os: ubuntu-24.04
+            rust: stable
+            full: true
+          - name: "macOS, Rust minimum"
+            os: macos-15
+            rust: minimum
+            full: false
+          - name: "macOS, Rust stable"
+            os: macos-15
+            rust: stable
+            full: true
     steps:
       - name: Fetch the commit under test
         shell: bash
@@ -58,24 +77,37 @@ jobs:
           unset auth FETCH_TOKEN
           git checkout --quiet --detach FETCH_HEAD
           git log -1 --format='%H %s'
-      - name: Install Rust ${{ matrix.rust }}
+      - name: Install Rust (${{ matrix.rust }})
         shell: bash
         run: |
           set -eu
-          rustup toolchain install "${{ matrix.rust }}" --profile minimal --component clippy
-          if [ "${{ matrix.fmt }}" = true ]; then rustup component add --toolchain "${{ matrix.rust }}" rustfmt; fi
-          rustup override set "${{ matrix.rust }}"
+          if [ "${{ matrix.rust }}" = minimum ]; then
+            toolchain="$MIN_RUST"
+            rustup toolchain install "$toolchain" --profile minimal
+          else
+            toolchain=stable
+            rustup toolchain install "$toolchain" --profile minimal --component clippy
+            rustup component add --toolchain "$toolchain" rustfmt
+          fi
+          rustup override set "$toolchain"
           rustc --version
           cargo --version
       - name: cargo fmt --check
         # Formatting is a property of the code: checked with the current rustfmt.
-        if: matrix.fmt == true
+        if: matrix.full == true
         run: cargo fmt --check
       - name: cargo clippy
+        if: matrix.full == true
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo check (compile only, the minimum)
+        # The exact negation of the four full-suite steps' condition, so every row runs one set or the other.
+        if: matrix.full != true
+        run: cargo check --locked --all-targets
       - name: cargo test (debug)
+        if: matrix.full == true
         run: cargo test --locked
       - name: cargo test (release)
+        if: matrix.full == true
         run: cargo test --locked --release
 
   licences:

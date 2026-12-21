@@ -22,7 +22,7 @@ There is no promise of how soon an issue or a pull request gets an answer.
 
 ## Checking a change
 
-With Rust 1.89 or newer, run what the `ci` workflow runs:
+With the current stable Rust, run what the `ci` workflow runs (1.100 is the oldest Rust the source builds with):
 
 ```sh
 cargo fmt --check
@@ -31,7 +31,7 @@ cargo test --locked
 cargo test --locked --release
 ```
 
-The workflow runs them on Linux and macOS, with Rust 1.89.0 and the current stable (formatting with the current stable only). It also checks the dependencies' licences:
+The workflow runs the full suite above on Linux and macOS with the current stable Rust, and a compile-only check (`cargo check --locked --all-targets`, no formatting, lint or tests) with the minimum Rust, 1.100.0. It also checks the dependencies' licences:
 
 ```sh
 cargo fetch --locked
