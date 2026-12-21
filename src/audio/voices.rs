@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 mod analog;
 mod continuous;
 mod kit;
-pub(super) use analog::{Scheduler, chorus, chorus_tick};
+pub(super) use analog::{Scheduler, chorus, chorus_tick, needs_scheduler};
 
 const DT: f32 = 1. / RATE as f32;
 
@@ -22,9 +22,7 @@ fn variation(seed: u64, note: &Note, start: usize, stable: bool) -> u64 {
 pub(super) fn perform(audio: &mut [Stereo], cc: &[f32], layer: &Layer, beat: f64, seed: u64) {
     let mut cursor = Cursor::new(layer, beat);
     let p = layer.performance.unwrap_or_default();
-    if matches!(layer.voice.as_str(), "poly" | "round" | "velvet")
-        && (layer.performance.is_some() || analog::HELD.iter().any(|&k| cursor.active(k)))
-    {
+    if needs_scheduler(layer) {
         return analog::perform(audio, cc, layer, beat, seed, cursor);
     }
 

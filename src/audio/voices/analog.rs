@@ -9,8 +9,10 @@ mod modulation;
 mod performance;
 #[cfg(test)]
 mod tests;
-pub(in crate::audio) use performance::Scheduler;
-pub(super) use performance::{HELD, perform};
+#[cfg(test)]
+use performance::HELD;
+pub(super) use performance::perform;
+pub(in crate::audio) use performance::{Scheduler, needs_scheduler};
 
 // Smooth both sides of a ramp's discontinuity over a sample each (polyBLEP).
 fn ramp(p: f32, step: f32) -> f32 {

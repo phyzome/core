@@ -1,6 +1,6 @@
 use super::*;
 use crate::audio::voices;
-use crate::control::{Cursor, Curve, Lane, Param, Point};
+use crate::control::{Cursor, Curve, Gesture, Lane, Link, Param, Point};
 use crate::model::Drum;
 
 const BEAT: usize = 12_000;
@@ -61,6 +61,42 @@ fn dry(l: &Layer) -> Vec<Stereo> {
             .all(|x| x.is_finite() && x.abs() < 32.)
     );
     audio
+}
+
+#[test]
+fn only_analog_performance_and_held_controls_need_the_scheduler() {
+    for name in ["round", "poly", "velvet"] {
+        let plain = layer(name);
+        assert!(!needs_scheduler(&plain), "{name}: plain");
+        let mut l = plain.clone();
+        l.performance = Some(Performance::default());
+        assert!(needs_scheduler(&l), "{name}: performance");
+        for param in HELD {
+            let mut l = plain.clone();
+            l.lanes = vec![lane(param, 0.5, 0.5)];
+            assert!(needs_scheduler(&l), "{name}: {param:?} lane");
+            let mut l = plain.clone();
+            l.gestures = vec![Gesture {
+                id: "g".into(),
+                points: lane(param, 0., 1.).points,
+                links: vec![Link {
+                    param,
+                    from: 0.5,
+                    to: 0.5,
+                }],
+            }];
+            assert!(needs_scheduler(&l), "{name}: {param:?} gesture");
+        }
+        let mut l = plain.clone();
+        l.lanes = vec![lane(Param::RoomSend, 0., 1.), lane(Param::Gain, 0., 1.)];
+        assert!(!needs_scheduler(&l), "{name}: effects only");
+    }
+    for name in ["thump", "rim", "tick", "kick", "bass", "pad", "lead"] {
+        let mut l = layer(name);
+        l.performance = Some(Performance::default());
+        l.lanes = vec![lane(Param::Tone, 0., 1.)];
+        assert!(!needs_scheduler(&l), "{name}");
+    }
 }
 
 #[test]

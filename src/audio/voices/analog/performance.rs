@@ -19,6 +19,20 @@ pub(in crate::audio::voices) const HELD: [Param; 14] = [
     Param::Resonance,
 ];
 
+// Only analog voices have one, and only settings that must be followed frame by
+// frame call for it. A layer sent down a plain path instead ignores them
+// without any error.
+pub(in crate::audio) fn needs_scheduler(layer: &Layer) -> bool {
+    let held = |param| HELD.contains(&param);
+    matches!(layer.voice.as_str(), "poly" | "round" | "velvet")
+        && (layer.performance.is_some()
+            || layer.lanes.iter().any(|lane| held(lane.param))
+            || layer
+                .gestures
+                .iter()
+                .any(|g| g.links.iter().any(|link| held(link.param))))
+}
+
 #[derive(Clone, Copy)]
 struct Event {
     at: usize,
