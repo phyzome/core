@@ -1,6 +1,6 @@
 # Formatting, lint and tests on every change, on Linux and macOS, with the
 # minimum supported Rust (Cargo.toml's rust-version, 1.89.0) and the current
-# stable; and the dependency licence check.
+# stable; the dependency licence check; and the scan for private text.
 #
 # No third-party or GitHub-authored actions are used: the source is fetched
 # with git and the toolchains are installed with the runners' own rustup, so
@@ -107,3 +107,23 @@ jobs:
           cargo fetch --locked
           python3 -I scripts/licences.py rule
           python3 -I scripts/licences.py check
+
+  private:
+    name: no private text
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch the commit under test
+        shell: bash
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init --quiet .
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          unset auth FETCH_TOKEN
+          git checkout --quiet --detach FETCH_HEAD
+      - name: No home path, e-mail address, account number, key id or private host name in any tracked file
+        run: python3 -I scripts/private-scan.py
