@@ -9,7 +9,7 @@ use std::{ffi::OsString, path::Path};
 /// Every command form, `|`-separated. An installer reads `skill` and
 /// `skill install` from it to learn what a binary can do, so keep each form
 /// starting with its command word.
-pub const USAGE: &str = "phyzome --version | help | skill | skill targets | skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill uninstall AGENT|--dir DIR [--dry-run] | guide [TOPIC] | licences | params | musician | schema [NAME] | new FILE JSON | recipes [JSON] | diagnose FILE [MIX.wav] | suggest FILE JSON | preview FILE OUT.wav JSON | audition FILE OUT.wav JSON | fit JSON | fit FILE JSON | cues FILE [JSON] | deliver FILE OUT.wav JSON | inspect FILE [--revision] | summary FILE | watch FILE [--since CURSOR] | transport FILE prepare OUT.wav | transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME] | levels FILE | diff FILE JSON | edit FILE JSON [--if-match HASH] | undo FILE [--if-match HASH] | redo FILE [--if-match HASH] | take FILE save NAME [--if-match HASH] | take FILE list | take FILE restore NAME [--if-match HASH] | take FILE mix JSON [--if-match HASH] | render FILE DIR | midi FILE MIDI | import MIDI FILE | cache status|clear | audio probe SOURCE.wav | audio pitch SOURCE.wav | audio slices SOURCE.wav | audio snap SOURCE.wav JSON | audio import PROJECT.json SOURCE.wav";
+pub const USAGE: &str = "phyzome --version | help | skill | skill targets | skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill uninstall AGENT|--dir DIR [--dry-run] | guide [TOPIC] | licences | params | params --voice VOICE | musician | schema [NAME] | schema edit OP | new FILE JSON | recipes [JSON] | diagnose FILE [MIX.wav] | suggest FILE JSON | preview FILE OUT.wav JSON | audition FILE OUT.wav JSON | fit JSON | fit FILE JSON | cues FILE [JSON] | deliver FILE OUT.wav JSON | inspect FILE [--revision] | summary FILE | watch FILE [--since CURSOR] | transport FILE prepare OUT.wav | transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME] | levels FILE | diff FILE JSON | diff FILE JSON --revision | edit FILE JSON [--if-match HASH] | undo FILE [--if-match HASH] | redo FILE [--if-match HASH] | take FILE save NAME [--if-match HASH] | take FILE list | take FILE restore NAME [--if-match HASH] | take FILE mix JSON [--if-match HASH] | render FILE DIR | midi FILE MIDI | import MIDI FILE | cache status|clear | audio probe SOURCE.wav | audio pitch SOURCE.wav | audio slices SOURCE.wav | audio snap SOURCE.wav JSON | audio import PROJECT.json SOURCE.wav | upgrade | upgrade --check | upgrade VERSION";
 
 /// The one line an agent that has never met PHYZOME needs: what it is and
 /// where the instructions are. `help` prints it, and every refusal of the
@@ -18,7 +18,7 @@ pub const HELP: &str = "PHYZOME is a headless music instrument: you write a scor
 
 /// The command words, as `help` lists them. `-h` and `--help` are spellings
 /// of `help`.
-pub const COMMANDS: [&str; 32] = [
+pub const COMMANDS: [&str; 33] = [
     "audio",
     "--version",
     "help",
@@ -51,6 +51,7 @@ pub const COMMANDS: [&str; 32] = [
     "midi",
     "import",
     "cache",
+    "upgrade",
 ];
 
 fn known(command: &str) -> bool {
@@ -169,6 +170,13 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
     Ok(Output::Json(value))
 }
 
+/// A recognised form whose implementation is not written yet: refuses
+/// without reading the project file or any argument, so a later lane can
+/// replace it without ever touching `USAGE`.
+fn not_built(form: &str) -> Result<Option<Value>, String> {
+    Err(format!("{form} is not built yet in this development build"))
+}
+
 /// The JSON commands. `Ok(None)`: no such command, or wrong arguments.
 fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
     match (command, rest) {
@@ -189,7 +197,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             crate::media::import(Path::new(file), Path::new(source)).map(Some)
         }
         ("--help" | "-h" | "help", []) => Ok(Some(
-            json!({"help": HELP, "usage": USAGE, "commands": COMMANDS}),
+            json!({"help": HELP, "usage": USAGE, "commands": COMMANDS.as_slice()}),
         )),
         ("--version", []) => Ok(Some(json!({}))),
         ("skill", [action]) if action == "targets" => crate::skill::targets().map(Some),
@@ -201,6 +209,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         }
         ("guide", []) => Ok(Some(crate::guide::list())),
         ("params", []) => Ok(Some(control::catalog())),
+        ("params", [flag, _voice]) if flag == "--voice" => not_built("params --voice VOICE"),
         ("musician", []) => Ok(Some(json!({
             "pitch":{"usage":"audio pitch SOURCE.wav","pitch_version":1,"read_only":true,
                 "schema":"schema.outputs.pitch","frame_clock":"source","hop_ms":10,
@@ -234,6 +243,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         }))),
         ("schema", []) => crate::schema::command(None).map(Some),
         ("schema", [name]) => crate::schema::command(Some(name)).map(Some),
+        ("schema", [input, _op]) if input == "edit" => not_built("schema edit OP"),
         ("new", [file, input]) => crate::new::run(Path::new(file), input).map(Some),
         ("recipes", []) => recipes::list("{}").map(Some),
         ("recipes", [input]) => recipes::list(input).map(Some),
@@ -271,6 +281,9 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             store::snapshot(Path::new(file), None).map(Some)
         }
         ("diff", [file, input]) => store::snapshot(Path::new(file), Some(input)).map(Some),
+        ("diff", [_file, _input, flag]) if flag == "--revision" => {
+            not_built("diff FILE JSON --revision")
+        }
         ("edit", [file, input]) => {
             store::change(Path::new(file), Step::Edit(input), None).map(Some)
         }
@@ -306,6 +319,11 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         ("import", [input, file]) => {
             let project = midi::decode(&store::read(Path::new(input), 2 << 20)?)?;
             wrote(Path::new(file), &project).map(Some)
+        }
+        ("upgrade", []) => crate::upgrade::run(None).map(Some),
+        ("upgrade", [flag]) if flag == "--check" => crate::upgrade::check().map(Some),
+        ("upgrade", [version]) if !version.starts_with('-') => {
+            crate::upgrade::run(Some(version)).map(Some)
         }
         _ => Ok(None),
     }

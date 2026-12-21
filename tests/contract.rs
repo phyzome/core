@@ -422,6 +422,36 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
     ]
 }
 
+/// (usage form, arguments, isolated?): forms whose pinned behaviour is a
+/// refusal rather than a success, because the form is not built yet, or,
+/// for `upgrade`, because a development build must never replace itself or
+/// reach the network. The test runs the isolated entries (the `upgrade`
+/// ones) with an install address on a closed loopback port.
+fn refusals() -> Vec<(&'static str, Vec<String>, bool)> {
+    let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    vec![
+        (
+            "params --voice VOICE",
+            v(&["params", "--voice", "pad"]),
+            false,
+        ),
+        ("schema edit OP", v(&["schema", "edit", "set"]), false),
+        (
+            "diff FILE JSON --revision",
+            v(&[
+                "diff",
+                "song.json",
+                r#"{"op":"set","layer":"pad","param":"tone","value":0.3}"#,
+                "--revision",
+            ]),
+            false,
+        ),
+        ("upgrade", v(&["upgrade"]), true),
+        ("upgrade --check", v(&["upgrade", "--check"]), true),
+        ("upgrade VERSION", v(&["upgrade", "9.9.9"]), true),
+    ]
+}
+
 #[test]
 fn watch_polls_once_and_distinguishes_undo_from_no_change() {
     let temp = tempfile::tempdir().unwrap();
@@ -498,7 +528,12 @@ fn the_contract_holds_and_matches_its_snapshot() {
     let usage = help["usage"].as_str().unwrap();
     let forms: Vec<&str> = usage.trim_start_matches("phyzome ").split(" | ").collect();
     let calls = invocations();
-    let covered: std::collections::BTreeSet<&str> = calls.iter().map(|(f, _)| *f).collect();
+    let refusals = refusals();
+    let covered: std::collections::BTreeSet<&str> = calls
+        .iter()
+        .map(|(f, _)| *f)
+        .chain(refusals.iter().map(|(f, _, _)| *f))
+        .collect();
     for f in &forms {
         assert!(
             covered.contains(f),
@@ -590,6 +625,69 @@ fn the_contract_holds_and_matches_its_snapshot() {
             "two invocations share the label {key:?}"
         );
     }
+
+    // The forms pinned as refusals. Each isolated one (`upgrade`) gets an
+    // install address on a loopback port that was closed just before it
+    // runs, the installer's skill step off (`PHYZOME_INSTALL_SKILL=0`), and
+    // no proxy for that address, so a request is refused on this machine and
+    // never leaves it. Another process could take the port in the moment
+    // between closing it and the command running; the address is still
+    // loopback. The home directory is already a temporary one (`run`). The
+    // build under test is hashed before and after, so a run that replaced it
+    // fails the test.
+    let binary = Path::new(env!("CARGO_BIN_EXE_phyzome"));
+    let digest_before = blake3::hash(&fs::read(binary).unwrap());
+    for (form, args, isolated) in &refusals {
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let install_base = format!("http://127.0.0.1:{port}");
+        let extra: Vec<(&str, &str)> = if *isolated {
+            vec![
+                ("PHYZOME_INSTALL_BASE", install_base.as_str()),
+                ("PHYZOME_INSTALL_SKILL", "0"),
+                ("NO_PROXY", "127.0.0.1"),
+                ("no_proxy", "127.0.0.1"),
+            ]
+        } else {
+            vec![]
+        };
+        let r = run(dir, &argv, &extra);
+        let label = format!("{form} :: {}", args.join(" "));
+        assert_eq!(r.code, Some(1), "{label}");
+        assert!(r.stdout.is_empty(), "{label}: stdout");
+        let v = one_json_line(&r.stderr, &label);
+        assert_eq!(v["ok"], json!(false), "{label}");
+        assert_eq!(v["version"], json!(VERSION), "{label}");
+        assert!(v["error"].is_string(), "{label}");
+        assert!(
+            v.get("usage").is_none(),
+            "{label}: a usage key means no dispatch arm refused it"
+        );
+        let words: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .filter(|a| !a.ends_with(".json") && !a.starts_with('{') && !a.starts_with('['))
+            .collect();
+        let nth = *seen.entry(*form).and_modify(|n| *n += 1).or_insert(0);
+        let key = format!("{form} | {} | #{nth}", words.join(" "));
+        assert!(
+            outputs
+                .insert(
+                    key.clone(),
+                    json!({"exit": 1, "stderr": "json", "keys": shape(&v)})
+                )
+                .is_none(),
+            "two invocations share the label {key:?}"
+        );
+    }
+    let digest_after = blake3::hash(&fs::read(binary).unwrap());
+    assert_eq!(
+        digest_before, digest_after,
+        "the build under test was replaced while the refusals ran"
+    );
 
     // Opt-in stderr lines carry the version too.
     let r = run(
