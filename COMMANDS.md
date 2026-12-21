@@ -628,7 +628,6 @@ from the new base tempo at beat zero to 120 BPM at beat eight.
 | `cache clear` | Delete every stem cache entry. |
 | `midi FILE MIDI` | Write MIDI to a **new** file without rendering audio. |
 | `import MIDI FILE` | Decode into a **new** project. |
-| `upgrade`, `upgrade --check`, `upgrade VERSION` | Arriving in 0.7.0: check for a newer release, or replace this binary with it. Not built yet: this development build refuses all three forms and contacts nothing. |
 
 `render`, `preview`, `audition`, `fit FILE JSON` and `deliver` reuse each unchanged layer's audio from the [stem cache](docs/cache.md); the bytes are the same as an uncached print. `PHYZOME_CACHE=off` disables it, `PHYZOME_CACHE=verify` re-synthesizes every cached layer and fails on any difference, `PHYZOME_CACHE_DIR` and `PHYZOME_CACHE_MAX_BYTES` (default 1 GB) set its location and cap (an existing directory is only used if it is yours, not group- or world-writable, and empty or already a PHYZOME cache), and `PHYZOME_CACHE_LOG=1` adds one JSON line to stderr listing each layer as `hit`, `miss`, `rejected` or `silent`.
 

@@ -29,7 +29,6 @@ pub mod tempo;
 mod testing;
 mod timing;
 mod transport;
-pub mod upgrade;
 pub mod video;
 mod vocal_envelope;
 mod vocal_pitch;

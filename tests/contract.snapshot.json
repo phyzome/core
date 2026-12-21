@@ -31,8 +31,7 @@
     "render",
     "midi",
     "import",
-    "cache",
-    "upgrade"
+    "cache"
   ],
   "errors": {
     "a missing file": {
@@ -2499,33 +2498,6 @@
       },
       "stdout": "json"
     },
-    "upgrade --check | upgrade --check | #0": {
-      "exit": 1,
-      "keys": {
-        "error": "string",
-        "ok": "boolean",
-        "version": "string"
-      },
-      "stderr": "json"
-    },
-    "upgrade VERSION | upgrade 9.9.9 | #0": {
-      "exit": 1,
-      "keys": {
-        "error": "string",
-        "ok": "boolean",
-        "version": "string"
-      },
-      "stderr": "json"
-    },
-    "upgrade | upgrade | #0": {
-      "exit": 1,
-      "keys": {
-        "error": "string",
-        "ok": "boolean",
-        "version": "string"
-      },
-      "stderr": "json"
-    },
     "watch FILE [--since CURSOR] | watch | #0": {
       "exit": 0,
       "keys": {
@@ -2603,10 +2575,7 @@
     "audio pitch SOURCE.wav",
     "audio slices SOURCE.wav",
     "audio snap SOURCE.wav JSON",
-    "audio import PROJECT.json SOURCE.wav",
-    "upgrade",
-    "upgrade --check",
-    "upgrade VERSION"
+    "audio import PROJECT.json SOURCE.wav"
   ],
   "version_line": "0.6"
 }
