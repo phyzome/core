@@ -253,9 +253,7 @@ impl Scheduler {
             c.detune = (cents / 1200.).exp2();
             c.inner = c.detune.powf(0.37);
         }
-        c.cutoff = cursor.get(Param::CutoffHz);
-        // TPT damping = 1/Q; never approach undamped feedback.
-        c.damping = cursor.get(Param::Resonance).map(|r| 1.6 - 1.35 * r);
+        c.set_filter(cursor.get(Param::CutoffHz), cursor.get(Param::Resonance));
         active.retain_mut(|v| {
             let mut sample = [0.; 2];
             v.voice.tick(&mut sample, now - v.start, cc, c);

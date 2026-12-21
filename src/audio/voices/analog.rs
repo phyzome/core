@@ -170,7 +170,7 @@ impl Controls {
             .unwrap();
         let p = layer.performance.unwrap_or_default();
         let detune = (patch.detune_cents as f32 / 1200.).exp2();
-        Self {
+        let mut controls = Self {
             patch,
             p,
             bass: layer.voice == "round",
@@ -192,7 +192,19 @@ impl Controls {
             pitch_ratio: 1.,
             modulation: modulation::Settings::default(),
             sweep: 1.,
-        }
+        };
+        controls.set_filter(None, None);
+        controls
+    }
+
+    // A lane or gesture wins over the patch's own value; with neither, the
+    // voice chooses.
+    fn set_filter(&mut self, cutoff: Option<f32>, resonance: Option<f32>) {
+        self.cutoff = cutoff.or(self.patch.cutoff_hz.map(|v| v as f32));
+        // TPT damping = 1/Q; never approach undamped feedback.
+        self.damping = resonance
+            .or(self.patch.resonance.map(|v| v as f32))
+            .map(|r| 1.6 - 1.35 * r);
     }
 
     fn lfo(&mut self, p: f32, depth: f32) {

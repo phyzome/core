@@ -161,6 +161,28 @@ mod f1 {
     }
 
     #[test]
+    fn a_lane_that_starts_late_wins_from_the_first_frame() {
+        for voice in VOICES {
+            for (param, fixed, from, to) in [
+                (Param::CutoffHz, 300., 6000., 500.),
+                (Param::Resonance, 0.9, 0.1, 0.4),
+            ] {
+                let mut l = phrase(voice);
+                let mut late = lane(param, from, to);
+                late.points[0].beat = 0.5;
+                late.points[1].beat = 1.;
+                l.lanes = vec![late];
+                let expected = dry(&l);
+                match param {
+                    Param::CutoffHz => patch(&mut l).cutoff_hz = Some(fixed),
+                    _ => patch(&mut l).resonance = Some(fixed),
+                }
+                assert!(dry(&l) == expected, "{voice} {param:?}");
+            }
+        }
+    }
+
+    #[test]
     fn auto_gives_back_the_voices_own_sound() {
         for voice in VOICES {
             let mut project = crate::testing::ensemble();
