@@ -1,0 +1,242 @@
+# A release: pushing the tag vX.Y.Z builds the two binaries from that commit,
+# tests and checks each on the system that built it, installs each on a fresh
+# system the way a user does, and leaves a DRAFT GitHub release holding the
+# files the site serves. Nothing is published here: a maintainer reads the
+# draft, deploys the site from its files and only then publishes the draft
+# (docs/releasing.md).
+#
+# The only actions used are GitHub's own artifact pair, pinned to full commit
+# ids. No stored secret is used. Every job has read-only access except the
+# last, which may write the draft release and nothing else.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  # The Rust the release binaries are built with. Raise it deliberately.
+  RELEASE_RUST: "1.100.1"
+
+jobs:
+  gate:
+    name: the tag is releasable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: Fetch the tagged commit and main
+        shell: bash
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init --quiet .
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" "+refs/heads/main:refs/remotes/origin/main"
+          unset auth FETCH_TOKEN
+          git checkout --quiet --detach "$GITHUB_SHA"
+      - name: The tag names the version in Cargo.toml, on a commit of main, with its changelog entry dated
+        shell: bash
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "the tagged commit is not on main"; exit 1; }
+          entry=$(awk -v h="## $version" '$0 == h { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md)
+          [ -n "$entry" ] || { echo "CHANGELOG.md has no '## $version' section"; exit 1; }
+          if printf '%s\n' "$entry" | head -n 5 | grep -q -i 'unreleased'; then echo "the changelog entry still says Unreleased"; exit 1; fi
+      - name: Every check of this commit passed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.app.slug == "github-actions") | select(.name != "the tag is releasable")]')
+          printf '%s\n' "$runs" | jq -r '.[] | "\(.name): \(.status) \(.conclusion)"'
+          passed=$(printf '%s\n' "$runs" | jq '[.[] | select(.conclusion == "success")] | length')
+          other=$(printf '%s\n' "$runs" | jq '[.[] | select(.conclusion != "success")] | length')
+          [ "$passed" -ge 6 ] && [ "$other" -eq 0 ] || { echo "the commit's checks are not all green ($passed passed, $other not)"; exit 1; }
+
+  linux:
+    name: Linux binary (built in ubuntu:22.04)
+    needs: gate
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 45
+    steps:
+      - name: Tools
+        shell: bash
+        run: |
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q
+          apt-get install -q -y --no-install-recommends ca-certificates curl git gcc libc6-dev binutils file perl python3
+          curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RELEASE_RUST"
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+      - name: Fetch the tagged commit
+        shell: bash
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init --quiet .
+          git config --global --add safe.directory "$PWD"
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          unset auth FETCH_TOKEN
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Build, test and check
+        shell: bash
+        run: sh scripts/release/build.sh out
+      - name: Report
+        if: always()
+        shell: bash
+        run: cat out/report.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: out
+          retention-days: 7
+          if-no-files-found: error
+
+  mac:
+    name: Mac binary (macos-15, Apple silicon)
+    needs: gate
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Fetch the tagged commit
+        shell: bash
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init --quiet .
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          unset auth FETCH_TOKEN
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Install the pinned Rust
+        shell: bash
+        run: |
+          set -eu
+          rustup toolchain install "$RELEASE_RUST" --profile minimal
+          rustup override set "$RELEASE_RUST"
+      - name: Build, test and check
+        shell: bash
+        run: sh scripts/release/build.sh out
+      - name: Report
+        if: always()
+        shell: bash
+        run: cat out/report.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: out
+          retention-days: 7
+          if-no-files-found: error
+
+  install:
+    name: install on a fresh ${{ matrix.label }}
+    needs: [linux, mac]
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: "Ubuntu 22.04", os: ubuntu-24.04, container: "ubuntu:22.04", build: linux, target: x86_64-unknown-linux-gnu, requires: out/REQUIRES }
+          - { label: "Ubuntu 24.04", os: ubuntu-24.04, container: "", build: linux, target: x86_64-unknown-linux-gnu, requires: out/REQUIRES }
+          - { label: "macOS 15", os: macos-15, container: "", build: mac, target: aarch64-apple-darwin, requires: "-" }
+    steps:
+      - name: Tools (container only)
+        if: matrix.container != ''
+        shell: bash
+        run: |
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q
+          apt-get install -q -y --no-install-recommends ca-certificates curl git perl python3
+          git config --global --add safe.directory "$PWD"
+      - name: Fetch the tagged commit
+        shell: bash
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init --quiet .
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          unset auth FETCH_TOKEN
+          git checkout --quiet --detach FETCH_HEAD
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.build }}
+          path: out
+      - name: Install from a local server as a user does, then the README's first piece
+        shell: bash
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          sh scripts/release/try-install.sh "$version" "out/phyzome-$version-${{ matrix.target }}" "${{ matrix.requires }}" installed
+          cat installed/install-report.txt
+
+  draft:
+    name: draft release
+    needs: install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the tagged commit
+        shell: bash
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init --quiet .
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          unset auth FETCH_TOKEN
+          git checkout --quiet --detach FETCH_HEAD
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: builds
+      - name: Assemble the release folder
+        shell: bash
+        run: |
+          set -eu
+          sh scripts/release/assemble.sh release builds/linux builds/mac
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "VERSION=$version" >>"$GITHUB_ENV"
+          awk -v h="## $version" '$0 == h { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md >notes.md
+          { echo; echo '```'; cat "release/$version/SHA256SUMS"; echo '```'; } >>notes.md
+          cp builds/linux/report.txt "release/$version/report-linux.txt"
+          cp builds/mac/report.txt "release/$version/report-mac.txt"
+      - name: Create the draft release with its files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "PHYZOME $VERSION" --notes-file notes.md "release/$VERSION"/*
