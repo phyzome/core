@@ -50,20 +50,20 @@ pub(super) fn targets(edit: &Edit) -> Vec<Target> {
         // Each entry of `values` is its own target, as if it were a
         // separate `set`; a malformed op (caught before this matters) has
         // no entries to report.
-        Edit::Set {
+        Edit::Set(super::SetOp {
             layer,
             values: Some(super::ValuesInput::Object(entries)),
             ..
-        } => entries
+        }) => entries
             .iter()
             .filter_map(|(param, _)| set_target(layer, param))
             .collect(),
-        Edit::Set {
+        Edit::Set(super::SetOp {
             layer,
             param: Some(param),
             ..
-        } => set_target(layer, param).into_iter().collect(),
-        Edit::Set { .. } => vec![],
+        }) => set_target(layer, param).into_iter().collect(),
+        Edit::Set(_) => vec![],
         Edit::Lane { layer, lane } => vec![target(layer, Source::Lane, lane.param.id())],
         Edit::Gesture { layer, gesture } => gesture
             .links

@@ -270,6 +270,11 @@ impl<'a> Schema<'a> {
         {
             return false;
         }
+        if let Some(not) = s.get("not")
+            && self.valid(v, not)
+        {
+            return false;
+        }
         true
     }
 
@@ -1279,11 +1284,18 @@ fn set_values_schema_covers_every_eligible_param_and_excludes_voice() {
     }
 
     // `gain` and `gain_db` together is a cross-field rule the binary
-    // enforces (tested on the binary in tests/relative_set.rs); the schema
-    // itself, like every other cross-field rule, allows both as properties.
+    // enforces (tested on the binary in tests/relative_set.rs) and, since
+    // `not` is cheap to check here, the schema refuses it too; each alone
+    // still validates.
     let mut both = base.clone();
     both["values"] = json!({"gain": 0.5, "gain_db": 1});
-    assert!(s.valid(&both, doc), "{both}");
+    assert!(!s.valid(&both, doc), "{both}");
+    let mut gain_only = base.clone();
+    gain_only["values"] = json!({"gain": 0.5});
+    assert!(s.valid(&gain_only, doc), "{gain_only}");
+    let mut gain_db_only = base.clone();
+    gain_db_only["values"] = json!({"gain_db": 1});
+    assert!(s.valid(&gain_db_only, doc), "{gain_db_only}");
 
     // `by` works for the two relative params, and is refused for one
     // without a relative form.

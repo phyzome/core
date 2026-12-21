@@ -111,6 +111,53 @@ impl<'de> Deserialize<'de> for ValuesInput {
     }
 }
 
+/// `set`'s own fields: `param`/`value`/`by` or `values`, mutually exclusive,
+/// with exactly one of `param` or `values` required. The derive on `Edit`
+/// cannot check two fields against each other, so this type has its own
+/// `Deserialize`, decoding the same fields `Edit`'s other ops decode inline
+/// and then checking them, so a `set` missing both fails to decode (and is
+/// explained) exactly as any other malformed op is.
+pub(crate) struct SetOp {
+    pub(crate) layer: String,
+    pub(crate) param: Option<String>,
+    pub(crate) value: Option<Value>,
+    pub(crate) by: Option<Value>,
+    pub(crate) values: Option<ValuesInput>,
+}
+
+impl<'de> Deserialize<'de> for SetOp {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            layer: String,
+            #[serde(default, deserialize_with = "present_string")]
+            param: Option<String>,
+            #[serde(default, deserialize_with = "present_value")]
+            value: Option<Value>,
+            #[serde(default, deserialize_with = "present_value")]
+            by: Option<Value>,
+            /// Several parameters of the layer in one op; mutually exclusive
+            /// with `param`, `value` and `by`.
+            #[serde(default, deserialize_with = "present_values")]
+            values: Option<ValuesInput>,
+        }
+        let raw = Raw::deserialize(de)?;
+        if raw.param.is_none() && raw.values.is_none() {
+            return Err(serde::de::Error::custom(
+                "missing field `param` or `values`",
+            ));
+        }
+        Ok(SetOp {
+            layer: raw.layer,
+            param: raw.param,
+            value: raw.value,
+            by: raw.by,
+            values: raw.values,
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Edit {
@@ -153,19 +200,7 @@ pub(crate) enum Edit {
     ClearDuck {
         layer: String,
     },
-    Set {
-        layer: String,
-        #[serde(default, deserialize_with = "present_string")]
-        param: Option<String>,
-        #[serde(default, deserialize_with = "present_value")]
-        value: Option<Value>,
-        #[serde(default, deserialize_with = "present_value")]
-        by: Option<Value>,
-        /// Several parameters of the layer in one op; mutually exclusive
-        /// with `param`, `value` and `by`.
-        #[serde(default, deserialize_with = "present_values")]
-        values: Option<ValuesInput>,
-    },
+    Set(SetOp),
     Insert {
         layer: String,
         #[serde(deserialize_with = "object")]
@@ -280,7 +315,7 @@ impl Edit {
     fn name(&self) -> &'static str {
         match self {
             Self::Harmony(_) => "harmony",
-            Self::Set { .. } => "set",
+            Self::Set(_) => "set",
             Self::Insert { .. } => "insert",
             Self::Notes { .. } => "notes",
             Self::Modify { .. } => "modify",
@@ -1028,13 +1063,13 @@ impl Edit {
                     crate::tempo::Clock::new(bpm, &points, beats),
                 )?;
             }
-            Self::Set {
+            Self::Set(SetOp {
                 layer,
                 param,
                 value,
                 by,
                 values,
-            } => {
+            }) => {
                 if values.is_some() && (param.is_some() || value.is_some() || by.is_some()) {
                     return Err("values: param, value and by may not appear beside values".into());
                 }
@@ -1043,6 +1078,8 @@ impl Edit {
                 match values {
                     Some(values) => apply_values(layer, beats, values)?,
                     None => {
+                        // Decoding `SetOp` already refuses neither being
+                        // present; this is defensive, never actually hit.
                         let param = param.ok_or("missing field `param` or `values`")?;
                         apply_param(layer, &param, value, by)?;
                     }

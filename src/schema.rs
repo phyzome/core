@@ -30,7 +30,7 @@ pub(crate) const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// Every keyword the schemas use. Annotations (`title`, `description`,
 /// `default`, `examples`, `$comment`) never affect validity.
-pub(crate) const KEYWORDS: [&str; 29] = [
+pub(crate) const KEYWORDS: [&str; 30] = [
     "$schema",
     "$defs",
     "$ref",
@@ -60,6 +60,7 @@ pub(crate) const KEYWORDS: [&str; 29] = [
     "pattern",
     "oneOf",
     "allOf",
+    "not",
 ];
 
 /// Constraints beyond the keyword subset, in words. Each also sits as a
@@ -1233,7 +1234,11 @@ fn edit_op() -> Value {
                 "values",
                 doc(
                     cross(
-                        with(object(values_props, &[]), "minProperties", 1),
+                        with(
+                            with(object(values_props, &[]), "minProperties", 1),
+                            "not",
+                            json!({"required": ["gain", "gain_db"]}),
+                        ),
                         "not both gain and gain_db",
                     ),
                     "Several parameters of this layer in one op: each entry is what value would be for that param, or {\"by\": number} where a relative form exists.",

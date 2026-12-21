@@ -415,3 +415,117 @@ fn harmony_is_standalone_even_with_a_valid_companion() {
         );
     }
 }
+
+/// The allowed-values list every `missing field `param`` (or `` `param` or
+/// `values` ``) sentence ends with: every eligible param, in schema order.
+const SET_PARAM_ALLOWED: &str = "\"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \
+    \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \
+    \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \
+    \"pwm\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\"";
+
+/// All seven ways a `set` is malformed that `tests/relative_set.rs` and
+/// `tests/schema.rs` do not already cover, each read exactly as the 0.6.1
+/// release did, whole string, taken from its code path
+/// (`git show 7c3aced:...`): 1, 2 and 3 with `` `param` `` reading
+/// `` `param` or `values` ``, since that field has a second way to be given
+/// now; 4 through 7 unchanged. Three more show the fix holds past the
+/// three named cases: case 1 as the first op of a batch, `by` alone (not
+/// `param` or `values` either), and a valid `values` op, to show the
+/// untagged branch is still chosen when it should be.
+#[test]
+fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
+    let temp = project();
+    let dir = temp.path();
+
+    // 1: a single op, neither `param` nor `values`.
+    assert_eq!(
+        reject_both(dir, r#"{"op":"set","layer":"pad"}"#),
+        format!(
+            "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
+        )
+    );
+    // 2: the same, as the later op of a batch.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"[{"op":"set","layer":"pad","param":"tone","value":0.4},{"op":"set","layer":"pad"}]"#
+        ),
+        format!(
+            "invalid edit: op 1 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 1, column 81)"
+        )
+    );
+    // 3: `value` alone does not count as `param`.
+    assert_eq!(
+        reject_both(dir, r#"{"op":"set","layer":"pad","value":0.4}"#),
+        format!(
+            "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
+        )
+    );
+    // 4: an unknown `param`.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"{"op":"set","layer":"pad","param":"bogus","value":1}"#
+        ),
+        "op 0 (set): param: unknown parameter: bogus; allowed: gain, gain_db, pan, width, \
+         bass_mono_hz, tone, space, mute, voice, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
+         detune_cents, drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and \
+         noise, strike, damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+    );
+    // 5: a missing `layer`.
+    assert_eq!(
+        reject_both(dir, r#"{"op":"set","param":"tone","value":0.4}"#),
+        "invalid edit: op 0 (set): missing field `layer`; required: op, layer, param \
+         (at line 0, column 0)"
+    );
+    // 6: a wrong `value` type.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"{"op":"set","layer":"pad","param":"tone","value":"x"}"#
+        ),
+        "op 0 (set): value: tone expected number, got string \"x\""
+    );
+    // 7: an unknown field; `values` is not among the allowed fields here,
+    // since beside `param` it is not allowed.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"{"op":"set","layer":"pad","param":"tone","value":0.4,"extra":1}"#
+        ),
+        "invalid edit: op 0 (set): unknown field `extra`; allowed fields: by, layer, op, \
+         param, value (at line 0, column 0)"
+    );
+
+    // Case 1 as the first op of a batch: the position is the first op's
+    // own, not the second op's.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"[{"op":"set","layer":"pad"},{"op":"set","layer":"pad","param":"tone","value":0.4}]"#
+        ),
+        format!(
+            "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 1, column 27)"
+        )
+    );
+    // Neither `param` nor `values`, with `by` alone: still both named.
+    assert_eq!(
+        reject_both(dir, r#"{"op":"set","layer":"pad","by":0.1}"#),
+        format!(
+            "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
+        )
+    );
+    // A valid `values` op: the untagged branch is still chosen and applies.
+    assert_eq!(
+        run(
+            dir,
+            &[
+                "edit",
+                "p",
+                r#"{"op":"set","layer":"pad","values":{"tone":0.4}}"#
+            ],
+            true,
+        )["changed"],
+        true
+    );
+}

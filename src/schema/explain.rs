@@ -876,6 +876,42 @@ impl Walk<'_> {
                     );
                     return self.found(out, path, text, true);
                 } else if let [one] = untagged[..] {
+                    // A property only `one` declares (not any tagged
+                    // branch): present, even malformed, it still chooses
+                    // `one` as before. Absent, neither alternative holds,
+                    // so name both: the key every tagged branch fixes, and
+                    // the one field `one` needs that they have no place
+                    // for, with the same allowed-values list 0.6.1 gave a
+                    // fully-tagged `oneOf` missing its key.
+                    let tagged_branches: Vec<&Value> =
+                        tagged.iter().map(|(i, _)| resolved[*i]).collect();
+                    let own: Vec<&str> = one
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .map(|p| {
+                            p.keys()
+                                .filter(|k| {
+                                    !tagged_branches.iter().any(|b| {
+                                        b.get("properties")
+                                            .and_then(|tp| tp.get(k.as_str()))
+                                            .is_some()
+                                    })
+                                })
+                                .map(String::as_str)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let [missing] = own[..]
+                        && !own.iter().any(|k| map.contains_key(*k))
+                    {
+                        let allowed: Vec<Value> = tagged.into_iter().map(|(_, c)| c).collect();
+                        let text = format!(
+                            "{}missing field `{key}` or `{missing}`; allowed values: {}",
+                            prefix(path),
+                            list_values(&dedup(allowed))
+                        );
+                        return self.found(out, path, text, true);
+                    }
                     return self.walk(one, v, path, out);
                 }
             }
@@ -1067,15 +1103,17 @@ mod tests {
         );
     }
 
-    /// `set` with neither `param` nor `values`: the key is absent, so
-    /// `one_of` falls to the single untagged branch (`values`) and reports
-    /// its own missing field, unaffected by this change.
+    /// `set` with neither `param` nor `values`: the key is absent, and
+    /// `values` (the single untagged branch's own field) is absent too, so
+    /// `one_of` names both alternatives, as 0.6.1 named `param` alone.
     #[test]
-    fn set_with_neither_param_nor_values_names_the_values_branch() {
+    fn set_with_neither_param_nor_values_names_both_alternatives() {
         let dummy = serde_json::from_str::<u8>("\"t\"").unwrap_err();
         let text = explain("edit", r#"{"op":"set","layer":"pad"}"#, &dummy);
         assert!(
-            text.ends_with("op 0 (set): missing field `values`; required: op, layer, values"),
+            text.ends_with(
+                "op 0 (set): missing field `param` or `values`; allowed values: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\""
+            ),
             "{text}"
         );
     }
@@ -1192,6 +1230,53 @@ mod tests {
                 .contains("op: unknown variant \"z\"; allowed: \"a\", \"b\", \"c\""),
             "{:?}",
             texts(&out)
+        );
+    }
+
+    /// A `oneOf` tagged by `param` like `set`'s, with one untagged branch
+    /// that declares its own exclusive field (`values`): absent along with
+    /// `param`, both alternatives are named; present, even malformed, the
+    /// untagged branch is walked as before. A fully tagged `oneOf` (no
+    /// untagged branch) keeps naming only its key, unaffected.
+    #[test]
+    fn one_of_combines_both_alternatives_when_the_untagged_branch_also_lacks_its_own_field() {
+        use serde_json::json;
+        let walk = |text: &str| Walk {
+            defs: None,
+            order: Box::leak(Box::new(Scan::new(text))),
+        };
+        fn texts(out: &[Finding]) -> Vec<&str> {
+            out.iter().map(|f| f.text.as_str()).collect()
+        }
+        let branches = [
+            json!({"type":"object","properties":{"param":{"const":"a"}},"required":["param"]}),
+            json!({"type":"object","properties":{"param":{"const":"b"}},"required":["param"]}),
+            json!({"type":"object","properties":{"values":{"type":"string"}},"required":["values"]}),
+        ];
+        let neither = json!({});
+        let mut out = vec![];
+        walk(&neither.to_string()).one_of(&branches, &neither, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert_eq!(
+            out[0].text,
+            "missing field `param` or `values`; allowed values: \"a\", \"b\""
+        );
+        let present = json!({"values": 5});
+        let mut out = vec![];
+        walk(&present.to_string()).one_of(&branches, &present, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert!(
+            out[0].text.contains("values must be a string"),
+            "{:?}",
+            texts(&out)
+        );
+        let tagged_only = [branches[0].clone(), branches[1].clone()];
+        let mut out = vec![];
+        walk(&neither.to_string()).one_of(&tagged_only, &neither, &mut vec![], &mut out);
+        assert_eq!(out.len(), 1, "{:?}", texts(&out));
+        assert_eq!(
+            out[0].text,
+            "missing field `param`; allowed values: \"a\", \"b\""
         );
     }
 

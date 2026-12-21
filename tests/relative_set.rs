@@ -447,10 +447,9 @@ fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
             r#"{"op":"set","layer":"pad","values":{"frobnicate":1}}"#,
             "values.frobnicate: param: unknown parameter: frobnicate",
         ),
-        (
-            r#"{"op":"set","layer":"pad"}"#,
-            "missing field `param` or `values`",
-        ),
+        // Neither `param` nor `values`: a decode failure with the 0.6.1
+        // framing (prefix and position), not a runtime refusal like the
+        // rest of this loop; pinned whole in tests/batch_errors.rs.
         // An empty entry object: what is expected, not "allows only `by`".
         (
             r#"{"op":"set","layer":"pad","values":{"tone":{}}}"#,
