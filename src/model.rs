@@ -945,8 +945,13 @@ impl Project {
 }
 
 impl Layer {
-    /// Return the layer's gate budget in MIDI ticks, using the export endpoints.
-    pub(crate) fn validate(&self, beats: f64) -> Result<u64, String> {
+    /// The layer's own controls: `voice` and its `synth`/`drum` patch, and
+    /// the mix knobs (`gain`, `pan`, `width`, `bass_mono_hz`, `tone`,
+    /// `space`). A `values` entry of `set` can only change one of these
+    /// (never a note or an automation point), so checking just this part
+    /// after each entry, instead of the whole layer, does not skip
+    /// anything a `values` entry could have broken.
+    pub(crate) fn validate_controls(&self) -> Result<(), String> {
         if !VOICES.contains(&self.voice.as_str()) {
             return Err(format!(
                 "voice: unknown voice: {:?}; allowed: {}",
@@ -1013,6 +1018,12 @@ impl Layer {
         }
         check("tone", self.tone)?;
         check("space", self.space)?;
+        Ok(())
+    }
+
+    /// Return the layer's gate budget in MIDI ticks, using the export endpoints.
+    pub(crate) fn validate(&self, beats: f64) -> Result<u64, String> {
+        self.validate_controls()?;
         let mut previous = None;
         for (i, point) in self.automation.iter().enumerate() {
             range(&format!("automation[{i}].beat"), point.beat, 0., beats)?;

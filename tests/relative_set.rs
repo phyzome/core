@@ -490,11 +490,17 @@ fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
         // A synth param on a drum layer, and a drum param on a synth layer.
         (
             r#"{"op":"set","layer":"hit","values":{"drive":0.5}}"#,
-            "values.drive: param: drive expected a poly, round or velvet voice; this layer's voice is thump",
+            "values.drive: drive expected a poly, round or velvet voice; this layer's voice is thump",
         ),
         (
             r#"{"op":"set","layer":"velvet","values":{"noise":0.5}}"#,
-            "values.noise: param: noise expected a thump, rim or tick voice; this layer's voice is velvet",
+            "values.noise: noise expected a thump, rim or tick voice; this layer's voice is velvet",
+        ),
+        // A duplicated `by` inside one entry, same shape as the plain
+        // route's own duplicate-field refusal, naming the entry.
+        (
+            r#"{"op":"set","layer":"pad","values":{"tone":{"by":0.1,"by":0.2}}}"#,
+            "values.tone: duplicate field `by`",
         ),
     ] {
         let error = reject_both(dir, input);
@@ -622,4 +628,88 @@ fn values_op_empty_entry_name_is_visible() {
     // Two empty entries is a duplicate key, also named visibly.
     let error = reject_both(dir, r#"{"op":"set","layer":"pad","values":{"":1,"":2}}"#);
     assert_eq!(error, "op 0 (set): values.\"\": duplicate key");
+}
+
+/// `by` repeated inside one entry must be refused, naming the entry, the
+/// same way a repeated `by` on the plain route is: `serde_json`'s own map
+/// silently keeps the last of a repeated key, so the entry's value needs
+/// the same key-preserving reading the outer `values` object already gets,
+/// or the duplicate is gone before it can be checked.
+#[test]
+fn values_op_refuses_a_duplicated_by_inside_an_entry() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let error = reject_both(
+        dir,
+        r#"{"op":"set","layer":"pad","values":{"tone":{"by":0.1,"by":0.2}}}"#,
+    );
+    assert_eq!(error, "op 0 (set): values.tone: duplicate field `by`");
+}
+
+/// A duplicated key inside an entry that is not `by` is still caught by
+/// the existing unknown-field refusal, naming the first occurrence, same
+/// as before the entry's value gained key-preserving reading.
+#[test]
+fn values_op_duplicated_unknown_field_inside_an_entry_still_names_it() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let error = reject_both(
+        dir,
+        r#"{"op":"set","layer":"pad","values":{"tone":{"nope":1,"nope":2}}}"#,
+    );
+    assert_eq!(
+        error,
+        "op 0 (set): values.tone: unknown field `nope`; an entry object allows only `by`"
+    );
+}
+
+/// An out-of-range entry is still named exactly as before, even after
+/// earlier entries in the same op have already changed the layer: the
+/// per-entry check that runs between entries covers only the layer's own
+/// controls now, not its notes, but every control refusal names the same
+/// entry with the same sentence it always did.
+#[test]
+fn values_op_out_of_range_entry_is_still_named_after_earlier_entries() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let error = reject_both(
+        dir,
+        r#"{"op":"set","layer":"pad","values":{"gain":0.5,"pan":0.1,"tone":5}}"#,
+    );
+    assert_eq!(
+        error,
+        "op 0 (set): layers[0] (pad): values.tone: tone must be in 0..=1, got 5"
+    );
+}
+
+/// The `values` route's wrong-voice refusal carries no inner `param:`:
+/// that field belongs to the plain form and does not exist inside
+/// `values`, the same reasoning the unknown-parameter refusal already
+/// applies to drop it.
+#[test]
+fn values_op_wrong_voice_message_has_no_inner_param_prefix() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let error = reject_both(dir, r#"{"op":"set","layer":"hit","values":{"drive":0.5}}"#);
+    assert_eq!(
+        error,
+        "op 0 (set): values.drive: drive expected a poly, round or velvet voice; this layer's voice is thump"
+    );
+}
+
+/// The plain `param` route's wrong-voice text, pinned character for
+/// character: `param:` names the field this form actually has, so it
+/// stays, unlike the `values` route above.
+#[test]
+fn plain_set_wrong_voice_message_is_pinned() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let error = reject_both(
+        dir,
+        r#"{"op":"set","layer":"hit","param":"drive","value":0.5}"#,
+    );
+    assert_eq!(
+        error,
+        "op 0 (set): param: drive expected a poly, round or velvet voice; this layer's voice is thump"
+    );
 }

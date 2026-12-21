@@ -777,7 +777,7 @@ fn params_voice_params_are_accepted_as_values_keys_on_that_voice() {
     let err: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(
         err["error"],
-        "op 0 (set): values.noise: param: noise expected a thump, rim or tick voice; \
+        "op 0 (set): values.noise: noise expected a thump, rim or tick voice; \
          this layer's voice is velvet"
     );
 
@@ -791,7 +791,7 @@ fn params_voice_params_are_accepted_as_values_keys_on_that_voice() {
     let err: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(
         err["error"],
-        "op 0 (set): values.drive: param: drive expected a poly, round or velvet voice; \
+        "op 0 (set): values.drive: drive expected a poly, round or velvet voice; \
          this layer's voice is thump"
     );
 }

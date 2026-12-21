@@ -53,9 +53,30 @@ fn present_values<'de, D: serde::Deserializer<'de>>(
 /// `values`'s own shape: an object, read entry by entry so a repeated key is
 /// seen (serde's map types silently keep the last one) and entries keep the
 /// order they were written in; anything else is kept for its own refusal.
+/// Applied recursively, so an entry's own value (which can itself be an
+/// object, `{"by": ...}`) gets the same key-preserving reading, and a
+/// repeated `by` inside one entry is just as visible as a repeated entry
+/// name in the outer object.
 pub(crate) enum ValuesInput {
-    Object(Vec<(String, Value)>),
+    Object(Vec<(String, ValuesInput)>),
     Other(Value),
+}
+
+impl ValuesInput {
+    /// Collapse back to a plain `Value`, once a caller has already looked
+    /// at an object's keys (for a duplicate or an unknown field) and only
+    /// needs the data itself.
+    fn into_value(self) -> Value {
+        match self {
+            ValuesInput::Object(entries) => Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k, v.into_value()))
+                    .collect(),
+            ),
+            ValuesInput::Other(v) => v,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for ValuesInput {
@@ -71,7 +92,7 @@ impl<'de> Deserialize<'de> for ValuesInput {
                 mut map: A,
             ) -> Result<Self::Value, A::Error> {
                 let mut out = vec![];
-                while let Some(entry) = map.next_entry::<String, Value>()? {
+                while let Some(entry) = map.next_entry::<String, ValuesInput>()? {
                     out.push(entry);
                 }
                 Ok(ValuesInput::Object(out))
@@ -618,9 +639,10 @@ fn apply_param(
     param: &str,
     value: Option<Value>,
     by: Option<Value>,
-    // Only the unknown-parameter arm reads this: `values` names its own
-    // allowed list (no `voice`) and does not use the field name `param`,
-    // which belongs to the other form. Every other message here is the
+    // Read by the unknown-parameter arm (`values` names its own allowed
+    // list, without `voice`) and the two wrong-voice arms: all three
+    // mention `param`, a field name that belongs to the other form and
+    // does not exist inside `values`. Every other message here is the
     // same text on both routes and must stay that way.
     in_values: bool,
 ) -> Result<(), String> {
@@ -684,13 +706,19 @@ fn apply_param(
             )
         })
     };
+    // `param:` names the plain form's own field; `values` has no such
+    // field, so it drops the prefix the way the unknown-parameter arm
+    // below already does for the same reason.
+    let voice_prefix = if in_values { "" } else { "param: " };
     let patch = layer.synth.as_mut().ok_or_else(|| {
         format!(
-            "param: {shown} expected a poly, round or velvet voice; this layer's voice is {voice}"
+            "{voice_prefix}{shown} expected a poly, round or velvet voice; this layer's voice is {voice}"
         )
     });
     let drum = layer.drum.as_mut().ok_or_else(|| {
-        format!("param: {shown} expected a thump, rim or tick voice; this layer's voice is {voice}")
+        format!(
+            "{voice_prefix}{shown} expected a thump, rim or tick voice; this layer's voice is {voice}"
+        )
     });
     let choice = |allowed: &str| {
         format!(
@@ -804,12 +832,7 @@ fn shown_or_empty(s: &str) -> String {
 /// runs with no layer index there either, so making its own messages
 /// carry one here would make the two routes name the same mistake
 /// differently instead of alike.
-fn apply_values(
-    layer: &mut Layer,
-    beats: f64,
-    input: ValuesInput,
-    here: Option<&str>,
-) -> Result<(), String> {
+fn apply_values(layer: &mut Layer, input: ValuesInput, here: Option<&str>) -> Result<(), String> {
     let entries = match input {
         ValuesInput::Object(entries) => entries,
         ValuesInput::Other(v) => {
@@ -839,21 +862,28 @@ fn apply_values(
             ));
         }
         let (value, by) = match raw {
-            Value::Object(map) => {
-                if let Some(extra) = map.keys().find(|k| *k != "by") {
+            ValuesInput::Object(map) => {
+                if let Some((extra, _)) = map.iter().find(|(k, _)| k.as_str() != "by") {
                     return Err(format!(
                         "values.{shown}: unknown field `{}`; an entry object allows only `by`",
                         model::clip(extra)
                     ));
                 }
-                if !map.contains_key("by") {
+                let mut by = map
+                    .into_iter()
+                    .filter(|(k, _)| k.as_str() == "by")
+                    .map(|(_, v)| v);
+                let Some(first) = by.next() else {
                     return Err(format!(
                         "values.{shown}: expected a value, or {{\"by\": number}}"
                     ));
+                };
+                if by.next().is_some() {
+                    return Err(format!("values.{shown}: duplicate field `by`"));
                 }
-                (None, Some(map["by"].clone()))
+                (None, Some(first.into_value()))
             }
-            other => (Some(other), None),
+            other => (Some(other.into_value()), None),
         };
         apply_param(layer, &key, value, by, true).map_err(|e| format!("values.{shown}: {e}"))?;
         // apply_param leaves range checks to the shared validation that
@@ -862,8 +892,14 @@ fn apply_values(
         // way every other refusal in this op does, instead of surfacing
         // later as an unprefixed, layer-level message. Carry `here` as
         // well, the same locator that later, deferred validation would
-        // add, so this early check does not drop it.
-        layer.validate(beats).map_err(|e| match here {
+        // add, so this early check does not drop it. A `values` entry can
+        // only change the layer's own controls, never a note or an
+        // automation point, so this checks only those controls instead of
+        // the whole layer: the automation and note checks (the costly
+        // part on a layer with many notes) still run once, after the
+        // whole op, in the project-wide validation every edit goes
+        // through.
+        layer.validate_controls().map_err(|e| match here {
             Some(h) => format!("{h}: values.{shown}: {e}"),
             None => format!("values.{shown}: {e}"),
         })?;
@@ -1131,7 +1167,6 @@ impl Edit {
                 if values.is_some() && (param.is_some() || value.is_some() || by.is_some()) {
                     return Err("values: param, value and by may not appear beside values".into());
                 }
-                let beats = project.beats;
                 // Resolved before `target` takes the only mutable borrow,
                 // from the same search `target` does, so `apply_values`
                 // can carry the plain route's `layers[i] (id)` locator.
@@ -1140,7 +1175,7 @@ impl Edit {
                 match values {
                     Some(values) => {
                         let here = index.map(|i| model::at("layers", i, &layer.id));
-                        apply_values(layer, beats, values, here.as_deref())?
+                        apply_values(layer, values, here.as_deref())?
                     }
                     None => {
                         // Decoding `SetOp` already refuses neither being
