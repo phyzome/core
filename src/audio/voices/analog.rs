@@ -1,7 +1,7 @@
 //! Oscillator bank and resonant low-pass shared by poly, velvet and round.
 use super::{DT, Layer, Noise, Note, RATE, Stereo, decay, smooth};
 use crate::control::Performance;
-use crate::model::{Synth, Target, Wave};
+use crate::model::{FilterMode, Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
 mod gear;
@@ -91,6 +91,20 @@ impl LowPass {
         self.band = 2. * band - self.band;
         self.low = 2. * low - self.low;
         low
+    }
+
+    // The same step, heard at another output. `tick` leaves the mean of the
+    // old and new states at this sample's band, and high is what remains of
+    // the input. Damping scales the band to the same peak at any resonance.
+    fn pass(&mut self, input: f32, g: f32, damping: f32, mode: FilterMode) -> f32 {
+        let before = self.band;
+        let low = self.tick(input, g, damping);
+        let band = damping * 0.5 * (before + self.band);
+        match mode {
+            FilterMode::Low => low,
+            FilterMode::Band => band,
+            FilterMode::High => input - band - low,
+        }
     }
 }
 
@@ -377,6 +391,7 @@ impl Voice {
         let [mid, left, right] = &mut self.bank;
         let [inner_l, inner_r] = &mut self.pair;
         let filters = &mut self.filters;
+        let mode = c.patch.filter_mode;
         let lfo = self.lfo;
         // The saturator sees the carried filter state. Slew its high-register
         // taper even when the oscillator changes pitch immediately.
@@ -396,7 +411,8 @@ impl Voice {
             let cutoff =
                 fixed.unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
-            let x = filters[0].tick(source, g, c.damping.unwrap_or(1.39 - 0.43 * color));
+            let damping = c.damping.unwrap_or(1.39 - 0.43 * color);
+            let x = filters[0].pass(source, g, damping, mode);
             let y = gain * warm(x) * (0.88 + 0.12 * bite);
             frame[0] += y;
             frame[1] += y;
@@ -430,11 +446,18 @@ impl Voice {
                 cutoff.clamp(55., 15_000.)
             };
             let g = (PI * DT * first_hz).tan();
-            let g2 = (PI * DT * (1.65 * cutoff).clamp(90., 16_000.)).tan();
+            // Following the cutoff, the second low-pass would take away what
+            // band and high let through. Left open it still tames aliasing.
+            let second_hz = match mode {
+                FilterMode::Low => (1.65 * cutoff).clamp(90., 16_000.),
+                _ => 16_000.,
+            };
+            let g2 = (PI * DT * second_hz).tan();
+            let damping = c.damping.unwrap_or(1.32 - 0.53 * color);
             for ch in 0..2 {
                 let stack = outer[ch] * (0.27 + 0.49 * mass) + inside[ch] * (0.53 * mass);
                 let source = center + weight * stack;
-                let first = filters[ch].tick(source, g, c.damping.unwrap_or(1.32 - 0.53 * color));
+                let first = filters[ch].pass(source, g, damping, mode);
                 let second = self.polish[ch].tick(warm(first), g2, 1.42);
                 frame[ch] += gain * (0.88 + 0.16 * m) * second;
             }
@@ -458,7 +481,8 @@ impl Voice {
             let damping = c.damping.unwrap_or(1.39 - 0.61 * color);
             let level = gain * (0.85 + 0.19 * m + 0.19 * bite);
             for (ch, osc) in [a, b].into_iter().enumerate() {
-                let filtered = filters[ch].tick(center + sides * osc, g, damping);
+                let source = center + sides * osc;
+                let filtered = filters[ch].pass(source, g, damping, mode);
                 frame[ch] += level * warm(filtered);
             }
         }

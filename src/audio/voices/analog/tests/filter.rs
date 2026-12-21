@@ -693,6 +693,19 @@ mod f3 {
         }
     }
 
+    /// Velvet's second low-pass opens in the new modes; it is not taken out.
+    /// Without it the last octave, where the aliases are, comes out 3 dB up.
+    #[test]
+    fn velvet_is_no_brighter_at_the_top_than_poly() {
+        for (mode, cutoff) in [(FilterMode::High, 880.), (FilterMode::Band, 7040.)] {
+            let [poly, velvet] =
+                ["poly", "velvet"].map(|voice| response(voice, mode, cutoff, 0., [128, 136]));
+            for (p, v) in poly.iter().zip(velvet) {
+                assert!((p - v).abs() < 0.5, "{mode:?}: {poly:.1?} {velvet:.1?}");
+            }
+        }
+    }
+
     #[test]
     fn high_resonance_lifts_the_cutoff() {
         for voice in VOICES {
