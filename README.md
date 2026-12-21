@@ -1,8 +1,8 @@
 # PHYZOME
 
-PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes played by built-in synthesizer and drum voices, or of WAV clips) and PHYZOME renders it to WAV: a stereo mix, one stem per layer, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text; every other command prints one JSON object.
+PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes played by built-in synthesizer and drum voices, or of WAV clips) and PHYZOME renders it to WAV: a stereo mix, one stem per layer, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text, `diff FILE JSON --revision` prints a bare revision, and every other command prints one JSON object.
 
-Version 0.6.1. Licensed under MIT or Apache-2.0.
+Version 0.7.0. Licensed under MIT or Apache-2.0.
 
 Use `phyzome guide stretch` to change a clip's duration without retuning it, or retune it without moving the end. On solo vocals, try `formant_preservation` to keep vowel resonances closer to their original frequencies. `phyzome guide metal` turns a printed synth note into a layered strike, drone and reverse sweep. The more extreme settings deliberately allow grain and smearing.
 
@@ -72,7 +72,7 @@ To try it, tell your agent: "Use the phyzome command to make a 30-second piece a
 
 - **Released binaries:** Linux on x86_64 with glibc 2.34 or newer (for example Ubuntu 22.04, Debian 12, RHEL 9 and newer), and macOS 11 or newer on Apple silicon. The installer refuses older systems rather than install a binary that will not run. Intel Macs, Windows and musl-based Linux get no binary.
 - **Bytes across machines:** both the Linux and the macOS binary use the system's math library, so the same binary can render different bytes on machines with different system libraries (a glibc or macOS version) or CPUs; each machine is consistent with itself, render after render and cached or not ([details](docs/install.md#the-same-binary-different-machines)).
-- **From source:** Linux and macOS with Rust 1.89 or newer. Other systems are untested.
+- **From source:** Linux and macOS with Rust 1.100 or newer. The minimum may rise in any minor release, with a note in the changelog. Other systems are untested.
 
 ## Build from source
 
@@ -88,7 +88,7 @@ The tests need nothing but Rust and the crate's locked dependencies. A debug bui
 
 ## The contract
 
-The promises start with 0.5.1 and hold through 0.6.x: command names and their arguments, the JSON fields of every input and output (none removed, renamed or retyped; new ones may appear) and the exit statuses stay as they are, and every JSON output carries `version`. A project file saved by 0.5.1 or later opens and renders in every later 0.x version; if the format has to change before 1.0, the newer version converts the old file rather than refuse it. The same version renders the same file to the same bytes on the same machine; later versions aim to keep files sounding the same, not bit for bit, and say so when they don't. Exported WAV and MIDI files are standard. Error wording, the text of the skill and guides, timing and the exact bytes of audio across machines are not promised. [docs/contract.md](docs/contract.md) is the full statement; a test pins the commands and outputs. [CHANGELOG.md](CHANGELOG.md) lists what each version changed and how to upgrade.
+The promises start with 0.5.1 and hold through 0.7.x: command names and their arguments, the JSON fields of every input and output (none removed, renamed or retyped; new ones may appear) and the exit statuses stay as they are, and every JSON output carries `version`. A project file saved by 0.5.1 or later opens and renders in every later 0.x version; if the format has to change before 1.0, the newer version converts the old file rather than refuse it. The same version renders the same file to the same bytes on the same machine; later versions aim to keep files sounding the same, not bit for bit, and say so when they don't. Exported WAV and MIDI files are standard. Error wording, the text of the skill and guides, timing and the exact bytes of audio across machines are not promised. [docs/contract.md](docs/contract.md) is the full statement; a test pins the commands and outputs. [CHANGELOG.md](CHANGELOG.md) lists what each version changed and how to upgrade.
 
 ## Licence
 

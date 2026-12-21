@@ -12,7 +12,8 @@ fn main() -> ExitCode {
             let mut stdout = io::stdout().lock();
             let written = match &output {
                 Output::Json(value) => writeln!(stdout, "{value}"),
-                // Markdown, printed exactly as compiled in.
+                // Written exactly as given: compiled-in Markdown, or a
+                // computed line (`diff FILE JSON --revision`).
                 Output::Text(text) => stdout.write_all(text.as_bytes()),
             };
             match written.and_then(|_| stdout.flush()) {

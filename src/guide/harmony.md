@@ -6,7 +6,7 @@ PHYZOME has no key or chord names: you write MIDI keys. `key` 60 is middle C, an
 
 ## Writing chords
 
-- A chord is several notes on one layer with the same `beat` and `len`: write one `insert` per note, in one batch: `[{"op":"insert","layer":"pad","note":{"beat":56,"len":8,"key":48,"vel":62}},{"op":"insert","layer":"pad","note":{"beat":56,"len":8,"key":55,"vel":62}},{"op":"insert","layer":"pad","note":{"beat":56,"len":8,"key":64,"vel":62}}]`. (`pattern` with `chord` plays the keys one at a time: a broken chord, below.)
+- A chord is several notes on one layer with the same `beat` and `len`: write one `notes` row with a `key` array: `{"op":"notes","layer":"pad","rows":[[56,8,[48,55,64],62]]}`. (`pattern` with `chord` plays the keys one at a time: a broken chord, below.)
 - Spread the voicing: common practice puts a wide interval at the bottom and closer ones on top, since close intervals low down blur together.
 - Common voice-leading practice keeps a shared note between chords and moves the other voices by small steps; `suggest` (below) finds octave moves that do that.
 - Two notes a semitone apart that overlap make tension; `diagnose` lists them (`possible_semitone_clashes`). It can be the colour you want; if not, move one an octave.

@@ -604,6 +604,12 @@ fn every_wire_control_has_one_complete_row() {
         .unwrap();
     for branch in set["oneOf"].as_array().unwrap() {
         let fields = &branch["properties"];
+        // The `values` branch sets several params in one op and has no
+        // single `param` const; every param it covers is already walked
+        // through its own single-param branch below.
+        if fields.get("param").is_none() {
+            continue;
+        }
         let id = fields["param"]["const"].as_str().unwrap();
         let row = rows
             .remove(&("set", id))
@@ -742,4 +748,84 @@ fn control_edits_are_atomic_and_undoable() {
     );
     cli(dir, &["undo", "p"], true);
     assert_eq!(bytes(), original);
+}
+
+#[test]
+fn params_voice_filter_matches_the_full_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let params = cli(dir, &["params"], true);
+    let all_voices = voices(&params["voices"]);
+    for &voice in &all_voices {
+        let filtered = cli(dir, &["params", "--voice", voice], true);
+        for key in ["controls", "params"] {
+            let expected: Vec<&Value> = params[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| {
+                    row["voices"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|v| v.as_str() == Some(voice))
+                })
+                .collect();
+            let got = filtered[key].as_array().unwrap();
+            assert_eq!(got.len(), expected.len(), "{key} for {voice}");
+            for (g, e) in got.iter().zip(expected) {
+                assert_eq!(g, e, "{key} for {voice}");
+            }
+        }
+        let empty = json!({});
+        let patch = params["patch_defaults"].get(voice).unwrap_or(&empty);
+        assert_eq!(
+            filtered["patch_defaults"],
+            json!({ voice: patch }),
+            "{voice}"
+        );
+        assert_eq!(filtered["voice"], json!(voice));
+        for (k, v) in params.as_object().unwrap() {
+            if matches!(k.as_str(), "controls" | "params" | "patch_defaults") {
+                continue;
+            }
+            assert_eq!(&filtered[k.as_str()], v, "{k} for {voice}");
+        }
+    }
+    for bad in ["not_a_voice", "", "POLY"] {
+        let err = cli(dir, &["params", "--voice", bad], false);
+        assert_eq!(err["ok"], false, "{bad:?}");
+        let message = err["error"].as_str().unwrap();
+        for &voice in &all_voices {
+            assert!(
+                message.contains(voice),
+                "{bad:?}: {message}: missing {voice}"
+            );
+        }
+    }
+}
+
+#[test]
+fn params_voice_filter_shrinks_the_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let stdout_len = |args: &[&str]| {
+        common::phyzome(dir)
+            .args(args)
+            .output()
+            .unwrap()
+            .stdout
+            .len()
+    };
+    let full_len = stdout_len(&["params"]);
+    println!("params: {full_len} bytes");
+    let params = cli(dir, &["params"], true);
+    for &voice in &voices(&params["voices"]) {
+        let len = stdout_len(&["params", "--voice", voice]);
+        println!("params --voice {voice}: {len} bytes");
+        assert!(
+            len < full_len,
+            "params --voice {voice}: {len} >= {full_len}"
+        );
+    }
 }

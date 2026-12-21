@@ -37,3 +37,30 @@ pub fn project(name: &str) -> phyzome::model::Project {
 pub fn copy_score(dir: &Path, name: &str, file: &str) {
     std::fs::copy(score_path(name), dir.join(file)).unwrap();
 }
+
+/// Lock contention from another test's briefly-shared child (see the
+/// comment at the call site) is retried; a lock that is never released
+/// would otherwise hang the test instead of failing it.
+#[allow(dead_code)]
+pub const LOCK_RETRIES: u32 = 200;
+
+/// Retries `call` while it answers with "cannot lock output parent", up to
+/// `LOCK_RETRIES` times, then panics naming the lock and the try count
+/// instead of retrying forever.
+#[allow(dead_code)]
+pub fn retry_while_locked<T>(
+    mut call: impl FnMut() -> Result<T, phyzome::cli::Failure>,
+) -> Result<T, phyzome::cli::Failure> {
+    for try_ in 1..=LOCK_RETRIES {
+        match call() {
+            Err(e) if e.error.starts_with("cannot lock output parent") => {
+                if try_ == LOCK_RETRIES {
+                    panic!("cannot lock output parent: still locked after {LOCK_RETRIES} tries");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+    unreachable!()
+}

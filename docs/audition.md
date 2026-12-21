@@ -91,7 +91,7 @@ This cannot happen without `solo` or `mute`. It is rare in practice: it takes la
 One JSON object on stdout. stderr stays empty unless `PHYZOME_CACHE_LOG=1`, which adds the cache's per-layer log line as for `render`.
 
 ```json
-{"ok":true,"command":"audition","version":"0.6.0","source_version":"@current",
+{"ok":true,"command":"audition","version":"0.7.0","source_version":"@current",
  "revision":"7250c30ff5ce605154ecb559b11e1619d900e802e99896cbe2fa555148e99581","start":16.0,"end":32.0,
  "start_frame":480000,"end_frame":960000,"frames":480000,"seconds":10.0,
  "print_frames":1152000,"includes_tail":false,"common_trim_db":0.0,

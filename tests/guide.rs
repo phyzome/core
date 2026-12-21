@@ -1297,17 +1297,19 @@ fn r4_first_screen_runs_without_phyzome_on_path() {
         .split_once("\n```")
         .unwrap()
         .0;
-    for required in [" new ", " diff ", " edit ", "--if-match", " deliver "] {
+    for required in [
+        " new ",
+        " diff ",
+        " edit ",
+        "--revision",
+        "--if-match",
+        " deliver ",
+    ] {
         assert!(script.contains(required), "{required}");
     }
+    // No tools at all on PATH (not even python3 or jq): the helper needs neither.
     let tools = dir.join("tools");
     fs::create_dir(&tools).unwrap();
-    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|path| path.join("python3"))
-        .find(|p| p.is_file())
-        .expect("the quick start requires Python 3");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(python.canonicalize().unwrap(), tools.join("python3")).unwrap();
     let out = env
         .cmd("/bin/sh", dir)
         .env("PATH", &tools)
@@ -1327,12 +1329,12 @@ fn r4_first_screen_runs_without_phyzome_on_path() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let [new, diff, edit, delivery] = replies.as_slice() else {
+    // Three replies now: `diff --revision` prints a bare revision, consumed
+    // by the helper, not a fourth JSON object.
+    let [new, edit, delivery] = replies.as_slice() else {
         panic!("{replies:?}")
     };
     assert_eq!(new["frames"], 480000);
-    assert_eq!(diff["command"], "diff");
-    assert_eq!(diff["revision"], new["revision"]);
     assert_eq!(edit["changed"], true);
     assert_eq!(delivery["command"], "deliver");
     assert_eq!(delivery["frames"], 480000);
@@ -1381,6 +1383,22 @@ change ten.json '{"op":"set","layer":"a","param":"gain","value":0.3}'
 }
 
 #[test]
+fn r4_first_screen_names_capture_replay_recipes_and_needs_no_scripting_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let env = Env::new(dir);
+    let text = String::from_utf8(env.phyzome(dir, &["skill"]).stdout).unwrap();
+    let body = text.split_once("\n---\n").unwrap().1.trim_start();
+    let (card, _) = body.split_once("## Ground rules").unwrap();
+    for form in ["`capture`", "`replay`", "phyzome guide recipes"] {
+        assert!(card.contains(form), "card missing {form}");
+    }
+    let lower = card.to_lowercase();
+    assert!(!lower.contains("python"), "{card}");
+    assert!(!lower.contains("jq"), "{card}");
+}
+
+#[test]
 fn r4_compose_and_edit_rules() {
     let temp = tempfile::tempdir().unwrap();
     let env = Env::new(temp.path());
@@ -1417,11 +1435,71 @@ fn r4_compose_and_edit_rules() {
         "0.593266",
         "refused",
         "--if-match",
+        "params --voice",
+        "schema edit",
+        "\"values\":",
+        "\"op\":\"notes\"",
+        "@ops.json",
+        "standard input",
+        "diff song.json - < ops.json",
     ] {
         assert!(text.contains(rule), "skill missing {rule}");
     }
+    assert!(!text.contains("upgrade"), "the skill must not name upgrade");
     let commands = include_str!("../COMMANDS.md");
     assert!(commands.contains("Preflight every edit"));
+}
+
+/// `@file`/`-` are not special to `edit`/`diff`; every JSON argument, on
+/// any command, accepts them. `@PATH` refuses a symbolic link or a file
+/// with more than one hard link, and the ground rule says so.
+#[test]
+fn the_ground_rule_covers_every_json_argument_and_the_link_restriction() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = Env::new(temp.path());
+    let text = String::from_utf8(env.phyzome(temp.path(), &["skill"]).stdout).unwrap();
+    let rules = text.split_once("## Ground rules").unwrap().1;
+    let rules = rules.split_once("## 1.").unwrap().0;
+    let rule = rules
+        .lines()
+        .find(|l| l.contains("@ops.json"))
+        .unwrap_or_else(|| panic!("no ground rule names @ops.json: {rules}"));
+    assert!(
+        !rule.contains("direct `edit` or `diff`") && !rule.contains("edit` or `diff`"),
+        "still restricts @file/- to edit and diff: {rule}"
+    );
+    assert!(
+        rule.contains("Any JSON argument") || rule.contains("every JSON argument"),
+        "does not say every JSON argument can use @file/-: {rule}"
+    );
+    assert!(
+        rule.contains("symbolic link"),
+        "the ground rule does not name the link restriction: {rule}"
+    );
+}
+
+/// Changing `voice` resets the `synth`/`drum` patch, not `tone` or the
+/// layer's other fields.
+#[test]
+fn changing_voice_does_not_claim_tone_resets() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = Env::new(temp.path());
+    let text = String::from_utf8(env.phyzome(temp.path(), &["skill"]).stdout).unwrap();
+    let synths = text
+        .split_once("**Synths.**")
+        .unwrap()
+        .1
+        .split_once("**Defaults")
+        .unwrap()
+        .0;
+    assert!(
+        !synths.contains("resets that layer's patch"),
+        "still implies tone (named in the same sentence) resets: {synths}"
+    );
+    assert!(
+        synths.contains("not `tone`"),
+        "does not say tone survives a voice change: {synths}"
+    );
 }
 
 #[test]

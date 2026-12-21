@@ -209,6 +209,51 @@ fn duplicate_fields_are_not_erased_when_batch_ops_are_split() {
     );
 }
 
+/// A `notes` op later in a batch, with its last row invalid: the batch
+/// commits nothing, including the earlier valid op, and the error names
+/// the failing row.
+#[test]
+fn a_notes_op_with_an_invalid_last_row_leaves_the_whole_batch_uncommitted() {
+    let temp = project();
+    let dir = temp.path();
+    let before = fs::read(dir.join("p")).unwrap();
+    let error = reject_both(
+        dir,
+        r#"[
+            {"op":"set","layer":"bass","param":"tone","value":0.4},
+            {"op":"notes","layer":"bass","rows":[
+                [0,1,45,80],
+                [1,1,47,80],
+                [2,1,200,80]
+            ]}
+        ]"#,
+    );
+    assert_eq!(
+        error,
+        "op 1 (notes): rows[2][2]: key must be an integer in 0..=127, got number 200"
+    );
+    assert_eq!(fs::read(dir.join("p")).unwrap(), before);
+
+    // An unknown layer, and a layer locked for notes, behave as `insert`.
+    let error = reject_both(dir, r#"{"op":"notes","layer":"nope","rows":[[0,1,45,80]]}"#);
+    assert_eq!(
+        error,
+        "op 0 (notes): layer: unknown layer: nope; the layers are bass, pad"
+    );
+
+    run(
+        dir,
+        &[
+            "edit",
+            "p",
+            r#"{"op":"lock","lock":{"id":"keep","kind":"notes","layer":"bass"}}"#,
+        ],
+        true,
+    );
+    let error = reject_both(dir, r#"{"op":"notes","layer":"bass","rows":[[0,1,45,80]]}"#);
+    assert!(error.contains("lock keep protects layer bass"), "{error}");
+}
+
 #[test]
 fn malformed_batch_reports_whole_input_location_not_partial_diagnostics() {
     let temp = project();
@@ -275,21 +320,17 @@ fn batch_count_and_input_byte_limits_are_preserved() {
         // These calls run inside the test process. While another test thread
         // starts a child, that child briefly shares this directory's lock
         // until it execs, so a lock refusal here is retried.
-        let call = |input: &str| loop {
-            let reply = phyzome::cli::run(
-                [
-                    OsString::from(cmd),
-                    dir.join("p").into_os_string(),
-                    OsString::from(input),
-                ]
-                .into_iter(),
-            );
-            match &reply {
-                Err(e) if e.error.starts_with("cannot lock output parent") => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                _ => break reply,
-            }
+        let call = |input: &str| {
+            common::retry_while_locked(|| {
+                phyzome::cli::run(
+                    [
+                        OsString::from(cmd),
+                        dir.join("p").into_os_string(),
+                        OsString::from(input),
+                    ]
+                    .into_iter(),
+                )
+            })
         };
         let at_limit = format!("{TEMPO}{}", " ".repeat(128 * 1024 - TEMPO.len()));
         assert!(call(&at_limit).is_ok());
@@ -301,6 +342,31 @@ fn batch_count_and_input_byte_limits_are_preserved() {
             Ok(_) => panic!("{cmd} accepted more than 128 KiB"),
         }
     }
+}
+
+#[test]
+fn lock_retry_gives_up_after_the_cap_names_tries_exceeded() {
+    let calls = std::cell::Cell::new(0u32);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        common::retry_while_locked(|| -> Result<(), phyzome::cli::Failure> {
+            calls.set(calls.get() + 1);
+            Err("cannot lock output parent: x".to_string().into())
+        })
+    }));
+    let panic = match result {
+        Ok(_) => panic!("a lock that is never released must panic, not hang"),
+        Err(panic) => panic,
+    };
+    let message = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_default();
+    assert!(
+        message.contains("cannot lock output parent") && message.contains("200 tries"),
+        "{message}"
+    );
+    assert_eq!(calls.get(), common::LOCK_RETRIES);
 }
 
 #[test]
@@ -323,4 +389,131 @@ fn harmony_is_standalone_even_with_a_valid_companion() {
             "op 0 (harmony): harmony requires an existing audio layer and clip index"
         );
     }
+}
+
+/// The allowed-values list every `missing field `param`` (or `` `param` or
+/// `values` ``) sentence ends with: every eligible param, in schema order.
+const SET_PARAM_ALLOWED: &str = "\"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \
+    \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \
+    \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \
+    \"pwm\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\"";
+
+/// All seven ways a `set` is malformed that `tests/relative_set.rs` and
+/// `tests/schema.rs` do not already cover, each read exactly as the 0.6.1
+/// release did, whole string, taken from its code path
+/// (`git show 7c3aced:...`): 1, 2 and 3 with `` `param` `` reading
+/// `` `param` or `values` ``, since that field has a second way to be given
+/// now; 4 through 7 unchanged. Three more show the fix holds past the
+/// three named cases: case 1 as the first op of a batch, `by` alone (not
+/// `param` or `values` either), and a valid `values` op, to show the
+/// untagged branch is still chosen when it should be.
+#[test]
+fn malformed_set_reads_as_0_6_1_except_param_or_values_naming_both() {
+    let temp = project();
+    let dir = temp.path();
+    let file = || fs::read(dir.join("p")).unwrap();
+    let before = file();
+
+    // 1: a single op, neither `param` nor `values`.
+    assert_eq!(
+        reject_both(dir, r#"{"op":"set","layer":"pad"}"#),
+        format!(
+            "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
+        )
+    );
+    assert_eq!(file(), before, "case 1 must leave the project untouched");
+    // 2: the same, as the later op of a batch.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"[{"op":"set","layer":"pad","param":"tone","value":0.4},{"op":"set","layer":"pad"}]"#
+        ),
+        format!(
+            "invalid edit: op 1 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 1, column 81)"
+        )
+    );
+    assert_eq!(file(), before, "case 2 must leave the project untouched");
+    // 3: `value` alone does not count as `param`.
+    assert_eq!(
+        reject_both(dir, r#"{"op":"set","layer":"pad","value":0.4}"#),
+        format!(
+            "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
+        )
+    );
+    assert_eq!(file(), before, "case 3 must leave the project untouched");
+    // 4: an unknown `param`.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"{"op":"set","layer":"pad","param":"bogus","value":1}"#
+        ),
+        "op 0 (set): param: unknown parameter: bogus; allowed: gain, gain_db, pan, width, \
+         bass_mono_hz, tone, space, mute, voice, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
+         detune_cents, drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and \
+         noise, strike, damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+    );
+    assert_eq!(file(), before, "case 4 must leave the project untouched");
+    // 5: a missing `layer`.
+    assert_eq!(
+        reject_both(dir, r#"{"op":"set","param":"tone","value":0.4}"#),
+        "invalid edit: op 0 (set): missing field `layer`; required: op, layer, param \
+         (at line 0, column 0)"
+    );
+    assert_eq!(file(), before, "case 5 must leave the project untouched");
+    // 6: a wrong `value` type.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"{"op":"set","layer":"pad","param":"tone","value":"x"}"#
+        ),
+        "op 0 (set): value: tone expected number, got string \"x\""
+    );
+    assert_eq!(file(), before, "case 6 must leave the project untouched");
+    // 7: an unknown field; `values` is not among the allowed fields here,
+    // since beside `param` it is not allowed.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"{"op":"set","layer":"pad","param":"tone","value":0.4,"extra":1}"#
+        ),
+        "invalid edit: op 0 (set): unknown field `extra`; allowed fields: by, layer, op, \
+         param, value (at line 0, column 0)"
+    );
+    assert_eq!(file(), before, "case 7 must leave the project untouched");
+
+    // Case 1 as the first op of a batch: the position is the first op's
+    // own, not the second op's.
+    assert_eq!(
+        reject_both(
+            dir,
+            r#"[{"op":"set","layer":"pad"},{"op":"set","layer":"pad","param":"tone","value":0.4}]"#
+        ),
+        format!(
+            "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 1, column 27)"
+        )
+    );
+    assert_eq!(
+        file(),
+        before,
+        "case 1 as the first op of a batch must leave the project untouched"
+    );
+    // Neither `param` nor `values`, with `by` alone: still both named.
+    assert_eq!(
+        reject_both(dir, r#"{"op":"set","layer":"pad","by":0.1}"#),
+        format!(
+            "invalid edit: op 0 (set): missing field `param` or `values`; allowed values: {SET_PARAM_ALLOWED} (at line 0, column 0)"
+        )
+    );
+    assert_eq!(
+        file(),
+        before,
+        "neither param nor values, with by alone, must leave the project untouched"
+    );
+    // A valid `values` op: the untagged branch is still chosen; `diff`
+    // reports it without writing, `edit` writes it.
+    let valid = r#"{"op":"set","layer":"pad","values":{"tone":0.4}}"#;
+    assert_eq!(run(dir, &["diff", "p", valid], true)["changed"], true);
+    assert_eq!(file(), before, "diff of a valid values op must not write");
+    assert_eq!(run(dir, &["edit", "p", valid], true)["changed"], true);
+    assert_ne!(file(), before, "edit of a valid values op must write");
 }

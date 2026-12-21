@@ -10,13 +10,13 @@ A refusal exits 1 with empty stdout and one JSON object on stderr: `ok` false, `
 ! phyzome edit song.json '{"op":"set","layer":"bass","param":"drive","value":1.4}'
 ```
 
-Ordinary batches report each failing op (from zero). Later ops see only successful predecessors. Malformed JSON, unreadable numbers, limits and standalone `harmony` rules can stop the whole request first.
+Ordinary batches report each failing op (from zero). Later ops see only successful predecessors. Malformed JSON, unreadable numbers, limits and standalone `harmony` rules can stop the request first.
 
 Successful `diff` and `edit` may include `warnings` for ineffective controls.
 
 ## Guarded edits
 
-Preflight every edit with `phyzome diff FILE JSON`. It checks without writing and reports the same validation errors as `edit` for ordinary invalid requests.
+Preflight every edit with `phyzome diff FILE JSON`. It checks without writing and reports the same validation errors as `edit` for ordinary invalid requests. `phyzome schema edit OP` gives each op's shape.
 
 1. `phyzome inspect FILE --revision` gives the project and its `revision`.
 2. `phyzome diff FILE JSON` previews an edit: `changes` lists each path with `before` and after, and `revision` identifies the file it was computed on. A no-op has an empty `changes` array and no `before` row.

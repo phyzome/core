@@ -36,6 +36,151 @@ fn present_value<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value
     Value::deserialize(de).map(Some)
 }
 
+// `set`'s `param` is required unless `values` is used instead; a supplied
+// null is still the old required-string shape, not an omission.
+fn present_string<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(de).map(Some)
+}
+
+// A supplied `values`, null included, counts as present: only an omitted
+// `values` leaves the classic `param`/`value`/`by` form free to apply.
+fn present_values<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<ValuesInput>, D::Error> {
+    ValuesInput::deserialize(de).map(Some)
+}
+
+/// `values`'s own shape: an object, read entry by entry so a repeated key is
+/// seen (serde's map types silently keep the last one) and entries keep the
+/// order they were written in; anything else is kept for its own refusal.
+/// The key-preserving read follows an object's entries, including an entry
+/// whose own value is itself an object (so a repeated `by` is as visible as
+/// a repeated entry name); an array element is read as plain JSON, because
+/// no control takes an array: any array-shaped `value` or `by` is refused
+/// on type before a nested key could matter.
+pub(crate) enum ValuesInput {
+    Object(Vec<(String, ValuesInput)>),
+    Other(Value),
+}
+
+impl ValuesInput {
+    /// Collapse back to a plain `Value`, once a caller has already looked
+    /// at an object's keys (for a duplicate or an unknown field) and only
+    /// needs the data itself.
+    fn into_value(self) -> Value {
+        match self {
+            ValuesInput::Object(entries) => Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k, v.into_value()))
+                    .collect(),
+            ),
+            ValuesInput::Other(v) => v,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ValuesInput {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = ValuesInput;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = vec![];
+                while let Some(entry) = map.next_entry::<String, ValuesInput>()? {
+                    out.push(entry);
+                }
+                Ok(ValuesInput::Object(out))
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(Value::Bool(v)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(v.into()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(v.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(
+                    serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number),
+                ))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(Value::String(v.into())))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ValuesInput::Other(Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = vec![];
+                while let Some(v) = seq.next_element::<Value>()? {
+                    out.push(v);
+                }
+                Ok(ValuesInput::Other(Value::Array(out)))
+            }
+        }
+        de.deserialize_any(V)
+    }
+}
+
+/// `set`'s own fields: `param`/`value`/`by` or `values`. Decoding refuses a
+/// `set` with neither `param` nor `values`; `values` beside `param`,
+/// `value` or `by` is refused separately, when the op is applied. The
+/// derive on `Edit` cannot check two fields against each other, so this
+/// type has its own `Deserialize`, decoding the same fields `Edit`'s other
+/// ops decode inline and then checking them, so a `set` missing both fails
+/// to decode (and is explained) exactly as any other malformed op is.
+pub(crate) struct SetOp {
+    pub(crate) layer: String,
+    pub(crate) param: Option<String>,
+    pub(crate) value: Option<Value>,
+    pub(crate) by: Option<Value>,
+    pub(crate) values: Option<ValuesInput>,
+}
+
+impl<'de> Deserialize<'de> for SetOp {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            layer: String,
+            #[serde(default, deserialize_with = "present_string")]
+            param: Option<String>,
+            #[serde(default, deserialize_with = "present_value")]
+            value: Option<Value>,
+            #[serde(default, deserialize_with = "present_value")]
+            by: Option<Value>,
+            /// Several parameters of the layer in one op; mutually exclusive
+            /// with `param`, `value` and `by`.
+            #[serde(default, deserialize_with = "present_values")]
+            values: Option<ValuesInput>,
+        }
+        let raw = Raw::deserialize(de)?;
+        if raw.param.is_none() && raw.values.is_none() {
+            return Err(serde::de::Error::custom(
+                "missing field `param` or `values`",
+            ));
+        }
+        Ok(SetOp {
+            layer: raw.layer,
+            param: raw.param,
+            value: raw.value,
+            by: raw.by,
+            values: raw.values,
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Edit {
@@ -78,18 +223,19 @@ pub(crate) enum Edit {
     ClearDuck {
         layer: String,
     },
-    Set {
-        layer: String,
-        param: String,
-        #[serde(default, deserialize_with = "present_value")]
-        value: Option<Value>,
-        #[serde(default, deserialize_with = "present_value")]
-        by: Option<Value>,
-    },
+    Set(SetOp),
     Insert {
         layer: String,
         #[serde(deserialize_with = "object")]
         note: Note,
+    },
+    /// Several notes in one op: each row `[beat, len, key, vel]`, `key` a
+    /// single MIDI key or a chord (an array of distinct keys sharing the
+    /// row's beat, len and vel). Checked and validated as raw JSON, not
+    /// typed fields, so each problem can name its row (and chord key).
+    Notes {
+        layer: String,
+        rows: Vec<Value>,
     },
     Modify {
         layer: String,
@@ -192,8 +338,9 @@ impl Edit {
     fn name(&self) -> &'static str {
         match self {
             Self::Harmony(_) => "harmony",
-            Self::Set { .. } => "set",
+            Self::Set(_) => "set",
             Self::Insert { .. } => "insert",
+            Self::Notes { .. } => "notes",
             Self::Modify { .. } => "modify",
             Self::Remove { .. } => "remove",
             Self::Automation { .. } => "automation",
@@ -367,6 +514,19 @@ pub(crate) const SET_LAYER: [&str; 9] = [
     "mute",
     "voice",
 ];
+/// `SET_LAYER` without `voice`: the allowed list `values` shows, since
+/// `values.voice` is refused on its own (resetting the patch is not a
+/// per-entry change) rather than listed as if it were ordinary.
+pub(crate) const VALUES_LAYER: [&str; 8] = [
+    "gain",
+    "gain_db",
+    "pan",
+    "width",
+    "bass_mono_hz",
+    "tone",
+    "space",
+    "mute",
+];
 pub(crate) const SET_SYNTH: [&str; 10] = [
     "lfo_hz",
     "lfo_depth",
@@ -472,6 +632,474 @@ fn relative_gain_db(current: f64, by: f64) -> Result<f64, String> {
     Ok(gain)
 }
 
+/// One parameter's new value (`value`) or relative change (`by`, only for
+/// the params `relative_set` names): the body `set` and each entry of
+/// `values` share, so both forms run the same code and cannot drift.
+fn apply_param(
+    layer: &mut Layer,
+    param: &str,
+    value: Option<Value>,
+    by: Option<Value>,
+    // Read by the unknown-parameter arm (`values` names its own allowed
+    // list, without `voice`) and the two wrong-voice arms: all three
+    // mention `param`, a field name that belongs to the other form and
+    // does not exist inside `values`. Every other message here is the
+    // same text on both routes and must stay that way.
+    in_values: bool,
+) -> Result<(), String> {
+    let shown = model::clip(param);
+    let value = match (value, by) {
+        (Some(value), None) => value,
+        (None, Some(by)) => {
+            let delta = by.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                format!(
+                    "by: {shown} expected a number, got {}",
+                    crate::schema::kind(&by)
+                )
+            })?;
+            match param {
+                "gain_db" => layer.gain = relative_gain_db(layer.gain, delta)?,
+                "tone" => {
+                    // A sum just outside the range can round to 1.
+                    // Subtract the larger operand for an exact
+                    // comparison near the upper limit.
+                    if layer.tone.min(delta) > 1. - layer.tone.max(delta) {
+                        return Err("by: tone must stay in 0..=1".into());
+                    }
+                    if delta != 0. {
+                        layer.tone += delta;
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "by: relative set only supports param gain_db or tone, got {shown}"
+                    ));
+                }
+            }
+            // Validation and lock checks are shared with absolute edits.
+            return Ok(());
+        }
+        (Some(_), Some(_)) => {
+            let expected = match param {
+                "tone" => "a number in 0..=1",
+                "gain_db" => "a number in dB or \"silence\"",
+                _ => return Err(format!("param: {shown} requires `value` without `by`")),
+            };
+            return Err(format!(
+                "{shown} requires exactly one of `value` ({expected}) or numeric `by`, not both"
+            ));
+        }
+        (None, None) => {
+            return Err(match param {
+                "gain_db" | "tone" => "missing field `value` or numeric `by`",
+                _ => "missing field `value`",
+            }
+            .into());
+        }
+    };
+    let voice = layer.voice.clone();
+    let got = &value;
+    let number = || {
+        value.as_f64().ok_or_else(|| {
+            format!(
+                "value: {shown} expected number, got {}",
+                crate::schema::kind(got)
+            )
+        })
+    };
+    // `param:` names the plain form's own field; `values` has no such
+    // field, so it drops the prefix the way the unknown-parameter arm
+    // below already does for the same reason.
+    let voice_prefix = if in_values { "" } else { "param: " };
+    let patch = layer.synth.as_mut().ok_or_else(|| {
+        format!(
+            "{voice_prefix}{shown} expected a poly, round or velvet voice; this layer's voice is {voice}"
+        )
+    });
+    let drum = layer.drum.as_mut().ok_or_else(|| {
+        format!(
+            "{voice_prefix}{shown} expected a thump, rim or tick voice; this layer's voice is {voice}"
+        )
+    });
+    let choice = |allowed: &str| {
+        format!(
+            "value: {shown} expected {allowed}, got {}",
+            crate::schema::kind(got)
+        )
+    };
+    let words = |values: &[&str]| format!("a string, one of {}", values.join(", "));
+    match param {
+        "gain" => layer.gain = number()?,
+        "gain_db" => layer.gain = gain_from_db(&value, layer.gain)?,
+        "pan" => layer.pan = number()?,
+        "width" => layer.width = number()?,
+        "bass_mono_hz" => layer.bass_mono_hz = number()?,
+        "tone" => layer.tone = number()?,
+        "space" => layer.space = number()?,
+        "mute" => {
+            layer.mute = value
+                .as_bool()
+                .ok_or_else(|| choice("boolean (true or false)"))?
+        }
+        "voice" => {
+            let voice = value
+                .as_str()
+                .ok_or_else(|| choice(&format!("voice name: {}", words(&model::VOICES))))?;
+            if voice != layer.voice {
+                layer.voice = voice.into();
+                layer.synth = Synth::for_voice(voice);
+                layer.drum = Drum::for_voice(voice);
+            }
+        }
+        "lfo_hz" => patch?.lfo_hz = number()?,
+        "lfo_depth" => patch?.lfo_depth = number()?,
+        "lfo_target" => {
+            let patch = patch?;
+            patch.lfo_target = serde_json::from_value(value.clone())
+                .map_err(|_| choice(&words(&model::TARGETS)))?
+        }
+        "lfo_wave" => {
+            let patch = patch?;
+            patch.lfo_wave =
+                serde_json::from_value(value.clone()).map_err(|_| choice(&words(&model::WAVES)))?
+        }
+        "detune_cents" => patch?.detune_cents = number()?,
+        "drive" => patch?.drive = number()?,
+        "attack_ms" => patch?.attack_ms = number()?,
+        "release_ms" => patch?.release_ms = number()?,
+        "thickness" => patch?.thickness = Some(number()?),
+        "pwm" => patch?.pwm = Some(number()?),
+        "noise" => drum?.noise = number()?,
+        "strike" => drum?.strike = number()?,
+        "damping" => drum?.damping = number()?,
+        "decay_ms" => drum?.decay_ms = number()?,
+        "tune_semitones" => drum?.tune_semitones = number()?,
+        "body" => drum?.body = number()?,
+        _ => {
+            // A note's fields are not layer settings: point at
+            // the op that changes them.
+            let hint = match param {
+                "vel" | "velocity" => {
+                    ". A note's velocity is not a layer setting: use the velocity op ({\"op\":\"velocity\",\"layer\",\"start\",\"end\",\"delta\"}) or modify one note"
+                }
+                "key" | "pitch" | "note" | "beat" | "len" | "length" => {
+                    ". A note's key, beat and len are not layer settings: use the modify op ({\"op\":\"modify\",\"layer\",\"index\",\"note\"}); the length op changes the score's length"
+                }
+                _ => "",
+            };
+            if in_values {
+                return Err(format!(
+                    "unknown parameter: {}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
+                    shown_or_empty(param),
+                    VALUES_LAYER.join(", "),
+                    SET_SYNTH.join(", "),
+                    SET_DRUM.join(", ")
+                ));
+            }
+            return Err(format!(
+                "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
+                SET_LAYER.join(", "),
+                SET_SYNTH.join(", "),
+                SET_DRUM.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `model::clip(s)`, with an empty result (an empty `values` entry name,
+/// or a parameter name forwarded from one) shown as `""` instead of
+/// vanishing from the message; every other name is unchanged.
+fn shown_or_empty(s: &str) -> String {
+    let c = model::clip(s);
+    if c.is_empty() { "\"\"".into() } else { c }
+}
+
+/// `{"op":"set","layer":L,"values":{PARAM: VALUE or {"by": N}, ...}}`: every
+/// entry applied in the order written, all or nothing with the op (an op
+/// already runs on a private copy of the project, so a later failure here
+/// leaves it unused).
+///
+/// `here` is this layer's `layers[i] (id)`, the same text the plain `set`
+/// route gets from the project-wide validation every op goes through
+/// (`model::at`, read from `Project::validate`'s per-layer loop), or
+/// `None` if the caller could not resolve the layer's index. It is used
+/// only on the range check below: that is the one place where the plain
+/// route also carries a layer locator (added there by the same deferred,
+/// project-wide validation, after `apply_to` returns), because every
+/// other message here — an unknown or malformed entry, a rejected
+/// `voice`, a parameter forwarded to `apply_param` before any value was
+/// ever assigned — is also unlocated on the plain route: `apply_param`
+/// runs with no layer index there either, so making its own messages
+/// carry one here would make the two routes name the same mistake
+/// differently instead of alike.
+fn apply_values(layer: &mut Layer, input: ValuesInput, here: Option<&str>) -> Result<(), String> {
+    let entries = match input {
+        ValuesInput::Object(entries) => entries,
+        ValuesInput::Other(v) => {
+            return Err(format!(
+                "values: expected an object, got {}",
+                crate::schema::kind(&v)
+            ));
+        }
+    };
+    if entries.is_empty() {
+        return Err("values: expected at least one entry".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (key, _) in &entries {
+        if !seen.insert(key.as_str()) {
+            return Err(format!("values.{}: duplicate key", shown_or_empty(key)));
+        }
+    }
+    if seen.contains("gain") && seen.contains("gain_db") {
+        return Err("values.gain_db: gain and gain_db both set the layer's gain".into());
+    }
+    for (key, raw) in entries {
+        let shown = shown_or_empty(&key);
+        if key == "voice" {
+            return Err(format!(
+                "values.{shown}: voice resets the patch; use a standalone set op"
+            ));
+        }
+        let (value, by) = match raw {
+            ValuesInput::Object(map) => {
+                if let Some((extra, _)) = map.iter().find(|(k, _)| k.as_str() != "by") {
+                    return Err(format!(
+                        "values.{shown}: unknown field `{}`; an entry object allows only `by`",
+                        model::clip(extra)
+                    ));
+                }
+                let mut by = map
+                    .into_iter()
+                    .filter(|(k, _)| k.as_str() == "by")
+                    .map(|(_, v)| v);
+                let Some(first) = by.next() else {
+                    return Err(format!(
+                        "values.{shown}: expected a value, or {{\"by\": number}}"
+                    ));
+                };
+                if by.next().is_some() {
+                    return Err(format!("values.{shown}: duplicate field `by`"));
+                }
+                (None, Some(first.into_value()))
+            }
+            other => (Some(other.into_value()), None),
+        };
+        apply_param(layer, &key, value, by, true).map_err(|e| format!("values.{shown}: {e}"))?;
+        // apply_param leaves range checks to the shared validation that
+        // every edit goes through once, after the whole op; call it here
+        // too so an out-of-range absolute value names its own entry, the
+        // way every other refusal in this op does, instead of surfacing
+        // later as an unprefixed, layer-level message. Carry `here` as
+        // well, the same locator that later, deferred validation would
+        // add, so this early check does not drop it. A `values` entry can
+        // only change the layer's own controls, never a note or an
+        // automation point, so this checks only those controls instead of
+        // the whole layer: the automation and note checks (the costly
+        // part on a layer with many notes) still run once, after the
+        // whole op, in the project-wide validation every edit goes
+        // through.
+        layer.validate_controls().map_err(|e| match here {
+            Some(h) => format!("{h}: values.{shown}: {e}"),
+            None => format!("values.{shown}: {e}"),
+        })?;
+    }
+    Ok(())
+}
+
+/// Most rows one `notes` op accepts.
+pub(crate) const MAX_NOTE_ROWS: usize = 1024;
+
+/// Where one of a `notes` op's new notes came from: its row, and, in a
+/// chord, its key's place in the chord's array.
+#[derive(Clone, Copy)]
+struct Loc {
+    row: usize,
+    chord: Option<usize>,
+}
+
+impl Loc {
+    /// `rows[row][slot]`, or `rows[row][2][k]` for a chord's key: where
+    /// this note's problem in the named slot (0 beat, 1 len, 2 key, 3 vel)
+    /// lives.
+    fn slot(&self, s: model::Slot) -> String {
+        match s {
+            model::Slot::Beat => format!("rows[{}][0]", self.row),
+            model::Slot::Len => format!("rows[{}][1]", self.row),
+            model::Slot::Vel => format!("rows[{}][3]", self.row),
+            model::Slot::Key => self.key(),
+        }
+    }
+
+    /// This note's own identity (not a particular slot): its row, and its
+    /// key's place in the chord, for overlaps and other whole-note problems.
+    fn key(&self) -> String {
+        match self.chord {
+            Some(k) => format!("rows[{}][2][{k}]", self.row),
+            None => format!("rows[{}][2]", self.row),
+        }
+    }
+}
+
+/// `v` as a MIDI key (0..=127), at `label`, the same range `note_problem`
+/// and the schema's `note_row` both use.
+fn located_key(label: &str, v: &Value) -> Result<u8, String> {
+    v.as_u64()
+        .filter(|n| *n <= 127)
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| {
+            format!(
+                "{label}: key must be an integer in 0..=127, got {}",
+                crate::schema::kind(v)
+            )
+        })
+}
+
+/// `v` as a velocity (1..=127), at `label`.
+fn located_vel(label: &str, v: &Value) -> Result<u8, String> {
+    v.as_u64()
+        .filter(|n| (1..=127).contains(n))
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| {
+            format!(
+                "{label}: vel must be an integer in 1..=127, got {}",
+                crate::schema::kind(v)
+            )
+        })
+}
+
+/// `{"op":"notes","layer":L,"rows":[[beat,len,key,vel], ...]}`: every row
+/// is what a separate `insert` would take, with `key` either a single MIDI
+/// key or a chord (a non-empty array of distinct keys, sharing the row's
+/// beat, len and vel). Every row is checked, and every new note validated
+/// against the others (new and existing) before any of them is kept, so an
+/// invalid row, including the last, leaves the layer untouched; every
+/// problem names the row (and, in a chord, the key) it came from, the
+/// other side of an overlap named `notes[N]` if it already existed.
+fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>) -> Result<(), String> {
+    if !(1..=MAX_NOTE_ROWS).contains(&rows.len()) {
+        return Err(format!(
+            "rows: expected 1..={MAX_NOTE_ROWS} rows, got {}",
+            rows.len()
+        ));
+    }
+    let mut new: Vec<(Loc, Note)> = vec![];
+    for (i, row) in rows.into_iter().enumerate() {
+        let items = match row.as_array() {
+            Some(items) if items.len() == 4 => items,
+            Some(items) => {
+                return Err(format!(
+                    "rows[{i}]: expected exactly [beat, len, key, vel] (4 entries), got {} entries",
+                    items.len()
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "rows[{i}]: expected exactly [beat, len, key, vel] (4 entries), got {}",
+                    crate::schema::kind(&row)
+                ));
+            }
+        };
+        let number = |slot: usize, name: &str| -> Result<f64, String> {
+            items[slot].as_f64().ok_or_else(|| {
+                format!(
+                    "rows[{i}][{slot}]: {name} must be a number, got {}",
+                    crate::schema::kind(&items[slot])
+                )
+            })
+        };
+        let beat = number(0, "beat")?;
+        let len = number(1, "len")?;
+        let vel = located_vel(&format!("rows[{i}][3]"), &items[3])?;
+        let keys: Vec<(Option<usize>, u8)> = match &items[2] {
+            Value::Array(ks) => {
+                if ks.is_empty() {
+                    return Err(format!("rows[{i}][2]: a chord needs at least one key"));
+                }
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::with_capacity(ks.len());
+                for (k, v) in ks.iter().enumerate() {
+                    let key = located_key(&format!("rows[{i}][2][{k}]"), v)?;
+                    if !seen.insert(key) {
+                        return Err(format!(
+                            "rows[{i}][2][{k}]: duplicate key {key} in the chord"
+                        ));
+                    }
+                    out.push((Some(k), key));
+                }
+                out
+            }
+            v => vec![(None, located_key(&format!("rows[{i}][2]"), v)?)],
+        };
+        for (chord, key) in keys {
+            let loc = Loc { row: i, chord };
+            let note = Note {
+                beat,
+                len,
+                key,
+                vel,
+            };
+            if let Some((slot, why)) = model::note_problem(&note, beats) {
+                return Err(format!("{}: {why}", loc.slot(slot)));
+            }
+            new.push((loc, note));
+        }
+    }
+    // Overlap, against the layer's existing notes and against each other;
+    // the other side of an overlap is named `notes[N]` if it already
+    // existed, by its row (and chord key) if it is new.
+    let mut spans: Vec<(u8, u32, u32, Option<Loc>, usize)> = layer
+        .notes
+        .iter()
+        .enumerate()
+        .map(|(n, note)| {
+            (
+                note.key,
+                model::tick(note.beat),
+                model::tick(note.beat + note.len),
+                None,
+                n,
+            )
+        })
+        .collect();
+    spans.extend(new.iter().enumerate().map(|(n, (loc, note))| {
+        (
+            note.key,
+            model::tick(note.beat),
+            model::tick(note.beat + note.len),
+            Some(*loc),
+            n,
+        )
+    }));
+    spans.sort_by_key(|s| (s.0, s.1, s.2));
+    if let Some(w) = spans
+        .windows(2)
+        .find(|w| w[0].0 == w[1].0 && w[0].2 > w[1].1)
+    {
+        let label = |s: &(u8, u32, u32, Option<Loc>, usize)| match s.3 {
+            Some(loc) => loc.key(),
+            None => format!("notes[{}]", s.4),
+        };
+        // Name whichever side is new first, so a new note's own row leads.
+        let (a, b) = if w[0].3.is_none() && w[1].3.is_some() {
+            (&w[1], &w[0])
+        } else {
+            (&w[0], &w[1])
+        };
+        return Err(format!(
+            "overlapping notes on the same MIDI key: {} and {} both hold key {} at the same tick",
+            label(a),
+            label(b),
+            a.0
+        ));
+    }
+    for (_, note) in new {
+        layer.notes.push(note);
+    }
+    Ok(())
+}
+
 impl Edit {
     fn checked(self, before: &Project) -> Result<Project, String> {
         // Even a failing op can mutate before validation or the lock check.
@@ -530,163 +1158,39 @@ impl Edit {
                     crate::tempo::Clock::new(bpm, &points, beats),
                 )?;
             }
-            Self::Set {
+            Self::Set(SetOp {
                 layer,
                 param,
                 value,
                 by,
-            } => {
+                values,
+            }) => {
+                if values.is_some() && (param.is_some() || value.is_some() || by.is_some()) {
+                    return Err("values: param, value and by may not appear beside values".into());
+                }
+                // Resolved before `target` takes the only mutable borrow,
+                // from the same search `target` does, so `apply_values`
+                // can carry the plain route's `layers[i] (id)` locator.
+                let index = project.layers.iter().position(|l| l.id == layer);
                 let layer = target(project, &layer)?;
-                let shown = model::clip(&param);
-                let value = match (value, by) {
-                    (Some(value), None) => value,
-                    (None, Some(by)) => {
-                        let delta = by.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
-                            format!(
-                                "by: {shown} expected a number, got {}",
-                                crate::schema::kind(&by)
-                            )
-                        })?;
-                        match param.as_str() {
-                            "gain_db" => layer.gain = relative_gain_db(layer.gain, delta)?,
-                            "tone" => {
-                                // A sum just outside the range can round to 1.
-                                // Subtract the larger operand for an exact
-                                // comparison near the upper limit.
-                                if layer.tone.min(delta) > 1. - layer.tone.max(delta) {
-                                    return Err("by: tone must stay in 0..=1".into());
-                                }
-                                if delta != 0. {
-                                    layer.tone += delta;
-                                }
-                            }
-                            _ => {
-                                return Err(format!(
-                                    "by: relative set only supports param gain_db or tone, got {shown}"
-                                ));
-                            }
-                        }
-                        // Validation and lock checks are shared with absolute edits.
-                        return Ok(());
+                match values {
+                    Some(values) => {
+                        let here = index.map(|i| model::at("layers", i, &layer.id));
+                        apply_values(layer, values, here.as_deref())?
                     }
-                    (Some(_), Some(_)) => {
-                        let expected = match param.as_str() {
-                            "tone" => "a number in 0..=1",
-                            "gain_db" => "a number in dB or \"silence\"",
-                            _ => {
-                                return Err(format!(
-                                    "param: {shown} requires `value` without `by`"
-                                ));
-                            }
-                        };
-                        return Err(format!(
-                            "{shown} requires exactly one of `value` ({expected}) or numeric `by`, not both"
-                        ));
-                    }
-                    (None, None) => {
-                        return Err(match param.as_str() {
-                            "gain_db" | "tone" => "missing field `value` or numeric `by`",
-                            _ => "missing field `value`",
-                        }
-                        .into());
-                    }
-                };
-                let voice = layer.voice.clone();
-                let got = &value;
-                let number = || {
-                    value.as_f64().ok_or_else(|| {
-                        format!(
-                            "value: {shown} expected number, got {}",
-                            crate::schema::kind(got)
-                        )
-                    })
-                };
-                let patch = layer.synth.as_mut().ok_or_else(|| {
-                    format!(
-                        "param: {shown} expected a poly, round or velvet voice; this layer's voice is {voice}"
-                    )
-                });
-                let drum = layer.drum.as_mut().ok_or_else(|| {
-                    format!(
-                        "param: {shown} expected a thump, rim or tick voice; this layer's voice is {voice}"
-                    )
-                });
-                let choice = |allowed: &str| {
-                    format!(
-                        "value: {shown} expected {allowed}, got {}",
-                        crate::schema::kind(got)
-                    )
-                };
-                let words = |values: &[&str]| format!("a string, one of {}", values.join(", "));
-                match param.as_str() {
-                    "gain" => layer.gain = number()?,
-                    "gain_db" => layer.gain = gain_from_db(&value, layer.gain)?,
-                    "pan" => layer.pan = number()?,
-                    "width" => layer.width = number()?,
-                    "bass_mono_hz" => layer.bass_mono_hz = number()?,
-                    "tone" => layer.tone = number()?,
-                    "space" => layer.space = number()?,
-                    "mute" => {
-                        layer.mute = value
-                            .as_bool()
-                            .ok_or_else(|| choice("boolean (true or false)"))?
-                    }
-                    "voice" => {
-                        let voice = value.as_str().ok_or_else(|| {
-                            choice(&format!("voice name: {}", words(&model::VOICES)))
-                        })?;
-                        if voice != layer.voice {
-                            layer.voice = voice.into();
-                            layer.synth = Synth::for_voice(voice);
-                            layer.drum = Drum::for_voice(voice);
-                        }
-                    }
-                    "lfo_hz" => patch?.lfo_hz = number()?,
-                    "lfo_depth" => patch?.lfo_depth = number()?,
-                    "lfo_target" => {
-                        let patch = patch?;
-                        patch.lfo_target = serde_json::from_value(value.clone())
-                            .map_err(|_| choice(&words(&model::TARGETS)))?
-                    }
-                    "lfo_wave" => {
-                        let patch = patch?;
-                        patch.lfo_wave = serde_json::from_value(value.clone())
-                            .map_err(|_| choice(&words(&model::WAVES)))?
-                    }
-                    "detune_cents" => patch?.detune_cents = number()?,
-                    "drive" => patch?.drive = number()?,
-                    "attack_ms" => patch?.attack_ms = number()?,
-                    "release_ms" => patch?.release_ms = number()?,
-                    "thickness" => patch?.thickness = Some(number()?),
-                    "pwm" => patch?.pwm = Some(number()?),
-                    "noise" => drum?.noise = number()?,
-                    "strike" => drum?.strike = number()?,
-                    "damping" => drum?.damping = number()?,
-                    "decay_ms" => drum?.decay_ms = number()?,
-                    "tune_semitones" => drum?.tune_semitones = number()?,
-                    "body" => drum?.body = number()?,
-                    _ => {
-                        // A note's fields are not layer settings: point at
-                        // the op that changes them.
-                        let hint = match param.as_str() {
-                            "vel" | "velocity" => {
-                                ". A note's velocity is not a layer setting: use the velocity op ({\"op\":\"velocity\",\"layer\",\"start\",\"end\",\"delta\"}) or modify one note"
-                            }
-                            "key" | "pitch" | "note" | "beat" | "len" | "length" => {
-                                ". A note's key, beat and len are not layer settings: use the modify op ({\"op\":\"modify\",\"layer\",\"index\",\"note\"}); the length op changes the score's length"
-                            }
-                            _ => "",
-                        };
-                        return Err(format!(
-                            "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
-                            SET_LAYER.join(", "),
-                            SET_SYNTH.join(", "),
-                            SET_DRUM.join(", ")
-                        ));
+                    None => {
+                        // Decoding `SetOp` already refuses neither being
+                        // present; this is defensive, never actually hit.
+                        let param = param.ok_or("missing field `param` or `values`")?;
+                        apply_param(layer, &param, value, by, false)?;
                     }
                 }
             }
             Self::Insert { layer, note } => target(project, &layer)?.notes.push(note),
+            Self::Notes { layer, rows } => {
+                let beats = project.beats;
+                apply_notes(target(project, &layer)?, beats, rows)?;
+            }
             Self::Modify { layer, index, note } => {
                 let layer = target(project, &layer)?;
                 let count = layer.notes.len();

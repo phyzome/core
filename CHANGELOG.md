@@ -2,6 +2,22 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.7.0
+
+21 December 2026.
+
+### New and changed
+
+- **Argument forms.** `-` for standard input and `@file` for a file, at every argument that takes JSON. `@file` reads a regular file with exactly one hard link: not a symbolic link, a directory or a device. Both routes read at most one byte over the largest command's own size limit, so a request that `audio snap` accepts as a plain argument — the one position with no size limit of its own — can still be refused through `-` or `@file`; and a live preview reads its edits from standard input, so its request cannot also come from `-`. Those two exceptions aside the three routes are interchangeable, and [the command reference](COMMANDS.md#interface) states the limits in one place.
+- **Narrower catalogs.** `params --voice VOICE` lists one voice's controls instead of all of them; `schema edit OP` lists one edit op's shape instead of the whole edit schema.
+- **A bare revision.** `diff FILE JSON --revision` prints the bare revision, for guarding an edit without reading the reply.
+- **Batched controls.** A `set` op's `values` field changes several of one layer's controls in one operation, with the same result as those controls set one at a time, and refuses what they refuse: an unknown control, a control this layer's voice does not have, a value out of range. It refuses a repeated control, and a repeated `by` inside one control's entry. Every refusal names the control it belongs to, and a value out of range also names the layer. Two things it does not take: `voice`, which resets the layer's patch and so wants an operation of its own, and `gain` together with `gain_db`, which both set the same thing.
+- **The `notes` op.** Rows of `beat`, `len`, `key` and `vel`, with `key` as an array for a chord. Rows keep the order they were written in, and the indexes `inspect` prints follow that order.
+- **The skill, rewritten around these.** A guarded edit now needs no scripting tool, and `capture`, `replay` and `recipes` are named on the first screen.
+- **Two refusals reworded.** A `set` op that names no control asks for `` `param` or `values` ``, and the lists of edit operations a refusal prints now include `notes`. No other refusal of 0.6.1 changed its words.
+- **Building from source.** The minimum Rust is now 1.100. The minimum may rise in any minor release.
+- **No project-format change.** Existing scores render identically.
+
 ## 0.6.1
 
 20 December 2026.
