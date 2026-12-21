@@ -366,12 +366,21 @@ fn audio_snap_states_its_exception_and_adds_no_size_refusal() {
         "{}{{\"root\":0,\"scale\":\"major\"}}",
         " ".repeat(300 * 1024)
     );
-    let out = phyzome(dir)
-        .args(["audio", "snap", "missing.wav", &padded])
-        .output()
-        .unwrap();
-    let v: Value = serde_json::from_slice(&out.stderr).unwrap();
-    let message = v["error"].as_str().unwrap();
+    // Called in-process, as `tests/batch_errors.rs` and `tests/revision.rs`
+    // do for their oversized arguments: Linux refuses a single argument of
+    // 128 KiB or more before a child process starts, so a child could never
+    // be handed this request there.
+    let missing = dir.join("missing.wav").into_os_string();
+    let args = [
+        std::ffi::OsString::from("audio"),
+        std::ffi::OsString::from("snap"),
+        missing,
+        std::ffi::OsString::from(&padded),
+    ];
+    let message = match phyzome::cli::run(args.into_iter()) {
+        Err(e) => e.error,
+        Ok(_) => panic!("`audio snap` accepted a file that does not exist"),
+    };
     assert!(
         !message.to_lowercase().contains("byte"),
         "{message:?}: a size refusal was added to `audio snap` as a plain argument"
