@@ -19,15 +19,14 @@ The workflow `.github/workflows/release.yml` then:
 1. refuses a tag that is not the version in `Cargo.toml`, is not on `main`, has no dated changelog entry, or whose commit's checks did not all pass;
 2. builds the Linux binary in Ubuntu 22.04 and the Mac binary on Apple silicon with the pinned Rust, each with `scripts/release/build.sh`: the release build, the release tests, the platform checks (glibc 2.34 or lower; arm64, macOS 11.0, system libraries only), a scan of the binary for the build machine's paths, and the test scores' self-check;
 3. installs each binary on a fresh system with the real installer from a local server, and runs the README's first piece;
-4. assembles the release folder with `scripts/release/assemble.sh` (both binaries, the source archive of the commit, the licence texts, `REQUIRES`, `SHA256SUMS`) and creates a **draft** GitHub release holding those files and the two build reports.
+4. assembles the release folder with `scripts/release/assemble.sh` (both binaries, the source archive of the commit, the licence texts, `REQUIRES`, `SHA256SUMS`) and publishes a GitHub **pre-release** holding those files and the two build reports.
 
-Nothing is public at this point except the tag.
+The files are public at this point, but the install line still serves the previous version.
 
 ## A maintainer serves it
 
-1. Download the draft's files and check them against its `SHA256SUMS`.
-2. Deploy the site with that folder as `releases/<version>/` and `releases/latest` naming it. Run the site check, which installs from the live address.
-3. Publish the draft release.
+1. Run the site's deploy for that version. It downloads the pre-release's files, checks them against `SHA256SUMS`, deploys to the test stage and checks it, then waits for approval before production and checks the live address with real installs.
+2. Mark the pre-release as the latest release.
 
 If a step fails after the tag, fix it on `main` and tag the next patch version. A tag is not moved.
 

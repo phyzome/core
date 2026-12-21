@@ -1,13 +1,13 @@
 # A release: pushing the tag vX.Y.Z builds the two binaries from that commit,
 # tests and checks each on the system that built it, installs each on a fresh
-# system the way a user does, and leaves a DRAFT GitHub release holding the
-# files the site serves. Nothing is published here: a maintainer reads the
-# draft, deploys the site from its files and only then publishes the draft
-# (docs/releasing.md).
+# system the way a user does, and publishes a GitHub PRE-RELEASE holding the
+# files the site serves. The install line does not change here: the site is
+# deployed from these files afterwards, and only then is the pre-release
+# marked as the latest release (docs/releasing.md).
 #
 # The only actions used are GitHub's own artifact pair, pinned to full commit
 # ids. No stored secret is used. Every job has read-only access except the
-# last, which may write the draft release and nothing else.
+# last, which may write the release and nothing else.
 name: release
 
 on:
@@ -198,8 +198,8 @@ jobs:
           sh scripts/release/try-install.sh "$version" "out/phyzome-$version-${{ matrix.target }}" "${{ matrix.requires }}" installed
           cat installed/install-report.txt
 
-  draft:
-    name: draft release
+  publish:
+    name: pre-release
     needs: install
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -232,11 +232,11 @@ jobs:
           { echo; echo '```'; cat "release/$version/SHA256SUMS"; echo '```'; } >>notes.md
           cp builds/linux/report.txt "release/$version/report-linux.txt"
           cp builds/mac/report.txt "release/$version/report-mac.txt"
-      - name: Create the draft release with its files
+      - name: Create the pre-release with its files
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease --verify-tag \
             --title "PHYZOME $VERSION" --notes-file notes.md "release/$VERSION"/*
