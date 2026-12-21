@@ -6,7 +6,7 @@ Run `phyzome audio probe SOURCE.wav` first. Read the duration, sample rate, chan
 
 Input is mono or stereo RIFF WAV: signed PCM at 16, 24 or 32 bits, or finite float32 (clipped to full scale). Convert MP3, M4A or FLAC to WAV first. Limit: ten minutes, 512 MiB and 60 million input frames per file. Import converts to 48 kHz. A project can load 2 GiB of distinct originals and 512 MiB of converted samples.
 
-For cuts see `phyzome guide slices`; for singing see `phyzome guide pitch`.
+Cuts: `phyzome guide slices`. Singing: `phyzome guide pitch`.
 
 ## First clip
 
@@ -27,7 +27,7 @@ Replace the change object with any of these. Indexes start at zero, in list orde
     {"action":"set","index":0,"fade_in":0.01,"fade_out":0.02,"reverse":true,"speed":0.5}
     {"action":"remove","index":0}
 
-Fades are output seconds. Clip gain is linear from zero to four. Tape speed runs from one sixteenth to sixteen times normal; pitch moves with speed.
+`phyzome params` lists `clip` controls. Each fade is at most the playback duration in seconds. Clip gain is linear from zero to four. Tape speed changes pitch.
 
 ## Voice dynamics
 
@@ -40,7 +40,7 @@ After layer gain and before sidechain ducking, optionally tame sibilance and the
 
 For independent pitch, stretch and curves see `phyzome guide stretch`. For printed synth experiments see `phyzome guide metal`.
 
-For example, add a speech track to the skill's song and have the pad follow it:
+Add speech to the skill's song. `duck` replaces the pad's ducking settings; `settings.layer` names another layer:
 
 ```sh
 phyzome edit song.json '{"op":"add_layer","id":"speech","voice":"audio"}'

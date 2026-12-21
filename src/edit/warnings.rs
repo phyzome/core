@@ -1,0 +1,208 @@
+//! Advisory only. Track writes during validation, then check the winning
+//! writers against the final score, not transient states of the batch.
+use super::{Edit, Layer, Param, Project};
+
+#[derive(PartialEq)]
+enum Source {
+    Base,
+    Lane,
+    Gesture(String),
+    Automation,
+}
+
+pub(super) struct Target {
+    layer: String,
+    source: Source,
+    param: &'static str,
+    db: bool,
+}
+
+pub(super) fn targets(edit: &Edit) -> Vec<Target> {
+    let target = |layer: &String, source, param| Target {
+        layer: layer.clone(),
+        source,
+        param,
+        db: false,
+    };
+    match edit {
+        Edit::Set { layer, param, .. } if param == "gain_db" => {
+            vec![Target {
+                db: true,
+                ..target(layer, Source::Base, "gain")
+            }]
+        }
+        Edit::Set { layer, param, .. } => Param::ALL
+            .iter()
+            .find(|p| p.id() == param)
+            .map(|p| target(layer, Source::Base, p.id()))
+            .into_iter()
+            .collect(),
+        Edit::Lane { layer, lane } => vec![target(layer, Source::Lane, lane.param.id())],
+        Edit::Gesture { layer, gesture } => gesture
+            .links
+            .iter()
+            .map(|link| target(layer, Source::Gesture(gesture.id.clone()), link.param.id()))
+            .collect(),
+        Edit::Automation { layer, .. } => vec![target(layer, Source::Automation, "cc1")],
+        _ => vec![],
+    }
+}
+
+fn layer<'a>(project: &'a Project, id: &str) -> Option<&'a Layer> {
+    project.layers.iter().find(|l| l.id == id)
+}
+
+// Exclude pan and lfo_hz even with native writers: effects::Finish can
+// still use the f64 static pan, and analog::Scheduler can still use its
+// absolute-time LFO clock when the writer matches the base rate.
+fn fixed(l: &Layer, param: &str) -> Option<f64> {
+    Some(match param {
+        "gain" => l.gain,
+        "width" => l.width,
+        "tone" => l.tone,
+        "drive" => l.synth?.drive,
+        "detune_cents" => l.synth?.detune_cents,
+        "lfo_depth" => l.synth?.lfo_depth,
+        "thickness" => l.synth?.thickness?,
+        "pwm" => l.synth?.pwm?,
+        "noise" => l.drum?.noise,
+        "strike" => l.drum?.strike,
+        "body" => l.drum?.body,
+        "tune_semitones" => l.drum?.tune_semitones,
+        "damping" => l.drum?.damping,
+        "decay_ms" => l.drum?.decay_ms,
+        _ => return None,
+    })
+}
+
+fn lane<'a>(l: &'a Layer, param: &str) -> Option<&'a super::Lane> {
+    l.lanes.iter().find(|a| a.param.id() == param)
+}
+
+fn link<'a>(l: &'a Layer, param: &str) -> Option<(&'a super::Gesture, &'a crate::control::Link)> {
+    l.gestures.iter().find_map(|g| {
+        g.links
+            .iter()
+            .find(|a| a.param.id() == param)
+            .map(|a| (g, a))
+    })
+}
+
+impl Target {
+    fn changed(&self, old: Option<&Layer>, new: &Layer) -> bool {
+        let p = self.param;
+        match &self.source {
+            Source::Base => fixed(new, p).is_some_and(|v| Some(v) != old.and_then(|l| fixed(l, p))),
+            Source::Automation => old.is_none_or(|l| l.automation != new.automation),
+            Source::Lane => lane(new, p).is_some_and(|v| Some(v) != old.and_then(|l| lane(l, p))),
+            Source::Gesture(id) => link(new, p).is_some_and(|(g, a)| {
+                g.id == *id
+                    && old
+                        .and_then(|l| link(l, p))
+                        .is_none_or(|(b, c)| g.id != b.id || g.points != b.points || a != c)
+            }),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Changes(Vec<(usize, Target)>);
+
+impl Changes {
+    pub(super) fn record(
+        &mut self,
+        index: usize,
+        targets: Vec<Target>,
+        before: &Project,
+        after: &Project,
+    ) {
+        if after.layers.len() < before.layers.len() {
+            self.0.retain(|(_, t)| layer(after, &t.layer).is_some());
+        } else if after.layers.len() == before.layers.len() {
+            // A voice switch replaces the whole patch, but not mix fields
+            // or tone. Never attribute new defaults to a discarded set.
+            for (old, new) in before.layers.iter().zip(&after.layers) {
+                if old.voice != new.voice {
+                    self.0.retain(|(_, t)| {
+                        t.layer != old.id
+                            || t.source != Source::Base
+                            || matches!(t.param, "gain" | "pan" | "width" | "tone")
+                    });
+                }
+            }
+        }
+        for t in targets {
+            let Some(new) = layer(after, &t.layer) else {
+                continue;
+            };
+            if t.changed(layer(before, &t.layer), new) {
+                self.0.retain(|(_, old)| {
+                    old.layer != t.layer || old.param != t.param || old.source != t.source
+                });
+                self.0.push((index, t));
+            }
+        }
+    }
+
+    pub(super) fn finish(self, before: &Project, after: &Project) -> Vec<String> {
+        self.0
+            .into_iter()
+            .filter_map(|(index, t)| {
+                let l = layer(after, &t.layer)?;
+                if !t.changed(layer(before, &t.layer), l) {
+                    return None;
+                }
+                let why = reason(l, t.param, t.source == Source::Base)?;
+                let name = if t.db { "gain_db" } else { t.param };
+                Some(format!(
+                    "op {index} ({}): {name} has no effect here; {why}",
+                    l.id
+                ))
+            })
+            .collect()
+    }
+}
+
+// A varying noise writer can turn on at a later hit. Only warn when
+// every mapped anchor is zero; the cursor interpolates between anchors.
+fn noise_off(l: &Layer) -> bool {
+    if let Some(a) = lane(l, "noise") {
+        return a.points.iter().all(|p| p.value == 0.);
+    }
+    if let Some((g, a)) = link(l, "noise") {
+        return g.points.iter().all(|p| match p.value {
+            0. => a.from == 0.,
+            1. => a.to == 0.,
+            _ => a.from == 0. && a.to == 0.,
+        });
+    }
+    l.drum.is_some_and(|d| d.noise == 0.)
+}
+
+fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
+    if base && lane(l, param).is_some() {
+        return Some("a lane overrides the fixed value; edit or remove the lane");
+    }
+    if base && link(l, param).is_some() {
+        return Some("a gesture overrides the fixed value; edit or remove the gesture");
+    }
+    match param {
+        "cutoff_hz" | "resonance" if l.continuous.is_some() && l.notes.is_empty() => {
+            Some("the continuous bed has no notes; use noise_lowpass_hz or noise_highpass_hz")
+        }
+        "body" | "strike" | "tune_semitones" if l.resonators.is_some() => {
+            Some("custom resonators replace the pitched bank; edit the modes instead")
+        }
+        "damping" | "decay_ms" | "tone" | "cc1" if l.resonators.is_some() && noise_off(l) => Some(
+            "custom resonators bypass this control with noise off; edit the modes or enable noise",
+        ),
+        // The operator crossfade replaces the poly voice at full FM.
+        "tone"
+            if l.voice == "poly"
+                && lane(l, "fm_index").is_some_and(|a| a.points.iter().all(|p| p.value >= 1.)) =>
+        {
+            Some("the fm_index lane keeps the FM mix full; reduce the index below 1")
+        }
+        _ => None,
+    }
+}

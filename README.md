@@ -2,7 +2,7 @@
 
 PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes played by built-in synthesizer and drum voices, or of WAV clips) and PHYZOME renders it to WAV: a stereo mix, one stem per layer, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text; every other command prints one JSON object.
 
-Version 0.6.0. Licensed under MIT or Apache-2.0.
+Version 0.6.1. Licensed under MIT or Apache-2.0.
 
 Use `phyzome guide stretch` to change a clip's duration without retuning it, or retune it without moving the end. On solo vocals, try `formant_preservation` to keep vowel resonances closer to their original frequencies. `phyzome guide metal` turns a printed synth note into a layered strike, drone and reverse sweep. The more extreme settings deliberately allow grain and smearing.
 
@@ -66,7 +66,7 @@ To try it, tell your agent: "Use the phyzome command to make a 30-second piece a
 
 - **Does:** synthesized voices and WAV clips (cut, stretched, retuned, ducked under speech), patterns and recipes for writing parts, automation, per-layer effects, tempo changes within a piece, undo and redo, named takes, loudness-matched A/B auditions, exact-length deliveries at a target loudness, MIDI export and import, and for a recording: loudness and cut-point measurements, sung-pitch detection, scale correction and harmony parts.
 - **Does not:** overwrite source recordings, write MP3 or any audio format but WAV (48 kHz, 24-bit, stereo), play live to a sound card, or show a user interface.
-- **What is measured, and what is not.** Loudness is ITU-R BS.1770 integrated loudness and reported levels are sample peak, not true peak; `deliver` refuses rather than clip. The optional per-layer limiter (`voice_processing`) estimates true peak; its ceiling is an estimate rather than a bound. Renders are deterministic: the same score gives the same bytes with the same build on the same machine, and a cached reprint gives the same bytes as a full one. Nobody has run formal listening tests: the guidance gives measured starting points, not judgements of how good something sounds. An agent cannot listen, so the person should.
+- **What is measured, and what is not.** Loudness is ITU-R BS.1770 integrated loudness. `deliver` checks sample peak and 32× estimated true peak (default ceiling −1 dBTP) and refuses rather than clip. Linked limiting is opt-in. Renders are deterministic: the same score gives the same bytes with the same build on the same machine, and a cached reprint gives the same bytes as a full one. Nobody has run formal listening tests: the guidance gives measured starting points, not judgements of how good something sounds. An agent cannot listen, so the person should.
 
 ## Platforms
 

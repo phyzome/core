@@ -1,17 +1,20 @@
-//! A writer locks its output parent. Each published file is complete, never
-//! truncated in place. The undo log is written ahead of an edit, after an undo.
+//! A writer locks its output parent. Replacements are atomic, never truncated
+//! in place. A fresh file is normally published whole (see `persist_fresh`).
+//! The undo log is written ahead of an edit, after an undo.
 //! Redo history and takes are plain files beside the project; see `change`.
 use crate::{edit, memory, model::Project};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
+mod delivery;
+pub(crate) use delivery::Delivery;
 mod feed;
 mod takes;
 pub(crate) use feed::watch;
@@ -153,6 +156,7 @@ impl Output {
             .ok_or("expected UTF-8 output path")?
             .trim_end_matches('/');
         if text.ends_with("/.")
+            || delivery::receipt_name(name.as_encoded_bytes())
             || [UNDO, REDO, TAKES, FEED].iter().any(|s| text.ends_with(s))
             || name == MANIFEST
         {
@@ -213,7 +217,12 @@ impl Output {
     /// Write through a temporary file created with `mode`, from which the
     /// process umask is taken as for any file a program creates.
     fn write_mode(&self, path: &Path, data: &[u8], replace: bool, mode: u32) -> Result<(), String> {
-        self.publish(self.prepare(data, mode)?, path, replace)
+        let tmp = self.prepare(data, mode)?;
+        if replace {
+            self.publish(tmp, path)
+        } else {
+            self.publish_with(path, || persist_fresh(tmp, path, data, mode).map(drop))
+        }
     }
 
     fn prepare(&self, data: &[u8], mode: u32) -> Result<tempfile::NamedTempFile, String> {
@@ -227,22 +236,24 @@ impl Output {
         Ok(tmp)
     }
 
-    fn publish(
+    fn publish(&self, tmp: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
+        self.publish_with(path, || {
+            tmp.persist(path)
+                .map(|_| ())
+                .map_err(|e| format!("cannot save {}: {e}", path.display()))
+        })
+    }
+
+    fn publish_with(
         &self,
-        tmp: tempfile::NamedTempFile,
-        path: &Path,
-        replace: bool,
+        _path: &Path,
+        publish: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         #[cfg(test)]
-        feed::tests::fault(path, false)?;
-        if replace {
-            tmp.persist(path)
-        } else {
-            tmp.persist_noclobber(path)
-        }
-        .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        feed::tests::fault(_path, false)?;
+        publish()?;
         #[cfg(test)]
-        feed::tests::fault(path, true)?;
+        feed::tests::fault(_path, true)?;
         self.sync()
     }
 
@@ -294,6 +305,287 @@ impl Output {
     }
 }
 
+/// macOS can write ._NAME on FAT-family volumes even when NAME is created
+/// exclusively. Do not let it consume an unrelated, pre-existing companion.
+/// This check supplements (never substitutes for) exclusive creation; as for
+/// sidecars, external writers must not mutate the parent under our lock.
+pub(crate) fn check_companion(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut name = std::ffi::OsString::from("._");
+        name.push(path.file_name().ok_or("missing output name")?);
+        let companion = path.with_file_name(name);
+        if sidecar_exists(&companion)? {
+            return Err(format!(
+                "{} already exists; choose a new output name",
+                companion.display()
+            ));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+    Ok(())
+}
+
+/// Keep atomic no-clobber publication wherever supported. In particular, an
+/// existing path, a permissions error, or an ambiguous failure never retries.
+fn persist_fresh(
+    tmp: tempfile::NamedTempFile,
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<File, String> {
+    #[cfg(not(test))]
+    let result = tmp.persist_noclobber(path);
+    #[cfg(test)]
+    let result = fresh_tests::persist_noclobber(tmp, path);
+    let err = match result {
+        Ok(file) => return Ok(file),
+        Err(err) => err,
+    };
+    let errno = err.error.raw_os_error();
+    if errno != Some(rustix::io::Errno::NOTSUP.raw_os_error())
+        && errno != Some(rustix::io::Errno::OPNOTSUPP.raw_os_error())
+    {
+        return Err(format!("cannot save {}: {err}", path.display()));
+    }
+
+    // FAT/exFAT cannot always publish a staged file exclusively. Keep the
+    // complete staged copy until this attempt finishes, but write only via
+    // the exclusively created descriptor, never through the pathname again.
+    let _staged = err.file;
+    check_companion(path)?;
+    reserve_fresh(path, mode, |file| {
+        if let Some((&first, rest)) = bytes.split_first() {
+            // Leave a leading zero until the body is durable. A partial JSON
+            // take or project might otherwise parse if only trailing
+            // whitespace was lost. The WAV and MIDI headers also need byte 0.
+            file.write_all_at(rest, 1)?;
+            file.sync_all()?;
+            #[cfg(test)]
+            fresh_tests::fault_write()?;
+            file.write_all_at(&[first], 0)?;
+        }
+        Ok(())
+    })
+}
+
+fn reserve_fresh(
+    path: &Path,
+    mode: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<File, String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+
+    // The new name is visible before it is complete. On failure it might
+    // hold partial data; do not unlink it, even after checking its inode:
+    // another process could replace the name between the check and unlink.
+    write(&mut file)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| {
+            format!(
+                "cannot finish saving {}: {e}; the new file may be incomplete, inspect it before retrying",
+                path.display()
+            )
+        })?;
+    let ours = file.metadata().map_err(|e| e.to_string())?;
+    let named = path
+        .symlink_metadata()
+        .ok()
+        .filter(|m| m.is_file() && m.dev() == ours.dev() && m.ino() == ours.ino());
+    if named.is_none() {
+        return Err(format!(
+            "cannot save {}: the newly created path changed while writing",
+            path.display()
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static EXCLUSIVE_ERROR: Cell<Option<rustix::io::Errno>> = const { Cell::new(None) };
+        static INTERRUPT_WRITE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn fault_write() -> io::Result<()> {
+        if INTERRUPT_WRITE.take() {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn unsupported_next_publish() {
+        EXCLUSIVE_ERROR.set(Some(rustix::io::Errno::NOTSUP));
+    }
+
+    pub(super) fn persist_noclobber(
+        tmp: tempfile::NamedTempFile,
+        path: &Path,
+    ) -> Result<File, tempfile::PersistError> {
+        if let Some(error) = EXCLUSIVE_ERROR.take() {
+            Err(tempfile::PersistError {
+                error: error.into(),
+                file: tmp,
+            })
+        } else {
+            tmp.persist_noclobber(path)
+        }
+    }
+
+    #[test]
+    fn fresh_save_falls_back_on_unsupported_exclusive_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        unsupported_next_publish();
+        create(&target, b"complete bytes").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"complete bytes");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fresh_save_fallback_uses_the_same_creation_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, create) in [create, create_export].into_iter().enumerate() {
+            let atomic = dir.path().join(format!("atomic-{i}"));
+            let fallback = dir.path().join(format!("fallback-{i}"));
+            create(&atomic, b"").unwrap();
+            EXCLUSIVE_ERROR.set(Some(rustix::io::Errno::OPNOTSUPP));
+            create(&fallback, b"").unwrap();
+            let mode = |path: &Path| path.metadata().unwrap().mode() & 0o777;
+            assert_eq!(mode(&atomic), mode(&fallback));
+        }
+    }
+
+    #[test]
+    fn fresh_save_propagates_other_exclusive_errors() {
+        use rustix::io::Errno;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        for errno in [
+            Errno::EXIST,
+            Errno::ACCESS,
+            Errno::IO,
+            Errno::NOSPC,
+            Errno::INVAL,
+        ] {
+            EXCLUSIVE_ERROR.set(Some(errno));
+            let error = create(&target, b"new bytes").unwrap_err();
+            assert!(
+                error.contains(&io::Error::from(errno).to_string()),
+                "{error}"
+            );
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn fresh_save_fallback_respects_exclusive_reservation() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        let dangling = dir.path().join("missing");
+        fs::write(&target, b"foreign bytes").unwrap();
+        unsupported_next_publish();
+        assert!(create(&target, b"new bytes").is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"foreign bytes");
+        fs::remove_file(&target).unwrap();
+        symlink(&dangling, &target).unwrap();
+        unsupported_next_publish();
+        assert!(create(&target, b"new bytes").is_err());
+        assert_eq!(target.read_link().unwrap(), dangling);
+        assert!(!dangling.exists());
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        unsupported_next_publish();
+        assert!(create(&target, b"new bytes").is_err());
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn fresh_save_does_not_unlink_or_write_foreign_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        for interrupted in [true, false] {
+            let error = reserve_fresh(&target, 0o600, |file| {
+                fs::remove_file(&target)?;
+                fs::write(&target, b"foreign bytes")?;
+                file.write_all(b"ours")?;
+                if interrupted {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            let message = if interrupted {
+                "may be incomplete"
+            } else {
+                "path changed while writing"
+            };
+            assert!(error.contains(message), "{error}");
+            assert_eq!(fs::read(&target).unwrap(), b"foreign bytes");
+            fs::remove_file(&target).unwrap();
+        }
+    }
+
+    #[test]
+    fn fresh_save_interrupted_initial_history_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("score.json");
+        let current = "{}";
+        fs::write(&path, current).unwrap();
+        let out = Output::lock_file(&path).unwrap();
+        let mut journal = Journal::open(&out, current).unwrap();
+        journal.phyzome_undo_v1.push(current.into());
+        unsupported_next_publish();
+        INTERRUPT_WRITE.set(true);
+        let error = journal.save(&out, b"next").unwrap_err();
+        assert!(error.contains("may be incomplete"), "{error}");
+        assert_eq!(fs::read(out.log()).unwrap()[0], 0);
+        assert!(
+            Journal::open(&out, current)
+                .err()
+                .unwrap()
+                .contains("invalid undo file")
+        );
+
+        let mut redo = Redo::default();
+        redo.phyzome_redo_v1.push(current.into());
+        let redo = redo.encode(digest(b"next")).unwrap();
+        unsupported_next_publish();
+        INTERRUPT_WRITE.set(true);
+        let error = Redo::store(&out, redo).unwrap_err();
+        assert!(error.contains("may be incomplete"), "{error}");
+        assert_eq!(fs::read(out.sidecar(REDO)).unwrap()[0], 0);
+        assert!(matches!(Redo::open(&out, current), RedoState::Damaged(_)));
+        assert_eq!(fs::read(&path).unwrap(), current.as_bytes());
+    }
+
+    #[test]
+    fn fresh_save_fault_does_not_affect_atomic_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        let out = Output::lock_file(&target).unwrap();
+        fs::write(&target, b"old").unwrap();
+        let old = File::open(&target).unwrap();
+        unsupported_next_publish();
+        out.write(&target, b"replaced", true).unwrap();
+        assert_eq!(EXCLUSIVE_ERROR.take(), Some(rustix::io::Errno::NOTSUP));
+        assert_eq!(fs::read(target).unwrap(), b"replaced");
+        assert_eq!(read_snapshot(old, 3).unwrap(), b"old");
+    }
+}
+
 /// Whether a v0.4 sidecar exists. A name too long to exist cannot exist: v0.3
 /// takes project names up to the undo journal's length, and the takes
 /// directory's name is one byte longer.
@@ -323,7 +615,7 @@ pub fn create(path: &Path, data: &[u8]) -> Result<(), String> {
     out.write(&out.path, data, false)
 }
 
-/// A new export (a WAV from `deliver`, `audition` or `preview`, a MIDI file
+/// A new export (a WAV from `audition` or `preview`, a MIDI file
 /// from `midi`), with the same checks as `create`. It is made to be played
 /// and shared, so its mode is 0666 less the process umask, as for any file a
 /// program creates and as `render` writes its files (0644 under the usual
@@ -537,13 +829,17 @@ pub fn snapshot(path: &Path, proposal: Option<&str>) -> Result<Value, String> {
     let project = parse(&bytes)?;
     let revision = digest(&bytes);
     if let Some(input) = proposal {
-        let next = edit::apply_at(&project, input, Some(path))?;
+        let (next, warnings) = edit::proposal(&project, input, Some(path))?;
         let changed = next != project;
         if changed {
             serialize(&next)?;
         }
         let changes = edit::diff(&project, &next);
-        Ok(json!({"revision":revision,"changed":changed,"changes":changes}))
+        let mut report = json!({"revision":revision,"changed":changed,"changes":changes});
+        if !warnings.is_empty() {
+            report["warnings"] = json!(warnings);
+        }
+        Ok(report)
     } else {
         Ok(json!({"revision":revision,"project":project}))
     }
@@ -558,9 +854,12 @@ pub(crate) enum Step<'a> {
     Mix(&'a str),
 }
 
-// Crash safety. Each write below is one atomic rename followed by a directory
-// sync, so a kill leaves every file either old or new. P is the project, J the
-// undo journal, R the redo file; C the current state, N the next.
+// Crash safety. Normally each write below is an atomic publication followed by
+// a directory sync. With the fresh-file fallback, interruption during the
+// first J or R write can instead leave invalid history, but not change P.
+// Such history fails validation, rather than being applied. Replacements stay
+// atomic. P is the project, J the undo journal, R the redo file; C the current
+// state, N the next.
 //
 // - edit, restore, mix, redo: J (C pushed, head N), then P = N, then R. Killed
 //   after J: P is still C and `Journal::open` drops the pushed C (as in v0.3);
@@ -602,7 +901,7 @@ pub(crate) fn change(path: &Path, step: Step, expected: Option<&str>) -> Result<
         Step::Undo => return undo(&out, journal, current),
         Step::Redo => unreachable!("handled above"),
         Step::Edit(operations) => {
-            let mut next = edit::apply_at(&project, operations, Some(&out.path))?;
+            let (mut next, warnings) = edit::proposal(&project, operations, Some(&out.path))?;
             if next
                 .layers
                 .iter()
@@ -618,7 +917,11 @@ pub(crate) fn change(path: &Path, step: Step, expected: Option<&str>) -> Result<
             }
             let bytes = (next != project).then(|| serialize(&next)).transpose()?;
             // Which layers the edit touched, as take restore reports it.
-            ("edit", bytes, takes::layer_changes(&project, &next))
+            let mut report = takes::layer_changes(&project, &next);
+            if !warnings.is_empty() {
+                report["warnings"] = json!(warnings);
+            }
+            ("edit", bytes, report)
         }
         Step::Restore(name) => {
             let (bytes, take) = takes::load(&out.sidecar(TAKES), name)?;
@@ -662,7 +965,7 @@ fn commit(
     let tmp = feed::stage(out, command, &current, next)?;
     journal.phyzome_undo_v1.push(current);
     journal.save(out, next)?;
-    out.publish(tmp, &out.path, true)?;
+    out.publish(tmp, &out.path)?;
     // Best effort, after the change is complete: a redo file left behind no
     // longer matches the project, so `redo` refuses it as stale. An edit pays
     // one failed unlink when there is no redo history.
@@ -716,7 +1019,7 @@ fn undo(out: &Output, mut journal: Journal, current: String) -> Result<Value, St
     }
     journal.phyzome_undo_v1.pop();
     Redo::store(out, redo)?;
-    out.publish(tmp, &out.path, true)?;
+    out.publish(tmp, &out.path)?;
     journal.save(out, previous.as_bytes())?;
     Ok(json!({"ok":true,"command":"undo","revision":revision,"changed":true}))
 }
@@ -759,7 +1062,7 @@ fn redo(
     let tmp = feed::stage(out, "redo", &current, next.as_bytes())?;
     journal.phyzome_undo_v1.push(current);
     journal.save(out, next.as_bytes())?;
-    out.publish(tmp, &out.path, true)?;
+    out.publish(tmp, &out.path)?;
     Redo::store(out, remaining).map_err(|e| {
         format!("redo applied (revision {revision}), but the redo file was not updated: {e}")
     })?;

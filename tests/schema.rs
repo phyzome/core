@@ -1108,6 +1108,29 @@ fn standalone_harmony_example_matches_the_edit_schema() {
 }
 
 #[test]
+fn set_schema_accepts_exactly_one_amount() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let b = Bin {
+        cache: dir.join("cache"),
+    };
+    fs::create_dir(&b.cache).unwrap();
+    let edit = b.ok(dir, &["schema", "edit"]);
+    let doc = &edit["schema"];
+    let s = Schema { doc };
+    for param in ["gain_db", "tone", "gain"] {
+        let mut op = json!({"op":"set","param":param,"layer":"pad"});
+        assert!(!s.valid(&op, doc));
+        op["by"] = json!(-0.1);
+        assert_eq!(s.valid(&op, doc), param != "gain");
+        op["value"] = json!(0.5);
+        assert!(!s.valid(&op, doc));
+        op.as_object_mut().unwrap().remove("by");
+        assert!(s.valid(&op, doc));
+    }
+}
+
+#[test]
 fn harmony_index_is_described_as_a_clip_index() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

@@ -21,7 +21,9 @@ phyzome edit song.json '{"op":"set","layer":"bass","param":"tone","value":0.62}'
 phyzome audition song.json pair '{"compare":["before","@current"],"aligned":true,"match":false}'
 ```
 
-Use a fresh directory name. It is used as given, even with an extension: `pair.wav` would become a directory holding `A.wav` and `B.wav`. Both `pair/A.wav` and `pair/B.wav` appear together, never overwriting an existing destination. Start both at frame zero and switch at the same frame index. The same requested start beat is located independently in each version. Tempos can diverge: there is no stretching or truncation. The shorter excerpt receives trailing digital silence. Omit `gap_seconds`. Matching defaults to on and measures the source excerpts **before padding**; use `match:false` for silent or very short excerpts, or to preserve exact source samples.
+Use a fresh directory name. It is used as given, even with an extension: `pair.wav` would become a directory holding `A.wav` and `B.wav`. The files normally appear together. Where atomic no-replace publication is unsupported (for example on FAT/exFAT), PHYZOME reserves a new directory and copies the files into it. The directory can be visible during copying and remain incomplete after an error. Wait for success before using the pair. Neither method replaces an existing destination.
+
+Start both at frame zero and switch at the same frame index. The same requested start beat is located independently in each version. Tempos can diverge: there is no stretching or truncation. The shorter excerpt receives trailing digital silence. Omit `gap_seconds`. Matching defaults to on and measures the source excerpts **before padding**; use `match:false` for silent or very short excerpts, or to preserve exact source samples.
 
 Top-level `frames` and `seconds` describe **each** 48 kHz file. In `versions` (A then B), `frames` covers the source `[start_frame,end_frame)`; add `padding_frames` to get the file length. `file` names the WAV. Identify a side by `version` (take name or `@current`) and `revision` (project byte hash), not by sound alone: two takes can have identical bytes. `render_id` is the lowercase BLAKE3 hash of the complete WAV including padding. See `schema` → `outputs.audition_aligned`.
 
@@ -107,7 +109,9 @@ One JSON object on stdout. stderr stays empty unless `PHYZOME_CACHE_LOG=1`, whic
 
 ## Output file
 
-The rules are the same as for `preview`: `OUT.wav` must end in `.wav` and must not exist. It is written atomically and synced like every other PHYZOME output, never inside an export, never over an existing file, and never where a hidden undo journal, redo file or takes directory for that name already exists. These checks run before any synthesis, so a refused request writes nothing, not even a cache entry. The WAV is 48 kHz stereo 24-bit PCM, like `render`'s.
+For a single WAV, `OUT.wav` must end in `.wav` and must not exist. Before synthesis, `audition` rejects paths inside an export or takes directory and names with an existing undo journal, redo file, takes directory or watch feed.
+
+The WAV is 48 kHz stereo 24-bit PCM, like `render`'s. It normally appears atomically. Where atomic no-replace publication is unsupported (for example on FAT/exFAT), PHYZOME creates the file exclusively at its final name. It can be visible during writing and remain incomplete after an error. Inspect it before retrying; `audition` never overwrites it.
 
 ## The cache
 

@@ -2,10 +2,11 @@
 
 Ordinary sound words (warm, soft, bright, dark, punchy, wide, close, distant, thick, thin, tight, loose) as first moves on real controls.
 
-First moves, one or two at a time, with what a test measured on the layer's own stem (`phyzome guide measure`). Listen, or ask the person to, before stacking more. For a bass read `phyzome guide bass` first: there the register matters more than any of these.
+Try one move, measure the stem (`phyzome guide measure`) and ask the listener. For bass, check register first (`phyzome guide bass`).
 
 ## Warm and dark
 
+- Try a small step down, for example from `tone 0.45` to `tone 0.40`. Stay within `tone 0–1` and preview with `phyzome diff FILE JSON`.
 - Lower `tone`. On the patches `new` writes, four-note chords across `poly: key 45–67`: `tone 0.25` to `tone 0.55` raised `above_5000` up to seven to nine decibels on `poly`, eleven to thirteen on `velvet`; a smaller step moves less. On `pad`, `1500_5000` moves instead (`phyzome guide measure`).
 - Lower CC1 (`automation`), which also brightens.
 - `drive` depends on the voice: on `velvet` less of it took about two decibels off the top band, on `poly` under one, and on `round` it changed level, not colour.

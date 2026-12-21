@@ -18,14 +18,16 @@ fn cli(dir: &Path, args: &[&str], ok: bool) -> Value {
     reply
 }
 
-fn fixture(dir: &Path, voice: &str) -> Value {
-    let score = json!({"title":"Sweep","bpm":120,"beats":4,
-        "layers":[{"id":voice,"voice":voice}]});
+fn new_score(dir: &Path, voice: &str, bpm: u32, beats: u32) {
+    let score = json!({"title":"Sweep","bpm":bpm,"beats":beats,
+        "layers":[{"id":voice,"voice":voice},{"id":"sidechain","voice":"poly"}]});
     cli(dir, &["new", "p", &score.to_string()], true);
+}
 
-    // 100 ms of synthetic mono silence. Even at 16x stretch it fits the score.
+fn import_silence(dir: &Path, frames: u32) -> Value {
+    let bytes = frames * 2;
     let mut wav = b"RIFF".to_vec();
-    wav.extend(9636_u32.to_le_bytes());
+    wav.extend((36 + bytes).to_le_bytes());
     wav.extend(b"WAVEfmt ");
     wav.extend(16_u32.to_le_bytes());
     wav.extend(1_u16.to_le_bytes());
@@ -35,8 +37,8 @@ fn fixture(dir: &Path, voice: &str) -> Value {
     wav.extend(2_u16.to_le_bytes());
     wav.extend(16_u16.to_le_bytes());
     wav.extend(b"data");
-    wav.extend(9600_u32.to_le_bytes());
-    wav.resize(9644, 0);
+    wav.extend(bytes.to_le_bytes());
+    wav.resize((44 + bytes) as usize, 0);
     fs::write(dir.join("silence.wav"), wav).unwrap();
     cli(dir, &["audio", "import", "p", "silence.wav"], true)
 }
@@ -58,9 +60,34 @@ fn edit(op: &str, id: &str, voice: &str, value: &Value, asset: &Value) -> Value 
         "automation" => json!({"points":points}),
         "gesture" => json!({"gesture":{"id":"g","points":points,
             "links":[{"param":"pan","from":-1,"to":1}]}}),
+        "duck" => {
+            let mut settings = json!({"layer":"sidechain","drop_db":6,
+                "attack_ms":20,"release_ms":100});
+            settings[id] = value.clone();
+            json!({"settings":settings})
+        }
+        "tempo" => {
+            let mut point = json!({"beat":1,"bpm":120,"curve":"step"});
+            point[id] = value.clone();
+            // Point zero, when used by the beat row, must match the base bpm.
+            // Add a successor for the curve row so a ramp has a destination.
+            let map = if id == "curve" {
+                json!([point,{"beat":4,"bpm":90}])
+            } else {
+                json!([point])
+            };
+            return json!({"op":"tempo","bpm":120,"tempo_map":map});
+        }
         "clip" => {
             let field = match id {
-                "formant_preservation" => value.clone(),
+                "formant_preservation"
+                | "gain"
+                | "speed"
+                | "pitch"
+                | "stretch"
+                | "fade_in"
+                | "fade_out"
+                | "reverse" => value.clone(),
                 // One 480-frame cell per 10 ms of the 100 ms fixture.
                 "correction_cents" => Value::Array(vec![value.clone(); 10]),
                 "speed_curve" | "stretch_curve" | "pitch_curve" => {
@@ -121,8 +148,15 @@ fn domain_error(op: &str, id: &str) -> String {
         ("clip", "correction_cents") => {
             "correction_cents: provide one integer -150..150 per 480 frames".into()
         }
-        ("clip", "formant_preservation") => format!("{id} must be in"),
-        ("clip", _) => format!("{id}[0].value must be in"),
+        ("clip", "reverse") => "reverse must be a boolean".into(),
+        ("clip", "pitch_curve" | "speed_curve" | "stretch_curve") => {
+            format!("{id}[0].value must be in")
+        }
+        ("clip", _) => format!("{id} must be in"),
+        ("duck", "layer") => "duck.layer must name another layer".into(),
+        ("duck", _) => format!("duck.{id} must be in"),
+        ("tempo", "curve") => "tempo_map[0].curve: unknown variant".into(),
+        ("tempo", _) => format!("tempo_map[0].{id} must be in"),
         ("lane", _) => format!("value (the range of {id}) must be in"),
         ("performance", "legato" | "stable") => format!("{id} must be a boolean"),
         ("performance", _) => format!("performance.{id} must be in"),
@@ -136,29 +170,44 @@ fn domain_error(op: &str, id: &str) -> String {
     }
 }
 
+fn reject(dir: &Path, request: &Value, fragment: &str) {
+    let original = fs::read(dir.join("p")).unwrap();
+    let input = request.to_string();
+    let reply = cli(dir, &["edit", "p", &input], false);
+    let error = reply["error"].as_str().unwrap();
+    assert!(
+        error.contains(fragment),
+        "{input}: expected {fragment:?}, got {error}"
+    );
+    assert!(fs::read(dir.join("p")).unwrap() == original, "{input}");
+}
+
 fn sweep(dir: &Path, voice: &str, asset: &Value, row: &Value, accepted: &mut Vec<Value>) {
     let op = row["op"].as_str().unwrap();
     let id = row["id"].as_str().unwrap();
-    let original = fs::read(dir.join("p")).unwrap();
     let probe = |value: &Value, reason: Option<&str>| {
-        let input = edit(op, id, voice, value, asset).to_string();
-        let reply = cli(dir, &["edit", "p", &input], reason.is_none());
+        let request = edit(op, id, voice, value, asset);
         if let Some(fragment) = reason {
-            let error = reply["error"].as_str().unwrap();
-            assert!(
-                error.contains(fragment),
-                "{input}: expected {fragment:?}, got {error}"
-            );
+            reject(dir, &request, fragment);
         } else {
+            let original = fs::read(dir.join("p")).unwrap();
+            let input = request.to_string();
+            let reply = cli(dir, &["edit", "p", &input], true);
             assert_eq!(reply["changed"], false, "expected inert default: {input}");
+            assert!(
+                fs::read(dir.join("p")).unwrap() == original,
+                "project changed after {input}"
+            );
         }
-        assert!(
-            fs::read(dir.join("p")).unwrap() == original,
-            "project changed after {input}"
-        );
     };
 
-    let (mut valid, invalid) = if op == "continuous" && id == "seed" {
+    let (mut valid, invalid) = if (op, id) == ("duck", "layer") {
+        // A reference has no finite choice list: resolve IDs on this score.
+        (
+            vec![json!("sidechain")],
+            vec![json!(voice), json!("absent")],
+        )
+    } else if op == "continuous" && id == "seed" {
         (
             vec![row["min"].clone(), row["max"].clone()],
             vec![json!(-1), json!(4294967296_u64), json!(0.5)],
@@ -176,16 +225,29 @@ fn sweep(dir: &Path, voice: &str, asset: &Value, row: &Value, accepted: &mut Vec
             vec![json!(0), json!(17)],
         )
     } else if let Some(choices) = row["choices"].as_array() {
-        (choices.clone(), vec![json!("invalid")])
+        let invalid = if (op, id) == ("clip", "reverse") {
+            vec![json!(1), json!("true")]
+        } else {
+            vec![json!("invalid")]
+        };
+        (choices.clone(), invalid)
     } else {
         let lo = row["min"].as_f64().unwrap();
-        let hi = row["max"].as_f64().unwrap();
+        let advertised_max = row["max"].as_f64().unwrap();
+        let hi = match (op, id) {
+            ("clip", "fade_in" | "fade_out") => advertised_max.min(0.1),
+            ("tempo", "beat") => advertised_max.min(4.),
+            _ => advertised_max,
+        };
         (
             vec![json!(lo), json!(hi)],
             vec![json!(lo - 0.01), json!(hi + 0.01)],
         )
     };
-    if !row["voices"].as_array().unwrap().iter().any(|v| v == voice) {
+    if op == "tempo" {
+        assert_eq!(row["scope"], "score");
+        assert_eq!(row["voices"], json!([]));
+    } else if !row["voices"].as_array().unwrap().iter().any(|v| v == voice) {
         // Default performance fields normalize away even on excluded voices.
         if op == "performance" {
             probe(&row["default"], None);
@@ -213,6 +275,38 @@ fn sweep(dir: &Path, voice: &str, asset: &Value, row: &Value, accepted: &mut Vec
             Some("formant_preservation must be a number"),
         );
     }
+    match (op, id) {
+        ("duck", "layer") => {
+            probe(&json!("Invalid ID"), Some("duck.layer: invalid"));
+        }
+        ("clip", "fade_in" | "fade_out") => {
+            let mut request = edit(op, id, voice, &json!(0.05), asset);
+            request["change"]["clip"]["speed"] = json!(2);
+            accepted.push(request.clone());
+            request["change"]["clip"][id] = json!(0.0501);
+            reject(dir, &request, &domain_error(op, id));
+        }
+        ("tempo", "beat") => {
+            let mut request = edit(op, id, voice, &json!(1), asset);
+            request["layer"] = json!(voice);
+            reject(dir, &request, "unknown field `layer`");
+            request.as_object_mut().unwrap().remove("layer");
+            let duplicate = request["tempo_map"][0].clone();
+            request["tempo_map"].as_array_mut().unwrap().push(duplicate);
+            reject(dir, &request, "tempo_map beats must strictly increase");
+        }
+        ("tempo", "bpm") => {
+            let mut request = edit(op, id, voice, &json!(90), asset);
+            request["tempo_map"][0]["beat"] = json!(0);
+            reject(dir, &request, "tempo_map beat zero must match bpm");
+        }
+        ("tempo", "curve") => {
+            let mut request = edit(op, id, voice, &json!("ramp"), asset);
+            request["tempo_map"].as_array_mut().unwrap().pop();
+            reject(dir, &request, "a ramp requires a following point");
+        }
+        _ => {}
+    }
     if let Some(off) = row.get("off") {
         valid.push(off.clone());
     }
@@ -228,23 +322,137 @@ fn sweep(dir: &Path, voice: &str, asset: &Value, row: &Value, accepted: &mut Vec
     }
 }
 
+fn apply_and_undo(dir: &Path, batch: &[Value], must_change: bool) {
+    let original = fs::read(dir.join("p")).unwrap();
+    let input = serde_json::to_string(batch).unwrap();
+    let result = cli(dir, &["edit", "p", &input], true);
+    if must_change {
+        assert_eq!(result["changed"], true, "{input}");
+        assert!(fs::read(dir.join("p")).unwrap() != original, "{input}");
+    }
+    if result["changed"] == true {
+        cli(dir, &["undo", "p"], true);
+    }
+    assert!(fs::read(dir.join("p")).unwrap() == original, "{input}");
+}
+
+#[test]
+fn exactly_fourteen_duck_clip_and_tempo_control_pairs_are_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let params = cli(tmp.path(), &["params"], true);
+    let mut pairs = Vec::new();
+    for row in params["controls"].as_array().unwrap() {
+        let op = row["op"].as_str().unwrap();
+        let id = row["id"].as_str().unwrap();
+        match (op, id) {
+            (
+                "clip",
+                "correction_cents"
+                | "formant_preservation"
+                | "pitch_curve"
+                | "speed_curve"
+                | "stretch_curve",
+            ) => {}
+            ("clip" | "duck" | "tempo", _) => pairs.push((op, id)),
+            _ => {}
+        }
+    }
+    pairs.sort_unstable(); // Keep duplicates so they also fail the comparison.
+    assert_eq!(
+        pairs,
+        [
+            ("clip", "fade_in"),
+            ("clip", "fade_out"),
+            ("clip", "gain"),
+            ("clip", "pitch"),
+            ("clip", "reverse"),
+            ("clip", "speed"),
+            ("clip", "stretch"),
+            ("duck", "attack_ms"),
+            ("duck", "drop_db"),
+            ("duck", "layer"),
+            ("duck", "release_ms"),
+            ("tempo", "beat"),
+            ("tempo", "bpm"),
+            ("tempo", "curve"),
+        ]
+    );
+}
+
+#[test]
+fn clip_set_persists_each_scalar_and_undo_restores_the_clip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    new_score(dir, "audio", 120, 4);
+    let asset = import_silence(dir, 4_800);
+    let add = edit("clip", "gain", "audio", &json!(1), &asset);
+    cli(dir, &["edit", "p", &add.to_string()], true);
+    let original = fs::read(dir.join("p")).unwrap();
+    for (id, value) in [
+        ("gain", json!(4.0)),
+        ("speed", json!(0.0625)),
+        ("pitch", json!(-48.0)),
+        ("stretch", json!(16.0)),
+        ("fade_in", json!(0.1)),
+        ("fade_out", json!(0.1)),
+        ("reverse", json!(true)),
+    ] {
+        let request = json!({"op":"clip","layer":"audio",
+            "change":{"action":"set","index":0,(id):value}});
+        cli(dir, &["edit", "p", &request.to_string()], true);
+        let score: Value = serde_json::from_slice(&fs::read(dir.join("p")).unwrap()).unwrap();
+        assert_eq!(score["layers"][0]["clips"][0][id], value, "{request}");
+        cli(dir, &["undo", "p"], true);
+        assert!(fs::read(dir.join("p")).unwrap() == original, "{request}");
+    }
+}
+
+#[test]
+fn tempo_beat_and_clip_fades_accept_absolute_maxima() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // A 120-second score and a 7.5-second source at 1/16x speed let
+    // both fades reach the advertised absolute limit, not just 100 ms.
+    new_score(dir, "audio", 300, 600);
+    let asset = import_silence(dir, 360_000);
+    let mut tempo = json!({"op":"tempo","bpm":300,"tempo_map":[{"beat":600,"bpm":300}]});
+    apply_and_undo(dir, &[tempo.clone()], true);
+    tempo["tempo_map"][0]["beat"] = json!(600.01);
+    reject(dir, &tempo, "tempo_map[0].beat must be in");
+    tempo["tempo_map"][0] = json!({"beat":599,"bpm":30});
+    reject(dir, &tempo, "tempo_map: score exceeds 120 seconds");
+    for id in ["fade_in", "fade_out"] {
+        let mut request = edit("clip", id, "audio", &json!(120), &asset);
+        request["change"]["clip"]["to"] = json!(7.5);
+        request["change"]["clip"]["speed"] = json!(0.0625);
+        apply_and_undo(dir, &[request.clone()], true);
+        request["change"]["clip"][id] = json!(120.01);
+        reject(dir, &request, &domain_error("clip", id));
+    }
+}
+
 #[test]
 fn every_control_domain_and_voice_is_enforced_by_edit() {
     let tmp = tempfile::tempdir().unwrap();
     let params = cli(tmp.path(), &["params"], true);
     let rows = params["controls"].as_array().unwrap();
     let voices = params["voices"].as_array().unwrap();
-    assert_eq!(rows.len(), 99);
+    assert_eq!(rows.len(), 113);
     assert_eq!(voices.len(), 14);
     for voice in voices {
         let dir = tempfile::tempdir_in(tmp.path()).unwrap();
         let voice = voice.as_str().unwrap();
-        let asset = fixture(dir.path(), voice);
+        new_score(dir.path(), voice, 120, 4);
+        // 100 ms, which still fits the fixture's two seconds at 16x stretch.
+        let asset = import_silence(dir.path(), 4_800);
         // Every op is validated in sequence. Batch successes by family to
         // amortize journal writes without overlapping gesture/lane writers.
         // Keep voice transitions separate since they reset the patch.
         let mut batches = std::collections::BTreeMap::new();
         for row in rows {
+            if row["op"] == "tempo" && voice != "audio" {
+                continue; // Score-scoped; independent of the fixture voice.
+            }
             let family = if row["id"] == "voice" {
                 "voice"
             } else {
@@ -258,16 +466,11 @@ fn every_control_domain_and_voice_is_enforced_by_edit() {
                 batches.entry(family).or_default(),
             );
         }
-        let original = fs::read(dir.path().join("p")).unwrap();
-        for batch in batches.into_values().filter(|b| !b.is_empty()) {
-            let input = serde_json::to_string(&batch).unwrap();
-            let result = cli(dir.path(), &["edit", "p", &input], true);
-            if result["changed"] == true {
-                cli(dir.path(), &["undo", "p"], true);
-            }
-            assert!(
-                fs::read(dir.path().join("p")).unwrap() == original,
-                "{input}"
+        for (family, batch) in batches.into_iter().filter(|(_, b)| !b.is_empty()) {
+            apply_and_undo(
+                dir.path(),
+                &batch,
+                matches!(family, "clip" | "duck" | "tempo"),
             );
         }
     }

@@ -54,6 +54,16 @@ fn check_domain(row: &Value) {
         );
     }
     match row["scale"].as_str().unwrap() {
+        "reference" => {
+            assert_eq!(default, "required", "{row}");
+            assert!(
+                !row["reference"].as_str().unwrap().trim().is_empty(),
+                "{row}"
+            );
+            for key in ["choices", "min", "max", "off"] {
+                assert!(row.get(key).is_none(), "unexpected {key}: {row}");
+            }
+        }
         "choice" => {
             assert!(row["choices"].as_array().unwrap().len() >= 2, "{row}");
             assert!(row.get("min").is_none() && row.get("max").is_none());
@@ -74,7 +84,7 @@ fn check_domain(row: &Value) {
     }
 }
 
-fn check_set_domain(row: &Value, schema: &Value) {
+fn check_schema_domain(row: &Value, schema: &Value) {
     let mut off = None;
     let mut domain = schema;
     if let Some(branches) = schema["oneOf"].as_array() {
@@ -97,7 +107,224 @@ fn check_set_domain(row: &Value, schema: &Value) {
             assert_eq!(row["min"].as_f64(), domain["minimum"].as_f64(), "{row}");
             assert_eq!(row["max"].as_f64(), domain["maximum"].as_f64(), "{row}");
         }
-        _ => panic!("unhandled set domain: {schema}"),
+        _ => panic!("unhandled control domain: {schema}"),
+    }
+}
+
+fn branch<'a>(schema: &'a Value, key: &str, tag: &str) -> &'a Value {
+    let mut matches = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["properties"][key]["const"] == tag);
+    let found = matches
+        .next()
+        .unwrap_or_else(|| panic!("missing {key}={tag}"));
+    assert!(matches.next().is_none(), "duplicate {key}={tag}");
+    found
+}
+
+fn required_keys(schema: &Value) -> BTreeSet<&str> {
+    let keys = schema["required"].as_array().unwrap();
+    let unique: BTreeSet<_> = keys.iter().map(|k| k.as_str().unwrap()).collect();
+    assert_eq!(unique.len(), keys.len(), "{schema}");
+    unique
+}
+
+fn check_range(row: &Value, min: f64, max: f64, unit: &str, scale: &str) {
+    assert_eq!(row["min"].as_f64(), Some(min), "{row}");
+    assert_eq!(row["max"].as_f64(), Some(max), "{row}");
+    assert_eq!(row["unit"], unit, "{row}");
+    assert_eq!(row["scale"], scale, "{row}");
+}
+
+fn check_context(field: &Value, rule: &str) {
+    assert_eq!(
+        field["$comment"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("cross-field: ")),
+        Some(rule),
+        "{field}"
+    );
+}
+
+fn check_duck_clip_tempo(
+    rows: &mut BTreeMap<(&str, &str), &Value>,
+    edit: &Value,
+    project: &Value,
+    all: &BTreeSet<&str>,
+) {
+    let ed = &edit["$defs"];
+    let pd = &project["$defs"];
+    let layer = &pd["layer"];
+    let ops = &ed["edit_op"];
+
+    // The target layer in the edit envelope is not the pre-duck source.
+    let duck = branch(ops, "op", "duck");
+    assert_eq!(
+        required_keys(duck),
+        BTreeSet::from(["op", "layer", "settings"])
+    );
+    assert_eq!(duck["properties"]["layer"]["$ref"], "#/$defs/id");
+    assert_eq!(duck["properties"]["settings"]["$ref"], "#/$defs/duck");
+    assert_eq!(layer["properties"]["duck"]["$ref"], "#/$defs/duck");
+    assert!(!required_keys(layer).contains("duck"));
+    for defs in [ed, pd] {
+        assert_eq!(
+            required_keys(&defs["duck"]),
+            BTreeSet::from(["layer", "drop_db", "attack_ms", "release_ms"])
+        );
+        assert_eq!(defs["id"]["type"], "string");
+    }
+    for id in ["layer", "drop_db", "attack_ms", "release_ms"] {
+        let row = rows.remove(&("duck", id)).unwrap();
+        assert_eq!(&voices(&row["voices"]), all, "{row}");
+        assert!(row.get("scope").is_none(), "{row}");
+        assert_eq!(row["default"], "required", "{row}");
+        assert_eq!(row["replaces"], "duck", "{row}");
+        for defs in [ed, pd] {
+            let field = &defs["duck"]["properties"][id];
+            assert!(field.get("default").is_none(), "{field}");
+            match id {
+                "layer" => {
+                    let reference = "a different existing layer, sampled pre-duck";
+                    assert_eq!(row["field"], "settings.layer");
+                    assert_eq!(row["unit"], "layer_id");
+                    assert_eq!(row["scale"], "reference");
+                    assert_eq!(row["reference"], reference);
+                    assert_eq!(field["$ref"], "#/$defs/id");
+                    check_context(field, reference);
+                    continue;
+                }
+                "drop_db" => check_range(row, 0., 60., "dB", "linear"),
+                "attack_ms" => check_range(row, 0.1, 5000., "ms", "log"),
+                "release_ms" => check_range(row, 0.1, 10000., "ms", "log"),
+                _ => unreachable!(),
+            }
+            assert_eq!(field["type"], "number", "{row}");
+            check_schema_domain(row, field);
+        }
+    }
+
+    let clip = branch(ops, "op", "clip");
+    assert_eq!(clip["properties"]["change"]["$ref"], "#/$defs/clip_edit");
+    let add = branch(&ed["clip_edit"], "action", "add");
+    assert_eq!(add["properties"]["clip"]["$ref"], "#/$defs/clip");
+    let set = branch(&ed["clip_edit"], "action", "set");
+    assert_eq!(required_keys(set), BTreeSet::from(["action", "index"]));
+    let clips = &layer["properties"]["clips"];
+    assert_eq!(clips["items"]["$ref"], "#/$defs/clip");
+    for id in [
+        "gain", "speed", "pitch", "stretch", "fade_in", "fade_out", "reverse",
+    ] {
+        let row = rows.remove(&("clip", id)).unwrap();
+        assert_eq!(row["voices"], json!(["audio"]), "{row}");
+        assert!(row.get("scope").is_none(), "{row}");
+        let (default, kind) = match id {
+            "reverse" => {
+                assert_eq!(row["unit"], "boolean");
+                assert_eq!(row["scale"], "choice");
+                assert_eq!(row["choices"], json!([false, true]));
+                (json!(false), "boolean")
+            }
+            _ => {
+                let (min, max, unit, scale, default) = match id {
+                    "gain" => (0., 4., "amplitude", "linear", 1),
+                    "speed" | "stretch" => (1. / 16., 16., "factor", "log", 1),
+                    "pitch" => (-48., 48., "semitones", "linear", 0),
+                    "fade_in" | "fade_out" => (0., 120., "seconds", "linear", 0),
+                    _ => unreachable!(),
+                };
+                check_range(row, min, max, unit, scale);
+                (json!(default), "number")
+            }
+        };
+        assert_eq!(row["default"], default, "{row}");
+        for (object, has_default) in [(&ed["clip"], true), (&pd["clip"], true), (set, false)] {
+            assert!(!required_keys(object).contains(id));
+            let field = &object["properties"][id];
+            assert_eq!(field["type"], kind, "{row}");
+            check_schema_domain(row, field);
+            // Clip-set omission preserves the value; only add/project have defaults.
+            assert_eq!(
+                field.get("default"),
+                has_default.then_some(&default),
+                "{field}"
+            );
+            if matches!(id, "fade_in" | "fade_out") {
+                let constraint = "at most the clip's playback duration";
+                assert_eq!(row["constraint"], constraint, "{row}");
+                check_context(field, constraint);
+            } else if matches!(id, "speed" | "stretch") {
+                check_context(
+                    field,
+                    "playback must span at least one frame, accommodate each fade and fit the score",
+                );
+            }
+        }
+    }
+
+    let tempo = branch(ops, "op", "tempo");
+    assert_eq!(required_keys(tempo), BTreeSet::from(["op", "bpm"]));
+    assert!(tempo["properties"].get("layer").is_none());
+    assert!(layer["properties"].get("tempo_map").is_none());
+    assert!(required_keys(project).contains("bpm"));
+    assert!(!required_keys(project).contains("tempo_map"));
+    let maps = [
+        &tempo["properties"]["tempo_map"],
+        &project["properties"]["tempo_map"],
+    ];
+    for map in maps {
+        assert_eq!(map["type"], "array");
+        assert_eq!(
+            required_keys(&map["items"]),
+            BTreeSet::from(["beat", "bpm"])
+        );
+    }
+    for id in ["beat", "bpm", "curve"] {
+        let row = rows.remove(&("tempo", id)).unwrap();
+        assert_eq!(row["scope"], "score", "{row}");
+        assert_eq!(row["voices"], json!([]), "{row}");
+        assert_eq!(row["replaces"], "tempo_map", "{row}");
+        let (kind, constraint) = match id {
+            "beat" => {
+                check_range(row, 0., 600., "beats", "linear");
+                ("number", "strictly increasing within the score")
+            }
+            "bpm" => {
+                check_range(row, 30., 300., "BPM", "linear");
+                (
+                    "number",
+                    "match base bpm at beat zero; score at most 120 seconds",
+                )
+            }
+            "curve" => {
+                assert_eq!(row["unit"], "curve");
+                assert_eq!(row["scale"], "choice");
+                assert_eq!(row["choices"], json!(["step", "ramp"]));
+                ("string", "ramp requires a following point")
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(row["constraint"], constraint, "{row}");
+        assert_eq!(
+            row["default"],
+            if id == "curve" { "step" } else { "required" }
+        );
+        for map in maps {
+            let field = &map["items"]["properties"][id];
+            assert_eq!(field["type"], kind, "{row}");
+            check_schema_domain(row, field);
+            assert_eq!(
+                field.get("default"),
+                (id == "curve").then_some(&row["default"])
+            );
+            if id == "bpm" {
+                check_context(field, &format!("must {constraint}"));
+            } else {
+                check_context(field, constraint);
+            }
+        }
     }
 }
 
@@ -117,10 +344,22 @@ fn every_wire_control_has_one_complete_row() {
     let mut rows = BTreeMap::new();
     for row in params["controls"].as_array().unwrap() {
         check_domain(row);
-        assert!(voices(&row["voices"]).is_subset(&all), "{row}");
+        if row["scope"] == "score" {
+            assert_eq!(row["op"], "tempo", "{row}");
+            assert_eq!(row["voices"], json!([]), "{row}");
+        } else {
+            assert!(voices(&row["voices"]).is_subset(&all), "{row}");
+        }
         let key = (row["op"].as_str().unwrap(), row["id"].as_str().unwrap());
         assert!(rows.insert(key, row).is_none(), "duplicate {key:?}");
     }
+
+    check_duck_clip_tempo(
+        &mut rows,
+        &schema["schema"],
+        &project_schema["schema"],
+        &all,
+    );
 
     // Pin the inventory independently: schema and discovery share Param::ALL.
     let lanes: BTreeSet<_> = "tone drive detune_cents pitch_semitones lfo_depth lfo_hz thickness pwm cutoff_hz resonance
@@ -369,7 +608,14 @@ fn every_wire_control_has_one_complete_row() {
         let row = rows
             .remove(&("set", id))
             .unwrap_or_else(|| panic!("set {id}"));
-        check_set_domain(row, &fields["value"]);
+        check_schema_domain(row, &fields["value"]);
+        let relative = matches!(id, "gain_db" | "tone");
+        assert_eq!(row.get("by").is_some(), relative, "{id}");
+        assert_eq!(fields.get("by").is_some(), relative, "{id}");
+        if relative {
+            assert_eq!(fields["by"]["type"], "number");
+            assert_eq!(row["by"], fields["by"]["description"]);
+        }
         if let Some(defaults) = patches.remove(id) {
             assert_eq!(
                 voices(&row["voices"]),

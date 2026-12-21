@@ -39,4 +39,6 @@ The response's `ending` reports the peaks in the last second and the last tenth 
 
 For a piece that must repeat, see `phyzome guide loops`.
 
+Delivery meters the finished signal after its ending and applies level checks to that result.
+
 Deeper: `phyzome guide delivery`, `phyzome guide space`; `phyzome schema deliver`.

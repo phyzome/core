@@ -570,9 +570,11 @@
       "keys": {
         "before_gain": {
           "integrated_lufs": "number",
-          "sample_peak_dbfs": "number"
+          "sample_peak_dbfs": "number",
+          "true_peak_dbtp": "number"
         },
         "ceiling_dbfs": "null",
+        "ceiling_dbtp": "number",
         "command": "string",
         "common_trim_db": "number",
         "dither": "boolean",
@@ -592,7 +594,10 @@
         "frames": "number",
         "gain": "number",
         "gain_db": "number",
+        "gain_reduction_db": "number",
         "integrated_lufs": "number",
+        "limited_frames": "number",
+        "limiter": "boolean",
         "markers": {
           "[]": "empty"
         },
@@ -612,6 +617,7 @@
           "[]": "empty"
         },
         "target_lufs": "null",
+        "true_peak_dbtp": "number",
         "version": "string"
       },
       "stdout": "json"
@@ -621,9 +627,11 @@
       "keys": {
         "before_gain": {
           "integrated_lufs": "number",
-          "sample_peak_dbfs": "number"
+          "sample_peak_dbfs": "number",
+          "true_peak_dbtp": "number"
         },
         "ceiling_dbfs": "null",
+        "ceiling_dbtp": "number",
         "command": "string",
         "common_trim_db": "number",
         "dither": "boolean",
@@ -643,7 +651,10 @@
         "frames": "number",
         "gain": "number",
         "gain_db": "number",
+        "gain_reduction_db": "number",
         "integrated_lufs": "number",
+        "limited_frames": "number",
+        "limiter": "boolean",
         "markers": {
           "[]": {
             "at": "number",
@@ -708,6 +719,7 @@
           "[]": "empty"
         },
         "target_lufs": "null",
+        "true_peak_dbtp": "number",
         "version": "string"
       },
       "stdout": "json"
@@ -1084,6 +1096,28 @@
       },
       "stdout": "json"
     },
+    "diff FILE JSON | diff | #1": {
+      "exit": 0,
+      "keys": {
+        "changed": "boolean",
+        "changes": {
+          "[]": {
+            "after": "number|array",
+            "before": "null|number",
+            "path": "string"
+          }
+        },
+        "command": "string",
+        "file": "string",
+        "ok": "boolean",
+        "revision": "string",
+        "version": "string",
+        "warnings": {
+          "[]": "string"
+        }
+      },
+      "stdout": "json"
+    },
     "edit FILE JSON [--if-match HASH] | edit | #0": {
       "exit": 0,
       "keys": {
@@ -1168,6 +1202,30 @@
       },
       "stdout": "json"
     },
+    "edit FILE JSON [--if-match HASH] | edit | #4": {
+      "exit": 0,
+      "keys": {
+        "changed": "boolean",
+        "command": "string",
+        "file": "string",
+        "layers_added": {
+          "[]": "empty"
+        },
+        "layers_changed": {
+          "[]": "string"
+        },
+        "layers_removed": {
+          "[]": "empty"
+        },
+        "ok": "boolean",
+        "revision": "string",
+        "version": "string",
+        "warnings": {
+          "[]": "string"
+        }
+      },
+      "stdout": "json"
+    },
     "fit FILE JSON | fit | #0": {
       "exit": 0,
       "keys": {
@@ -1177,9 +1235,11 @@
             "at?": "number",
             "before_gain?": {
               "integrated_lufs": "number",
-              "sample_peak_dbfs": "number"
+              "sample_peak_dbfs": "number",
+              "true_peak_dbtp": "number"
             },
             "ceiling_dbfs?": "null",
+            "ceiling_dbtp?": "number",
             "check": "string",
             "ending?": {
               "cut_frames": "number",
@@ -1198,6 +1258,7 @@
             "frames?": "number",
             "gain?": "number",
             "gain_db?": "number",
+            "gain_reduction_db?": "number",
             "grid?": {
               "bar": "number",
               "beat": "number",
@@ -1224,6 +1285,8 @@
                 "voice": "string"
               }
             },
+            "limited_frames?": "number",
+            "limiter?": "boolean",
             "loudest_layers?": {
               "[]": {
                 "layer": "string",
@@ -1252,7 +1315,8 @@
             "score_covers_target?": "boolean",
             "score_frames?": "number",
             "target_lufs?": "null",
-            "tolerance_ms?": "number"
+            "tolerance_ms?": "number",
+            "true_peak_dbtp?": "number"
           }
         },
         "command": "string",

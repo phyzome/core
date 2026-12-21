@@ -61,6 +61,65 @@ fn deliver(dir: &Path, out: &str, req: Value) -> Value {
     ok(dir, &["deliver", "p", out, &req.to_string()])
 }
 
+#[test]
+fn delivery_replaces_only_verified_outputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    fs::write(d.join("foreign.wav"), b"foreign").unwrap();
+    let cache = d.join("cache");
+    assert!(
+        run(
+            d,
+            &[("PHYZOME_CACHE_DIR", cache.to_str().unwrap())],
+            &["deliver", "p", "foreign.wav", r#"{"seconds":1}"#]
+        )
+        .is_err()
+    );
+    assert!(!cache.exists());
+    deliver(d, "own.wav", json!({"seconds":2}));
+    deliver(d, "own.wav", json!({"seconds":1}));
+    assert_eq!(data(&d.join("own.wav")).len(), 48000 * 6);
+    let original = fs::read(d.join("own.wav")).unwrap();
+    assert!(
+        run(
+            d,
+            &[],
+            &[
+                "deliver",
+                "p",
+                "own.wav",
+                r#"{"seconds":2,"target_lufs":0}"#
+            ]
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(d.join("own.wav")).unwrap(), original);
+    fs::copy(d.join("own.wav"), d.join("copy.wav")).unwrap();
+    fs::write(d.join("own.wav"), b"foreign").unwrap();
+    for name in ["copy.wav", "own.wav"] {
+        let path = d.join(name);
+        let before = fs::read(&path).unwrap();
+        assert!(run(d, &[], &["deliver", "p", name, r#"{"seconds":2}"#]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        deliver(d, name, json!({"seconds":2,"overwrite":true}));
+        assert_eq!(data(&path).len(), 96000 * 6);
+    }
+    let force = r#"{"seconds":1,"overwrite":true}"#;
+    fs::copy(d.join("p"), d.join("score.wav")).unwrap();
+    std::os::unix::fs::symlink("p", d.join("link.wav")).unwrap();
+    fs::hard_link(d.join("p"), d.join("hard.wav")).unwrap();
+    fs::create_dir(d.join("dir.wav")).unwrap();
+    for name in ["score.wav", "link.wav", "hard.wav", "dir.wav"] {
+        assert!(run(d, &[], &["deliver", "score.wav", name, force]).is_err());
+    }
+    assert_eq!(
+        fs::read(d.join("p")).unwrap(),
+        fs::read(d.join("score.wav")).unwrap()
+    );
+    assert!(run(d, &[], &["fit", "p", force]).is_err());
+}
+
 /// The sample data of a 48 kHz stereo 24-bit PCM WAV, header checked here.
 fn data(path: &Path) -> Vec<u8> {
     let bytes = fs::read(path).unwrap();
@@ -903,7 +962,7 @@ fn refusals_write_nothing() {
             "above the ceiling",
         ),
         ("a.wav", r#"{"seconds":2,"bpm_min":90}"#, "for fit JSON"),
-        ("a.wav", r#"{"seconds":2,"gain":3}"#, "unknown field"),
+        ("a.wav", r#"{"seconds":2,"gains":3}"#, "unknown field"),
     ] {
         let err = run(dir, &[], &["deliver", "p", out, req]).unwrap_err();
         let text = err["error"].as_str().unwrap();
@@ -963,6 +1022,218 @@ fn loudness_check(f: &Value) -> &Value {
         .iter()
         .find(|c| c["check"] == "loudness")
         .unwrap()
+}
+
+#[test]
+fn delivery_true_peak_meter_and_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    let r = deliver(d, "plain.wav", json!({"seconds":2}));
+    assert_eq!(r["ceiling_dbtp"], -1.);
+    assert!(r["true_peak_dbtp"].as_f64().unwrap() >= r["sample_peak_dbfs"].as_f64().unwrap());
+    for gain in [1., 2.] {
+        let req = json!({"seconds":2,"gain":gain,"ceiling_dbtp":-32,"ceiling_dbfs":0});
+        let f = ok(d, &["fit", "p", &req.to_string()]);
+        let loud = loudness_check(&f);
+        assert_eq!(loud["pass"], false);
+        assert!(loud["reason"].as_str().unwrap().contains("dBTP"));
+        let retry = deliver(d, "again.wav", loud["retry"].clone());
+        assert!(retry["true_peak_dbtp"].as_f64().unwrap() <= -32.);
+    }
+    for req in [
+        r#"{"seconds":1,"ceiling_dbtp":1}"#,
+        r#"{"seconds":1,"ceiling_dbtp":-61}"#,
+    ] {
+        assert!(run(d, &[], &["fit", "p", req]).is_err());
+    }
+    let silence = deliver(d, "silence.wav", json!({"seconds":0.000021}));
+    assert_eq!(silence.get("true_peak_dbtp"), Some(&Value::Null));
+}
+
+#[test]
+fn delivery_limiter_gate_search() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    common::copy_score(d, "ensemble", "p");
+    // Witnesses away from unity: tiny LU steps are ineffective when
+    // most of the additional gain is absorbed by the limiter.
+    for (gain, target) in [(0.005, -67.60), (0.1, -63.44)] {
+        let req =
+            json!({"seconds":1,"ceiling_dbtp":-58,"ceiling_dbfs":-1,"limiter":true,"gain":gain});
+        let witness = deliver(d, "witness.wav", req);
+        assert!((witness["integrated_lufs"].as_f64().unwrap() - target).abs() < 0.01);
+        let result = deliver(
+            d,
+            "solved.wav",
+            json!({"seconds":1,"ceiling_dbtp":-58,"ceiling_dbfs":-1,"limiter":true,"target_lufs":target}),
+        );
+        assert!((result["integrated_lufs"].as_f64().unwrap() - target).abs() <= 0.05);
+        assert!(result["true_peak_dbtp"].as_f64().unwrap() <= -58.);
+    }
+    for (ceiling, target) in [(-58., -63.19), (-57., -62.19)] {
+        let mut req = json!({"seconds":1,"ceiling_dbtp":ceiling,"limiter":true});
+        let unity = deliver(d, "unity.wav", req.clone());
+        assert!((unity["integrated_lufs"].as_f64().unwrap() - target).abs() < 0.01);
+        req["target_lufs"] = json!(target);
+        let r = deliver(d, "target.wav", req);
+        assert!((r["integrated_lufs"].as_f64().unwrap() - target).abs() <= 0.05);
+        assert!(r["true_peak_dbtp"].as_f64().unwrap() <= ceiling);
+    }
+}
+
+#[test]
+fn delivery_limiter_rounding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    common::copy_score(d, "ensemble", "p");
+    let r = deliver(
+        d,
+        "edge.wav",
+        json!({"seconds":0.000041667,"fade_seconds":0,
+        "gain":10.0004,"limiter":true,"ceiling_dbfs":-54.66674376721089}),
+    );
+    let samples = words(&data(&d.join("edge.wav")));
+    assert_eq!(samples.len(), 4);
+    assert!(samples.iter().all(|s| s.abs() <= 15500));
+    assert!(r["gain_reduction_db"].as_f64().unwrap() > 0.);
+}
+
+#[test]
+fn delivery_limiter_reaches_above_strict_max() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("p"), include_bytes!("scores/ensemble.json")).unwrap();
+    let f = ok(d, &["fit", "p", r#"{"seconds":2}"#]);
+    let target = loudness_check(&f)["max_target_lufs"].as_f64().unwrap() + 1.;
+    let mut req = json!({"seconds":2,"target_lufs":target});
+    assert!(run(d, &[], &["deliver", "p", "strict.wav", &req.to_string()]).is_err());
+    req["limiter"] = json!(true);
+    let result = deliver(d, "limited.wav", req.clone());
+    assert!(result["gain_reduction_db"].as_f64().unwrap() > 0.);
+    assert!(result["limited_frames"].as_u64().unwrap() > 0);
+    assert!((result["integrated_lufs"].as_f64().unwrap() - target).abs() <= 0.05);
+    assert!(result["true_peak_dbtp"].as_f64().unwrap() <= -1.);
+    let fit = ok(d, &["fit", "p", &req.to_string()]);
+    for field in [
+        "gain",
+        "integrated_lufs",
+        "true_peak_dbtp",
+        "gain_reduction_db",
+        "limited_frames",
+    ] {
+        assert_eq!(result[field], loudness_check(&fit)[field]);
+    }
+    req["target_lufs"] = json!(-25);
+    let bypass = deliver(d, "bypass.wav", req.clone());
+    assert_eq!(bypass["gain_reduction_db"], 0.);
+    assert_eq!(bypass["limited_frames"], 0);
+    req["limiter"] = json!(false);
+    deliver(d, "off.wav", req.clone());
+    req.as_object_mut().unwrap().remove("limiter");
+    deliver(d, "omitted.wav", req);
+    assert!(data(&d.join("bypass.wav")) == data(&d.join("off.wav")));
+    assert!(data(&d.join("off.wav")) == data(&d.join("omitted.wav")));
+    assert!(
+        run(
+            d,
+            &[],
+            &[
+                "deliver",
+                "p",
+                "no.wav",
+                r#"{"seconds":1,"target_lufs":0,"ceiling_dbtp":-40,"limiter":true}"#
+            ]
+        )
+        .is_err()
+    );
+    assert!(!d.join("no.wav").exists());
+    let silent = deliver(d, "silent.wav", json!({"seconds":0.000021,"limiter":true}));
+    assert_eq!(silent["limited_frames"], 0);
+    assert!(silent["true_peak_dbtp"].is_null());
+    let short = ok(
+        d,
+        &[
+            "fit",
+            "p",
+            r#"{"seconds":0.1,"limiter":true,"target_lufs":-20}"#,
+        ],
+    );
+    assert_eq!(loudness_check(&short)["pass"], false);
+    assert!(loudness_check(&short).get("retry").is_none());
+    let limited = deliver(
+        d,
+        "fixed-limited.wav",
+        json!({"seconds":1,"limiter":true,"gain":4,"ceiling_dbfs":-6}),
+    );
+    assert_eq!(limited["gain"], 4.);
+    assert!(limited["sample_peak_dbfs"].as_f64().unwrap() <= -6.);
+    assert!(limited["gain_reduction_db"].as_f64().unwrap() > 0.);
+}
+
+#[test]
+fn fixed_delivery_gain_and_reachable_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    let first = deliver(d, "first.wav", json!({"seconds":2,"target_lufs":-30}));
+    ok(
+        d,
+        &[
+            "edit",
+            "p",
+            r#"{"op":"set","layer":"bass","param":"gain","value":0.1}"#,
+        ],
+    );
+    let gain = first["gain"].as_f64().unwrap();
+    deliver(d, "unity.wav", json!({"seconds":2}));
+    let second = deliver(d, "fixed.wav", json!({"seconds":2,"gain":gain}));
+    assert_eq!(second["gain"], first["gain"]);
+    let original = words(&data(&d.join("unity.wav")));
+    let scaled = words(&data(&d.join("fixed.wav")));
+    assert!(
+        original
+            .iter()
+            .zip(scaled)
+            .all(|(&x, y)| (x as f64 * gain).round() as i32 == y)
+    );
+    for bad in [
+        json!({"gain":0}),
+        json!({"gain":-1}),
+        json!({"gain":1,"target_lufs":-20}),
+        json!({"gain":null}),
+    ] {
+        let mut req = bad;
+        req["seconds"] = json!(2);
+        assert!(run(d, &[], &["fit", "p", &req.to_string()]).is_err());
+    }
+    assert!(run(d, &[], &["fit", r#"{"seconds":1,"gain":1}"#]).is_err());
+    for mut req in [
+        json!({"target_lufs":-1}),
+        json!({"gain":20}),
+        json!({"ceiling_dbfs":-30}),
+    ] {
+        req["seconds"] = json!(2);
+        req["fade_seconds"] = json!(0.4);
+        let f = ok(d, &["fit", "p", &req.to_string()]);
+        let loud = loudness_check(&f);
+        assert_eq!(loud["pass"], false);
+        let retry = &loud["retry"];
+        assert_eq!(retry["fade_seconds"], 0.4);
+        assert!(retry.get("gain").is_none());
+        let err = run(d, &[], &["deliver", "p", "no.wav", &req.to_string()]).unwrap_err();
+        assert!(
+            err["error"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("retry: {retry}"))
+        );
+        let r = deliver(d, "retry.wav", retry.clone());
+        assert!(
+            (r["integrated_lufs"].as_f64().unwrap() - retry["target_lufs"].as_f64().unwrap()).abs()
+                <= 0.05
+        );
+    }
 }
 
 /// The score at about 0.0025 times its gains: about -66 LUFS, so some 400 ms

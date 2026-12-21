@@ -7,7 +7,7 @@ What PHYZOME does not do, and the size limits of a project.
 - No audio input other than WAV; see `phyzome guide audio` for formats and clip limits.
 - No time signature in the score: bars are named in 4/4 unless `cues` or `fit` are told otherwise; MIDI is written in 4/4.
 - No live playing from a keyboard, no audio device output, no user interface.
-- No master bus processing: no limiter, no master compressor, no true-peak measurement, no dither.
+- No master compressor or dither. Delivery can limit peaks on request.
 - No MP3 or other encoded formats. Output is WAV only, 48 kHz stereo 24-bit.
 - No chord or key names: notes are MIDI keys.
 - No automatic composing: recipes and patterns write what you ask for.
@@ -27,7 +27,7 @@ What PHYZOME does not do, and the size limits of a project.
 - Renders are byte-identical for the same build on the same machine. Another machine or another build can differ in the last bits.
 - The print adds a fixed tail of four seconds after the score, none when every layer is a dry audio layer (`phyzome guide audio`).
 - If stems or the mix would pass the renderer's peak limit, every stem is lowered by one common trim. That keeps the files below full scale; it is not a limiter or a loudness match.
-- Loudness is integrated loudness by ITU-R BS.1770 with sample peak, not true peak.
+- Loudness is ITU-R BS.1770 integrated loudness. Delivery measures sample and true peak (`phyzome guide delivery`).
 - An agent cannot listen. Measurements describe the files; a person decides how they sound.
 
 ## MIDI

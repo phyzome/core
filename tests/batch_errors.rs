@@ -1,0 +1,326 @@
+mod common;
+
+use serde_json::{Value, json};
+use std::{ffi::OsString, fs, path::Path};
+
+const PIECE: &str = r#"{"title":"Batch","bpm":120,"beats":4,"layers":[{"id":"bass","voice":"bass"},{"id":"pad","voice":"pad"}]}"#;
+const TEMPO: &str = r#"{"op":"tempo","bpm":120}"#;
+
+fn run(dir: &Path, args: &[&str], ok: bool) -> Value {
+    let out = common::phyzome(dir).args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(if ok { 0 } else { 1 }), "{stderr}");
+    if ok {
+        assert!(stderr.is_empty(), "{stderr}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    } else {
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+        let error = reply["error"].as_str().expect("error must remain a string");
+        assert_eq!(
+            reply,
+            json!({"ok":false,"version":env!("CARGO_PKG_VERSION"),"error":error})
+        );
+        reply
+    }
+}
+
+fn project() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    run(temp.path(), &["new", "p", PIECE], true);
+    temp
+}
+
+fn reject_both(dir: &Path, ops: &str) -> String {
+    let diff = run(dir, &["diff", "p", ops], false);
+    assert_eq!(run(dir, &["edit", "p", ops], false), diff);
+    diff["error"].as_str().unwrap().into()
+}
+
+fn ordered(error: &str, diagnostics: &[&str]) {
+    let mut rest = error;
+    for want in diagnostics {
+        let (_, tail) = rest
+            .split_once(want)
+            .unwrap_or_else(|| panic!("missing or out of order: {want}\n{error}"));
+        rest = tail;
+    }
+}
+
+#[test]
+fn mixed_errors_use_only_successful_predecessors_and_never_commit() {
+    let temp = project();
+    let dir = temp.path();
+    run(
+        dir,
+        &[
+            "edit",
+            "p",
+            r#"[
+                {"op":"insert","layer":"pad","note":{"beat":0,"len":1,"key":60,"vel":80}},
+                {"op":"lock","lock":{"id":"keep","kind":"layer","layer":"pad"}}
+            ]"#,
+        ],
+        true,
+    );
+    run(dir, &["take", "p", "save", "baseline"], true);
+    run(
+        dir,
+        &[
+            "edit",
+            "p",
+            r#"{"op":"set","layer":"bass","param":"gain","value":0.2}"#,
+        ],
+        true,
+    );
+    run(dir, &["undo", "p"], true); // Populate redo while keeping a live take.
+
+    let snapshot = || {
+        [
+            "p",
+            ".p.phyzome-undo",
+            ".p.phyzome-redo",
+            ".p.phyzome-feed",
+            ".p.phyzome-takes/baseline.json",
+            ".p.phyzome-takes/.active-v1",
+        ]
+        .map(|name| fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")))
+    };
+    let watch = run(dir, &["watch", "p"], true);
+    let poll = || {
+        run(
+            dir,
+            &["watch", "p", "--since", watch["cursor"].as_str().unwrap()],
+            true,
+        )
+    };
+    let takes = run(dir, &["take", "p", "list"], true);
+    assert_eq!(takes["active_take"], "baseline");
+    let before = snapshot();
+
+    // 1 needs 0. 3 must not see the invalid note pushed by 2. 7 must
+    // still see the pad note after 5's failed removal and 6's valid unlock.
+    let error = reject_both(
+        dir,
+        r#"[
+            {"op":"insert","layer":"bass","note":{"beat":0,"len":1,"key":45,"vel":80}},
+            {"op":"modify","layer":"bass","index":0,"note":{"beat":0,"len":1,"key":46,"vel":80}},
+            {"op":"insert","layer":"bass","note":{"beat":4,"len":1,"key":47,"vel":80}},
+            {"op":"remove","layer":"bass","index":1},
+            {"op":"set","layer":"bass","param":"tone","value":0.25,"surprise":true},
+            {"op":"remove","layer":"pad","index":0},
+            {"op":"unlock","id":"keep"},
+            {"op":"remove","layer":"pad","index":0},
+            {"op":"set","layer":"bass","param":"tone"}
+        ]"#,
+    );
+    ordered(
+        &error,
+        &[
+            "op 2 (insert):",
+            "beat must be in 0..4",
+            "op 3 (remove): index: unknown note index 1: the layer has 1 notes",
+            "op 4 (set): unknown field `surprise`",
+            "op 5 (remove): lock keep protects layer pad",
+            "op 8 (set): missing field `value`",
+        ],
+    );
+    for index in [0, 1, 6, 7] {
+        assert!(!error.contains(&format!("op {index} (")), "{error}");
+    }
+    assert_eq!(snapshot(), before);
+    let idle = poll();
+    assert_eq!(idle["events"], json!([]));
+    assert_eq!(idle["resync"], false);
+    assert_eq!(idle["cursor"], watch["cursor"]);
+    assert_eq!(idle["revision"], watch["revision"]);
+    assert_eq!(run(dir, &["take", "p", "list"], true), takes);
+
+    let corrected = r#"[
+        {"op":"insert","layer":"bass","note":{"beat":0,"len":1,"key":45,"vel":80}},
+        {"op":"modify","layer":"bass","index":0,"note":{"beat":0,"len":1,"key":46,"vel":80}},
+        {"op":"insert","layer":"bass","note":{"beat":2,"len":1,"key":47,"vel":80}},
+        {"op":"set","layer":"bass","param":"tone","value":0.25},
+        {"op":"unlock","id":"keep"},
+        {"op":"remove","layer":"pad","index":0}
+    ]"#;
+    let preview = run(dir, &["diff", "p", corrected], true);
+    assert_eq!(preview["changed"], true);
+    assert_eq!(preview["revision"], watch["revision"]);
+    assert_eq!(snapshot(), before);
+    let applied = run(
+        dir,
+        &[
+            "edit",
+            "p",
+            corrected,
+            "--if-match",
+            preview["revision"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(applied["changed"], true);
+    let score = run(dir, &["inspect", "p"], true);
+    assert_eq!(
+        score["layers"][0]["notes"],
+        json!([{"beat":0.,"len":1.,"key":46,"vel":80},{"beat":2.,"len":1.,"key":47,"vel":80}])
+    );
+    assert_eq!(score["layers"][0]["tone"], 0.25);
+    assert_eq!(score["layers"][1]["notes"], json!([]));
+    run(
+        dir,
+        &[
+            "undo",
+            "p",
+            "--if-match",
+            applied["revision"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(fs::read(dir.join("p")).unwrap(), before[0]);
+    assert_eq!(run(dir, &["take", "p", "list"], true), takes);
+    let replay = poll();
+    let events = replay["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2, "{replay}");
+    assert_eq!(events[0]["command"], "edit");
+    assert_eq!(events[1]["command"], "undo");
+    assert_eq!(replay["revision"], watch["revision"]);
+}
+
+#[test]
+fn duplicate_fields_are_not_erased_when_batch_ops_are_split() {
+    let temp = project();
+    let error = reject_both(
+        temp.path(),
+        r#"[
+            {"op":"tempo","bpm":100,"bpm":120},
+            {"op":"insert","layer":"bass","note":{"beat":0,"len":1,"key":45,"vel":80,"vel":90}},
+            {"op":"remove","layer":"bass","index":0}
+        ]"#,
+    );
+    ordered(
+        &error,
+        &[
+            "op 0 (tempo): duplicate field `bpm`",
+            "op 1 (insert):",
+            "duplicate field `vel`",
+            "op 2 (remove): index: unknown note index 0: the layer has no notes",
+        ],
+    );
+}
+
+#[test]
+fn malformed_batch_reports_whole_input_location_not_partial_diagnostics() {
+    let temp = project();
+    let error = reject_both(temp.path(), "[\n{\"op\":\"tempo\",\"bpm\":\"fast\"},\n]");
+    assert!(
+        error.starts_with("invalid edit: JSON syntax error:"),
+        "{error}"
+    );
+    assert!(
+        error.contains("trailing comma at line 3 column 1"),
+        "{error}"
+    );
+    assert!(error.contains("<<HERE"), "{error}");
+    assert!(!error.contains("op 0 ("), "{error}");
+}
+
+#[test]
+fn single_operation_errors_keep_their_existing_format() {
+    let temp = project();
+    let dir = temp.path();
+    let semantic = r#"{"op":"remove","layer":"bass","index":0}"#;
+    let decode = r#"{"op":"insert","layer":"bass","note":{"beat":0,"len":1,"key":45}}"#;
+    for (op, expected) in [
+        (
+            semantic,
+            "op 0 (remove): index: unknown note index 0: the layer has no notes",
+        ),
+        (
+            decode,
+            "invalid edit: op 0 (insert): note: missing field `vel`; required: beat, len, key, vel",
+        ),
+    ] {
+        for input in [op.to_string(), format!("[{op}]")] {
+            let error = reject_both(dir, &input);
+            if op == semantic {
+                assert_eq!(error, expected);
+            } else {
+                assert!(error.starts_with(expected), "{error}");
+                let location = if input.starts_with('[') {
+                    "line 1, column "
+                } else {
+                    "line 0, column 0"
+                };
+                assert!(error.contains(location), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn batch_count_and_input_byte_limits_are_preserved() {
+    let temp = project();
+    let dir = temp.path();
+    let batch = |n| format!("[{}]", vec![TEMPO; n].join(","));
+    assert_eq!(reject_both(dir, "[]"), "expected 1..=256 edits, got 0");
+    assert_eq!(
+        reject_both(dir, &batch(257)),
+        "expected 1..=256 edits, got 257"
+    );
+    for cmd in ["diff", "edit"] {
+        assert_eq!(run(dir, &[cmd, "p", &batch(256)], true)["changed"], false);
+
+        // Bypass exec's per-argument size limit on Linux, not the CLI parser.
+        // These calls run inside the test process. While another test thread
+        // starts a child, that child briefly shares this directory's lock
+        // until it execs, so a lock refusal here is retried.
+        let call = |input: &str| loop {
+            let reply = phyzome::cli::run(
+                [
+                    OsString::from(cmd),
+                    dir.join("p").into_os_string(),
+                    OsString::from(input),
+                ]
+                .into_iter(),
+            );
+            match &reply {
+                Err(e) if e.error.starts_with("cannot lock output parent") => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                _ => break reply,
+            }
+        };
+        let at_limit = format!("{TEMPO}{}", " ".repeat(128 * 1024 - TEMPO.len()));
+        assert!(call(&at_limit).is_ok());
+        match call(&(at_limit + " ")) {
+            Err(e) => assert_eq!(
+                e.error,
+                "edit exceeds 128 KiB (131072 bytes), got 131073 bytes"
+            ),
+            Ok(_) => panic!("{cmd} accepted more than 128 KiB"),
+        }
+    }
+}
+
+#[test]
+fn harmony_is_standalone_even_with_a_valid_companion() {
+    let temp = project();
+    let dir = temp.path();
+    let harmony = r#"{"op":"harmony","layer":"pad","index":0,"id":"part","root":0,"scale":"major","interval":3,"min_midi":48,"max_midi":84,"gain":0.5,"pan":0}"#;
+    for batch in [
+        format!("[{harmony},{TEMPO}]"),
+        format!("[{TEMPO},{harmony}]"),
+    ] {
+        assert_eq!(
+            reject_both(dir, &batch),
+            "harmony must be a standalone edit"
+        );
+    }
+    for input in [harmony.to_string(), format!("[{harmony}]")] {
+        assert_eq!(
+            reject_both(dir, &input),
+            "op 0 (harmony): harmony requires an existing audio layer and clip index"
+        );
+    }
+}

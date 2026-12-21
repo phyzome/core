@@ -496,6 +496,126 @@ fn list_reports_damaged_entries_and_limits_hold() {
     assert!(err.contains("is not a directory"), "{err}");
 }
 
+#[cfg(target_os = "macos")]
+const APPLEDOUBLE: &[u8] = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x02\
+    \x00\x00\x00\x09\x00\x00\x00\x32\x00\x00\x00\x20\
+    \x00\x00\x00\x02\x00\x00\x00\x52\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appledouble_take_list_ignores_only_confirmed_companions() {
+    use std::os::unix::fs::symlink;
+    let t = T::new(&fixture());
+    t.ok(&["take", "p", "save", "a"]);
+    let dir = t.path(".p.phyzome-takes");
+    for name in ["._a.json", "._.active-v1"] {
+        fs::write(dir.join(name), APPLEDOUBLE).unwrap();
+    }
+    let list = t.ok(&["take", "p", "list"]);
+    assert_eq!(list["damaged"], json!([]));
+    assert_eq!(list["takes"][0]["name"], "a");
+    assert_eq!(list["active_take"], "a");
+    for name in ["._a.json", "._.active-v1"] {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), APPLEDOUBLE);
+    }
+
+    for name in [
+        "broken.json",
+        "hard.json",
+        "UPPER.json",
+        "notes.txt",
+        "short.json",
+        "range.json",
+    ] {
+        fs::write(dir.join(name), t.take("a")).unwrap();
+    }
+    fs::write(dir.join("._broken.json"), b"not AppleDouble").unwrap();
+    fs::write(dir.join("._short.json"), &APPLEDOUBLE[..8]).unwrap();
+    let mut out_of_range = APPLEDOUBLE.to_vec();
+    out_of_range[49] = 1;
+    fs::write(dir.join("._range.json"), out_of_range).unwrap();
+    for name in [
+        "._orphan.json",
+        "._notes.txt",
+        "._upper.json",
+        "._linked.json",
+        "._hardbase.json",
+    ] {
+        fs::write(dir.join(name), APPLEDOUBLE).unwrap();
+    }
+    symlink("a.json", dir.join("linked.json")).unwrap();
+    fs::write(t.path("other.json"), t.take("a")).unwrap();
+    fs::hard_link(t.path("other.json"), dir.join("hardbase.json")).unwrap();
+    t.ok(&["take", "p", "save", "sym"]);
+    symlink("._.active-v1", dir.join("._sym.json")).unwrap();
+    fs::write(t.path("metadata"), APPLEDOUBLE).unwrap();
+    fs::hard_link(t.path("metadata"), dir.join("._hard.json")).unwrap();
+    let list = t.ok(&["take", "p", "list"]);
+    let damaged: Vec<_> = list["damaged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["file"].as_str().unwrap())
+        .filter(|name| name.starts_with("._"))
+        .collect();
+    assert_eq!(
+        damaged,
+        [
+            "._broken.json",
+            "._hard.json",
+            "._hardbase.json",
+            "._linked.json",
+            "._notes.txt",
+            "._orphan.json",
+            "._range.json",
+            "._short.json",
+            "._sym.json",
+            "._upper.json",
+        ]
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appledouble_take_quota_excludes_only_confirmed_companions() {
+    let t = T::new(&fixture());
+    t.ok(&["take", "p", "save", "a"]);
+    let dir = t.path(".p.phyzome-takes");
+    for name in ["._a.json", "._.active-v1"] {
+        fs::write(dir.join(name), APPLEDOUBLE).unwrap();
+    }
+    let filler = fs::File::create(dir.join("big.json")).unwrap();
+    for i in 0..61 {
+        fs::write(dir.join(format!("x{i}.json")), b"").unwrap();
+    }
+    let full = (64 << 20) - 2 * t.project().len() as u64;
+    filler.set_len(full).unwrap();
+    // An orphan is still an entry. Once removed, b fits exactly at both caps.
+    let orphan = dir.join("._orphan.json");
+    fs::write(&orphan, APPLEDOUBLE).unwrap();
+    let err = t.run(&["take", "p", "save", "b"]).unwrap_err();
+    assert!(err["error"].as_str().unwrap().contains("at most 64 takes"));
+    fs::remove_file(orphan).unwrap();
+    t.ok(&["take", "p", "save", "b"]);
+    let err = t.run(&["take", "p", "save", "c"]).unwrap_err();
+    assert!(err["error"].as_str().unwrap().contains("at most 64 takes"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appledouble_take_refuses_foreign_selection_companion_before_saving() {
+    let t = T::new(&fixture());
+    let dir = t.path(".p.phyzome-takes");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("._.active-v1"), b"foreign bytes").unwrap();
+    let before = t.files();
+    let err = t.run(&["take", "p", "save", "a"]).unwrap_err();
+    assert!(err["error"].as_str().unwrap().contains("._.active-v1"));
+    assert_eq!(t.files(), before);
+}
+
 #[test]
 fn restore_is_one_guarded_reversible_edit() {
     let t = T::new(&fixture());

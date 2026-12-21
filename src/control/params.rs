@@ -121,6 +121,22 @@ params! {
 // different operations (e.g. tone, or drum vs performance decay_ms).
 fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Value) -> Vec<Value> {
     let mut rows = vec![
+        json!({"op":"duck","id":"layer","unit":"layer_id","scale":"reference",
+            "default":"required","voices":ALL,"replaces":"duck","field":"settings.layer",
+            "reference":"a different existing layer, sampled pre-duck"}),
+        json!({"op":"tempo","id":"beat","scope":"score","voices":[],"replaces":"tempo_map",
+            "unit":"beats","scale":"linear","min":0,"max":model::MAX_BEATS,"default":"required",
+            "constraint":"strictly increasing within the score"}),
+        json!({"op":"tempo","id":"bpm","scope":"score","voices":[],"replaces":"tempo_map",
+            "unit":"BPM","scale":"linear","min":model::BPM[0],"max":model::BPM[1],"default":"required",
+            "constraint":"match base bpm at beat zero; score at most 120 seconds"}),
+        json!({"op":"tempo","id":"curve","scope":"score","voices":[],"replaces":"tempo_map",
+            "unit":"curve","scale":"choice","choices":["step","ramp"],"default":"step",
+            "constraint":"ramp requires a following point"}),
+        json!({"op":"clip","id":"gain","default":1,"unit":"amplitude",
+            "scale":"linear","min":0,"max":4,"voices":["audio"]}),
+        json!({"op":"clip","id":"reverse","default":false,"unit":"boolean",
+            "scale":"choice","choices":[false,true],"voices":["audio"]}),
         json!({"op":"clip","id":"formant_preservation","default":0,"unit":"fraction",
             "scale":"linear","min":0,"max":1,"voices":["audio"]}),
         json!({"op":"clip","id":"correction_cents","default":"bypass","unit":"cents",
@@ -134,6 +150,24 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
         json!({"op":"gesture","id":"position","unit":"fraction","scale":"linear",
             "min":0,"max":1,"default":"required","voices":ALL,"time":"beats","links":"lane"}),
     ];
+    for &(id, min, max) in model::DUCK_LIMITS {
+        let (unit, scale) = match id {
+            "drop_db" => ("dB", "linear"),
+            "attack_ms" | "release_ms" => ("ms", "log"),
+            _ => unreachable!(),
+        };
+        rows.push(
+            json!({"op":"duck","id":id,"unit":unit,"scale":scale,"min":min,"max":max,
+            "default":"required","voices":ALL,"replaces":"duck"}),
+        );
+    }
+    for id in ["fade_in", "fade_out"] {
+        rows.push(
+            json!({"op":"clip","id":id,"default":0,"unit":"seconds","scale":"linear",
+            "min":0,"max":model::MAX_SCORE_SECONDS,"voices":["audio"],
+            "constraint":"at most the clip's playback duration"}),
+        );
+    }
     for &(id, min, max) in model::VOICE_PROCESSING_LIMITS {
         let unit = match id {
             "de_ess_db" => "dB",
@@ -154,27 +188,17 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
         };
         rows.push(json!({"op":"resonators","id":id,"unit":unit,"scale":scale,"min":min,"max":max,"default":"required","voices":KIT,"replaces":"resonators","min_modes":1,"max_modes":model::MAX_RESONATORS}));
     }
-    for (id, source, unit, scale, min, max) in [
-        (
-            "pitch_curve",
-            "clip.pitch",
-            "semitones",
-            "linear",
-            -48.,
-            48.,
-        ),
-        ("speed_curve", "clip.speed", "factor", "log", 1. / 16., 16.),
-        (
-            "stretch_curve",
-            "clip.stretch",
-            "factor",
-            "log",
-            1. / 16.,
-            16.,
-        ),
+    for (id, default, unit, scale, min, max) in [
+        ("pitch", 0, "semitones", "linear", -48., 48.),
+        ("speed", 1, "factor", "log", 1. / 16., 16.),
+        ("stretch", 1, "factor", "log", 1. / 16., 16.),
     ] {
         rows.push(
-            json!({"op":"clip","id":id,"default":source,"unit":unit,"scale":scale,
+            json!({"op":"clip","id":id,"default":default,"unit":unit,"scale":scale,
+            "min":min,"max":max,"voices":["audio"]}),
+        );
+        rows.push(
+            json!({"op":"clip","id":format!("{id}_curve"),"default":format!("clip.{id}"),"unit":unit,"scale":scale,
             "min":min,"max":max,"voices":["audio"],"time":"output_fraction"}),
         );
     }
@@ -203,6 +227,9 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
                 json!({"min":lane.min,"max":lane.max,"unit":lane.unit,"scale":lane.scale})
             };
             row["op"] = json!("set");
+            if let Some(rule) = crate::schema::relative_set(name) {
+                row["by"] = json!(rule);
+            }
             row["id"] = json!(name);
             row["group"] = json!(group);
             row["voices"] = json!(voices);
@@ -288,9 +315,9 @@ pub fn catalog() -> Value {
         "controls": controls(&patches, &performance, &fixed, &defaults),
         "version": env!("CARGO_PKG_VERSION"), "time": "beats", "voices": VOICES,
         "about": {
-            "controls": "Key by (op,id). Inclusive min/max or choices; off is an extra value. Defaults are constants, per-voice maps or fallback sources. Voices permit non-default settings; schema edit gives request forms and cross-field rules.",
+            "controls": "Key by (op,id). Inclusive min/max, choices or a reference; off is an extra value. Defaults are constants, per-voice maps or fallback sources; required means no default. Voices permit non-default settings; score-scoped tempo_map points have no layer. See schema edit for request forms and cross-field rules.",
             "params": "lane targets: each control a lane or gesture can move over time, and the voices a lane can move it on. It is not the list of what `set` accepts.",
-            "set": "what the `set` op accepts: `layer` fields (tone among them) on any layer of any voice; `synth` fields on poly, round and velvet; `drum` fields on thump, rim and tick. `static_only` fields are set, never laned.",
+            "set": "what the `set` op accepts: `layer` fields (tone among them) on any layer of any voice; `synth` fields on poly, round and velvet; `drum` fields on thump, rim and tick. `static_only` fields are set, never laned. Use absolute `value` or, for gain_db and tone only, numeric `by` (not both). Limits describe absolute values.",
             "fixed_per_layer": "a layer's fixed controls are its `set` fields: the layer fields plus its voice's patch, whose defaults are in `patch_defaults`. `performance` lists the performance options and the voices each applies to."
         },
         "params": Param::ALL.iter().map(|p| p.spec()).collect::<Vec<_>>(),

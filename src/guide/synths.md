@@ -2,7 +2,7 @@
 
 How `poly`, `velvet` and `round` make sound, and starting ranges for their patch.
 
-One engine: slowly drifting oscillators, a resonant low-pass filter, soft saturation and an envelope. The patch lives in the layer's `synth` object; change one field with `set`: `{"op":"set","layer":"pad","param":"drive","value":0.3}`.
+Drifting oscillators, resonant low-pass, saturation and envelope. Edit the `synth` patch with `{"op":"set","layer":"pad","param":"drive","value":0.3}`.
 
 ## The three voices
 
@@ -12,7 +12,7 @@ One engine: slowly drifting oscillators, a resonant low-pass filter, soft satura
 
 ## The patch
 
-Default: what `new`, `add_layer` and voice changes write. Reference: the middle half of what finished pieces made with PHYZOME used.
+Defaults follow voice choice. Reference: middle half of finished pieces' settings.
 
 | Field | What it does | Default | Reference |
 | --- | --- | --- | --- |
@@ -28,6 +28,8 @@ Default: what `new`, `add_layer` and voice changes write. Reference: the middle 
 | `pwm` (`velvet` only) | Pulse-width motion; zero freezes it. | `velvet: pwm 0.55` | `velvet: pwm 0.4–0.68` |
 
 ## Starting moves, with what a test measured
+
+Brighter? Preview `tone 0.40` to `tone 0.45` with `phyzome diff FILE JSON`. Stay within `tone 0–1`.
 
 On each voice's own stem (`phyzome guide measure`):
 

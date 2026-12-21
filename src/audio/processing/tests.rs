@@ -81,6 +81,137 @@ fn true_peak(audio: &[Frame]) -> f64 {
     peak
 }
 
+// Unlike the tolerance-based oracle above, this freezes the legacy 96-tap
+// coefficients and summation order. Index windows from their signed center,
+// treating missing samples as zero, and seed sample peaks separately.
+fn legacy_peak_blocks<const N: usize>(audio: &[Frame]) -> Vec<f64> {
+    const R: isize = 48;
+    let filters: [[f64; 96]; N] = std::array::from_fn(|phase| {
+        std::array::from_fn(|i| {
+            let x = i as f64 + 1. - R as f64 - (phase + 1) as f64 / (N + 1) as f64;
+            let px = PI * x;
+            let sinc = if x == 0. { 1. } else { px.sin() / px };
+            let a = px / R as f64;
+            sinc * (0.42 + 0.5 * a.cos() + 0.08 * (2. * a).cos())
+        })
+    });
+    let mut blocks: Vec<_> = audio.chunks(MS).map(sample_peak).collect();
+    if audio.is_empty() {
+        return blocks;
+    }
+    let len = audio.len() as isize;
+    // A window spans center - 47 through center + 48, inclusive.
+    for center in -R..len + R - 1 {
+        let block = center.clamp(0, len - 1) as usize / MS;
+        for taps in &filters {
+            let mut left = 0.;
+            let mut right = 0.;
+            for (i, &tap) in taps.iter().enumerate() {
+                let index = center - R + 1 + i as isize;
+                if (0..len).contains(&index) {
+                    let [l, r] = audio[index as usize];
+                    left += f64::from(l) * tap;
+                    right += f64::from(r) * tap;
+                }
+            }
+            blocks[block] = blocks[block].max(left.abs()).max(right.abs());
+        }
+    }
+    blocks
+}
+
+#[test]
+fn peak_scans_match_exhaustive_legacy_bits() {
+    const PCM24: i32 = 1 << 23;
+    let filters = super::bank::<15>();
+    let check_limiter = |label: &str, audio: &[Frame]| {
+        let expected = legacy_peak_blocks::<15>(audio);
+        // The final correction after gain modulation uses a global peak.
+        let mut global = [f64::INFINITY];
+        super::peaks::<15>(audio, &filters, &mut global);
+        let maximum = expected.iter().copied().fold(0., f64::max);
+        assert_eq!(global[0].to_bits(), maximum.to_bits(), "{label}: global");
+
+        // A fresh scan must overwrite every block, including silent ones.
+        let mut actual = vec![f64::INFINITY; expected.len()];
+        super::peaks::<15>(audio, &filters, &mut actual);
+        for (i, (actual, expected)) in actual.into_iter().zip(expected).enumerate() {
+            assert_eq!(actual.to_bits(), expected.to_bits(), "{label}: block {i}");
+        }
+    };
+    let check_pcm = |label: &str, words: &[[i32; 2]]| {
+        let audio: Vec<_> = words
+            .iter()
+            .map(|frame| frame.map(|word| word as f32 / PCM24 as f32))
+            .collect();
+        let expected = legacy_peak_blocks::<31>(&audio)
+            .into_iter()
+            .fold(0., f64::max);
+        assert_eq!(
+            super::true_peak(words).to_bits(),
+            expected.to_bits(),
+            "{label}: delivery peak"
+        );
+        if !audio.is_empty() {
+            check_limiter(label, &audio);
+        }
+    };
+
+    check_pcm("empty", &[]);
+    check_pcm("right-only single full-scale word", &[[0, -PCM24]]);
+    check_pcm("right-only short edge overshoot", &[[0, PCM24 - 1]; 2]);
+    check_pcm("silence", &[[0; 2]; 2 * MS + 1]);
+    check_pcm("asymmetric constant", &[[2_000_000, -6_000_000]; 4 * MS]);
+
+    let mut sparse = vec![[0; 2]; 8 * MS + 1];
+    sparse[0] = [3_000_000, 0];
+    sparse[MS - 1] = [0, -7_000_000];
+    sparse[MS] = [0, -7_000_000];
+    sparse[8 * MS - 1] = [-4_000_000, 0];
+    sparse[8 * MS] = [-4_000_000, 0];
+    check_pcm("sparse block crossings and ring-out", &sparse);
+
+    let mut state = 0x749f_529du32;
+    let mut word = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as i32 - PCM24
+    };
+    let noise: Vec<_> = (0..5 * MS + 1).map(|_| [word(), word()]).collect();
+    check_pcm("seeded stereo noise", &noise);
+
+    let mut smooth = Vec::new();
+    let mut high = Vec::new();
+    let mut smooth_pcm = Vec::new();
+    let mut high_pcm = Vec::new();
+    for n in 0..4 * MS + 1 {
+        let wobble = [0, 1, 0, -1][n % 4];
+        smooth_pcm.push([2_000_000 + n as i32, -6_000_000 + wobble]);
+        smooth.push([
+            0.33333334 + n as f32 * f32::EPSILON,
+            -1.125 + wobble as f32 * f32::EPSILON,
+        ]);
+        let left = sine(n, 19_200.);
+        let right = (TAU * n as f64 / 4. + FRAC_PI_4 + PI / 64.).sin();
+        high_pcm.push([
+            (1_000_000. + 3_000_000. * left) as i32,
+            (-1_000_000. + 7_000_000. * right) as i32,
+        ]);
+        high.push([(0.15 + 0.7 * left) as f32, (-0.25 + 1.2 * right) as f32]);
+    }
+    check_pcm("near-flat ramp and one-word ripple", &smooth_pcm);
+    check_pcm("DC-offset high-frequency stereo", &high_pcm);
+    check_limiter("near-flat floats with an above-full-scale channel", &smooth);
+    check_limiter("DC-offset high-frequency floats", &high);
+    check_limiter(
+        "signed zero and tiny right-channel signal",
+        &[
+            [-0., f32::from_bits(1)],
+            [0., f32::from_bits(1)],
+            [-0., -0.],
+        ],
+    );
+}
+
 #[test]
 fn sibilance_and_out_of_band_control() {
     let input = db(0.5 / 2.0_f64.sqrt());

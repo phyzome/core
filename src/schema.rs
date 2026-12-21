@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 mod examples;
 mod explain;
-pub(crate) use explain::{explain, kind};
+pub(crate) use explain::{explain, kind, recover_batch};
 
 /// The longest capture `preview` allows, in frames (32 s at 48 kHz); its
 /// module's tests compare this with its own constants.
@@ -62,7 +62,8 @@ pub(crate) const KEYWORDS: [&str; 27] = [
 
 /// Constraints beyond the keyword subset, in words. Each also sits as a
 /// `cross-field:` `$comment` on the field it concerns.
-const NOTES: [&str; 25] = [
+const NOTES: [&str; 26] = [
+    "Relative set: by changes the current base value after earlier ops. Tone must stay in 0..=1. A gain_db step preserves silence; positive gain must stay representable in (0,2].",
     "Harmony: standalone edit on an unlocked project. Use an unsplit forward clip without motion except optional snap. Require min_midi <= max_midi, 1..=256 usable notes and shifts within ±48 semitones. Skipped notes leave gaps.",
     "Voice processing: only on audio layers. Supply at least one threshold or ceiling. Replacing settings bypasses omitted processors; clear_voice_processing bypasses both.",
     "Clips: only audio layers may have clips; audio takes no notes, synth, drum or performance. Place each clip with exactly one of start (seconds) or beat; optional beat_offset_frames (beat only) adds 48 kHz frames after the beat. Source from < to. Round source endpoints to 48 kHz frames, divide their span by the integral of speed(t) / stretch(t) over normalized output time t from 0 to 1, then round to frames. Pitch does not affect duration. Playback must span at least one frame and fit the score. Each fade is at most the playback duration. Total playback per layer is at most 600 seconds.",
@@ -513,9 +514,9 @@ fn defs() -> Map<String, Value> {
                         "The pre-duck sidechain source.",
                     ),
                 ),
-                ("drop_db", num(0., 60.)),
-                ("attack_ms", num(0.1, 5000.)),
-                ("release_ms", num(0.1, 10000.)),
+                ("drop_db", limits(model::DUCK_LIMITS, "drop_db")),
+                ("attack_ms", limits(model::DUCK_LIMITS, "attack_ms")),
+                ("release_ms", limits(model::DUCK_LIMITS, "release_ms")),
             ],
             &["layer", "drop_db", "attack_ms", "release_ms"],
         ),
@@ -1096,6 +1097,18 @@ fn op(name: &str, mut props: Vec<(&str, Value)>, required: &[&str]) -> Value {
     object(props, &req)
 }
 
+pub(crate) fn relative_set(param: &str) -> Option<&'static str> {
+    match param {
+        "gain_db" => Some(
+            "Instead of value, multiply the current gain by 10^(by/20). Silence stays silent; a nonzero result must be representable and at most 2.",
+        ),
+        "tone" => {
+            Some("Instead of value, add by to the current tone. The result must be in 0..=1.")
+        }
+        _ => None,
+    }
+}
+
 fn edit_op() -> Value {
     let layer = || ("layer", id("an existing layer"));
     let index = || {
@@ -1151,11 +1164,16 @@ fn edit_op() -> Value {
                 Some(text) => ("layer", id(text)),
                 None => layer(),
             };
-            set.push(op(
-                "set",
-                vec![target, ("param", json!({"const": param})), ("value", value)],
-                &["layer", "param", "value"],
-            ));
+            let mut fields = vec![target, ("param", json!({"const": param})), ("value", value)];
+            let branch = if let Some(rule) = relative_set(param) {
+                fields.push(("by", doc(cross(number(), rule), rule)));
+                let mut branch = op("set", fields, &["layer", "param"]);
+                branch["oneOf"] = json!([{"required":["value"]}, {"required":["by"]}]);
+                branch
+            } else {
+                op("set", fields, &["layer", "param", "value"])
+            };
+            set.push(branch);
         }
     }
     let set = json!({"type": "object", "properties": {"op": {"const": "set"}}, "required": ["op"],
@@ -1452,6 +1470,21 @@ fn finish_props(deliver: bool) -> Vec<(&'static str, Value)> {
     let lufs = num(TARGET_LUFS[0], TARGET_LUFS[1]);
     vec![
         (
+            "gain",
+            cross(
+                json!({"type":"number","exclusiveMinimum":0}),
+                "exact positive linear factor instead of target_lufs; omit both for unity",
+            ),
+        ),
+        (
+            "ceiling_dbtp",
+            cross(
+                dflt(num(CEILING_DBFS[0], CEILING_DBFS[1]), DEFAULT_CEILING),
+                "delivery refuses if the finished level cannot fit this true-peak ceiling, even without a target",
+            ),
+        ),
+        ("limiter", dflt(boolean(), false)),
+        (
             "fade_seconds",
             cross(
                 dflt(num(0., MAX_SECONDS), DEFAULT_FADE),
@@ -1463,7 +1496,7 @@ fn finish_props(deliver: bool) -> Vec<(&'static str, Value)> {
             if deliver {
                 cross(
                     lufs,
-                    "refused, never clipped, when the gain to reach it would pass the ceiling",
+                    "refused when the requested processing cannot reach the target under both ceilings; excludes gain",
                 )
             } else {
                 lufs
@@ -1528,6 +1561,7 @@ fn raw_inputs() -> Vec<Input> {
     fit_file.extend(finish_props(false));
     let mut deliver = timing_props();
     deliver.extend(finish_props(true));
+    deliver.push(("overwrite", dflt(boolean(), false)));
     let tag = |text: &str| cross(list(string(), 0, None), text);
     let window = [
         ("start", cross(num(0., model::MAX_BEATS), "below end")),
@@ -3047,6 +3081,26 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     ("ceiling_dbfs", "Highest sample peak allowed, in dBFS."),
     (
+        "ceiling_dbtp",
+        "Highest delivery true peak allowed in dBTP, including at unity.",
+    ),
+    (
+        "limiter",
+        "Opt in to linked stereo limiting before quantization if constant gain alone cannot fit.",
+    ),
+    (
+        "deliver.gain",
+        "Exact linear delivery gain; mutually exclusive with target_lufs.",
+    ),
+    (
+        "fit_file.gain",
+        "Exact linear delivery gain; mutually exclusive with target_lufs.",
+    ),
+    (
+        "overwrite",
+        "Allow replacement of an unverified regular WAV destination. Verified deliveries need no flag.",
+    ),
+    (
         "cues.beats_per_bar",
         "Beats per bar, for bar numbers in the cue sheet.",
     ),
@@ -3285,9 +3339,15 @@ mod tests {
         sorted.sort();
         assert_eq!(listed(&error), sorted);
         for (i, name) in names.iter().enumerate() {
-            // `set` is one branch per param, each with the same fields.
+            // The gain_db branch includes both absolute and relative fields.
             let pointer = if name == "set" {
-                format!("/$defs/edit_op/oneOf/{i}/oneOf/0")
+                let j = ops[i]["oneOf"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .position(|b| b["properties"]["param"]["const"] == "gain_db")
+                    .unwrap();
+                format!("/$defs/edit_op/oneOf/{i}/oneOf/{j}")
             } else {
                 format!("/$defs/edit_op/oneOf/{i}")
             };

@@ -412,3 +412,207 @@ fn only_a_marker_on_the_last_line_counts() {
     assert_eq!(code, 1);
     assert_eq!(fs::read_to_string(h.path(CLAUDE)).unwrap(), quoted);
 }
+
+// Exercise the CLI contracts independently of the guide text checks.
+const R4_SCORE: &str = "score.json";
+
+fn r4_score() -> (Home, Value) {
+    let h = Home::new();
+    let created = h.ok(&[
+        "new",
+        R4_SCORE,
+        r#"{"title":"Preflight","bpm":120,"beats":4,"layers":[{"id":"bass","voice":"round","gain":0.42,"tone":0.4}]}"#,
+    ]);
+    (h, created)
+}
+
+fn r4_snapshot(h: &Home) -> Vec<(String, std::time::SystemTime, Option<Vec<u8>>)> {
+    std::iter::once(String::new())
+        .chain(h.files())
+        .map(|rel| {
+            let path = h.path(&rel);
+            let meta = fs::symlink_metadata(&path).unwrap();
+            assert!(meta.is_file() || meta.is_dir(), "unexpected entry: {rel}");
+            let bytes = meta.is_file().then(|| fs::read(&path).unwrap());
+            (rel, meta.modified().unwrap(), bytes)
+        })
+        .collect()
+}
+
+fn r4_refusal(h: &Home, args: &[&str], clue: &str) -> Value {
+    let (code, error) = h.run(args);
+    assert_eq!(code, 1, "{args:?}: {error}");
+    assert!(
+        error["error"].as_str().unwrap().contains(clue),
+        "{args:?}: {error}"
+    );
+    error["error"].clone()
+}
+
+#[test]
+fn r4_f11_preview_and_guarded_edit() {
+    use serde_json::json;
+
+    let (h, created) = r4_score();
+    let original = r4_snapshot(&h);
+    let bad = r#"{"op":"set","layer":"bass","param":"drive","value":1.4}"#;
+    let preview_error = r4_refusal(&h, &["diff", R4_SCORE, bad], "drive");
+    assert!(
+        r4_snapshot(&h) == original,
+        "invalid diff wrote to the project"
+    );
+    let edit_error = r4_refusal(&h, &["edit", R4_SCORE, bad], "drive");
+    assert!(
+        r4_snapshot(&h) == original,
+        "invalid edit wrote to the project"
+    );
+    assert_eq!(preview_error, edit_error);
+
+    let request = r#"{"op":"set","layer":"bass","param":"tone","value":0.45}"#;
+    let preview = h.ok(&["diff", R4_SCORE, request]);
+    let revision = preview["revision"].as_str().unwrap();
+    assert!(!revision.is_empty());
+    assert_eq!(preview["revision"], created["revision"]);
+    assert_eq!(preview["changed"], true);
+    assert_eq!(
+        preview["changes"],
+        json!([{"path":"/layers/0/tone","before":0.4,"after":0.45}])
+    );
+    assert!(
+        r4_snapshot(&h) == original,
+        "valid diff wrote to the project"
+    );
+
+    let receipt = h.ok(&["edit", R4_SCORE, request, "--if-match", revision]);
+    assert_eq!(receipt["changed"], true);
+    assert_ne!(receipt["revision"].as_str().unwrap(), revision);
+    let current = h.ok(&["inspect", R4_SCORE, "--revision"]);
+    assert_eq!(current["revision"], receipt["revision"]);
+    assert_eq!(current["project"]["layers"][0]["tone"], 0.45);
+
+    let saved = r4_snapshot(&h);
+    let next = r#"{"op":"set","layer":"bass","param":"tone","value":0.5}"#;
+    r4_refusal(
+        &h,
+        &["edit", R4_SCORE, next, "--if-match", revision],
+        "stale revision",
+    );
+    assert!(r4_snapshot(&h) == saved, "stale edit wrote to the project");
+}
+
+#[test]
+fn r4_fix6_relative_gain_and_tone_by_and_absolute_gain() {
+    use serde_json::json;
+
+    let (h, _) = r4_score();
+    let original = r4_snapshot(&h);
+    let request = |param: &str, by: Value| {
+        json!({"op":"set","layer":"bass","param":param,"by":by}).to_string()
+    };
+    let preview = |param: &str, by: Value, path: &str| {
+        let result = h.ok(&["diff", R4_SCORE, &request(param, by)]);
+        let changes = result["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1, "{result}");
+        let row = &changes[0];
+        assert_eq!(row["path"], path);
+        assert_eq!(row["before"], if param == "tone" { 0.4 } else { 0.42 });
+        row["after"].as_f64().unwrap()
+    };
+
+    let raised = preview("gain_db", json!(3), "/layers/0/gain");
+    assert!((raised - 0.42 * 10_f64.powf(3.0 / 20.0)).abs() < 1e-12);
+    assert!((raised - 0.593266).abs() < 1e-6);
+    assert!((preview("tone", json!(0.05), "/layers/0/tone") - 0.45).abs() < 1e-12);
+
+    let cap = 20.0 * 2_f64.log10();
+    for (value, expected) in [
+        (json!(cap), 2.),
+        (json!(3), 10_f64.powf(0.15)),
+        (json!("silence"), 0.),
+    ] {
+        let op = json!({"op":"set","layer":"bass","param":"gain_db","value":value});
+        let absolute = h.ok(&["diff", R4_SCORE, &op.to_string()]);
+        assert!((absolute["changes"][0]["after"].as_f64().unwrap() - expected).abs() < 1e-12);
+    }
+    r4_refusal(
+        &h,
+        &[
+            "diff",
+            R4_SCORE,
+            &json!({"op":"set","layer":"bass","param":"gain_db","value":6.03}).to_string(),
+        ],
+        "6.02",
+    );
+    r4_refusal(
+        &h,
+        &["diff", R4_SCORE, &request("tone", json!(1.01))],
+        "0..=1",
+    );
+    r4_refusal(
+        &h,
+        &[
+            "diff",
+            R4_SCORE,
+            &json!({"op":"set","layer":"bass","param":"tone","value":0.4,"by":0.05}).to_string(),
+        ],
+        "exactly one",
+    );
+    assert!(r4_snapshot(&h) == original, "preview wrote to the project");
+}
+
+fn r4_guide_contains(topic: &str, markers: &[&str]) {
+    let h = Home::new();
+    let out = Command::new(env!("CARGO_BIN_EXE_phyzome"))
+        .current_dir(&h.home)
+        .env("HOME", &h.home)
+        .args(["guide", topic])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "guide {topic}: {:?}", out.status);
+    let text = String::from_utf8(out.stdout).unwrap().to_ascii_lowercase();
+    let missing: Vec<&str> = markers
+        .iter()
+        .copied()
+        .filter(|marker| !text.contains(*marker))
+        .collect();
+    assert!(missing.is_empty(), "guide {topic} missing {missing:?}");
+}
+
+#[test]
+fn r4_f11_guide_errors_explains_read_only_validation() {
+    r4_guide_contains("errors", &["same validation", "without writing"]);
+}
+
+#[test]
+fn r4_f11_guide_recipes_explains_guarded_preview() {
+    r4_guide_contains("recipes", &["before", "--if-match"]);
+}
+
+#[test]
+fn r4_fix6_guide_mixing_explains_relative_by() {
+    r4_guide_contains(
+        "mixing",
+        &[
+            "gain_db",
+            "by",
+            "absolute",
+            "6.02",
+            "silence",
+            "0.593266",
+            "exactly one",
+            "tone",
+            "not clamped",
+            "--if-match",
+        ],
+    );
+}
+
+#[test]
+fn r4_fix6_guide_synths_shows_small_tone_step() {
+    r4_guide_contains("synths", &["0.45", "0.40"]);
+}
+
+#[test]
+fn r4_fix6_guide_words_shows_small_tone_step() {
+    r4_guide_contains("words", &["0.45", "0.40"]);
+}

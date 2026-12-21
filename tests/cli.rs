@@ -38,6 +38,94 @@ fn digest(path: &Path) -> String {
 
 const SET: &str = r#"{"op":"set","layer":"bass","param":"gain","value":0.6}"#;
 
+/// Point PHYZOME_TEST_VOLUME at a scratch directory on the volume under test.
+#[test]
+fn storage_round_trip() {
+    let tmp = match std::env::var_os("PHYZOME_TEST_VOLUME") {
+        Some(path) => tempfile::tempdir_in(path),
+        None => tempfile::tempdir(),
+    }
+    .unwrap();
+    let dir = tmp.path();
+    let score = dir.join("p");
+    run(dir, &["new", "p", PIECE], true);
+    let original = digest(&score);
+    run(dir, &["new", "p", PIECE], false);
+    assert_eq!(digest(&score), original);
+    let cursor = run(dir, &["watch", "p"], true);
+    let note = r#"{"op":"insert","layer":"bass","note":{"beat":0,"len":2,"key":45,"vel":90}}"#;
+    run(dir, &["edit", "p", note], true);
+    let edited = digest(&score);
+    assert_ne!(edited, original);
+    run(dir, &["undo", "p"], true);
+    assert_eq!(digest(&score), original);
+    run(dir, &["redo", "p"], true);
+    assert_eq!(digest(&score), edited);
+    let replay = run(
+        dir,
+        &["watch", "p", "--since", cursor["cursor"].as_str().unwrap()],
+        true,
+    );
+    assert_eq!(replay["events"].as_array().unwrap().len(), 3, "{replay}");
+    run(dir, &["take", "p", "save", "a"], true);
+    run(dir, &["undo", "p"], true);
+    run(dir, &["take", "p", "save", "a"], false);
+    run(dir, &["take", "p", "restore", "a"], true);
+    assert_eq!(digest(&score), edited);
+    run(dir, &["midi", "p", "p.mid"], true);
+    run(dir, &["render", "p", "print"], true);
+    assert_eq!(
+        digest(&dir.join("p.mid")),
+        digest(&dir.join("print/song.mid"))
+    );
+    run(
+        dir,
+        &[
+            "audition",
+            "p",
+            "pair",
+            r#"{"compare":["a","@current"],"aligned":true,"match":false}"#,
+        ],
+        true,
+    );
+    for name in [
+        "print/mix.wav",
+        "print/stems/bass.wav",
+        "pair/A.wav",
+        "pair/B.wav",
+    ] {
+        let bytes = fs::read(dir.join(name)).unwrap();
+        assert!(bytes.len() > 44 && bytes.starts_with(b"RIFF"));
+    }
+    assert_eq!(
+        digest(&dir.join("pair/A.wav")),
+        digest(&dir.join("pair/B.wav"))
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "requires PHYZOME_TEST_VOLUME on a FAT-family volume"]
+fn storage_companion_collision() {
+    let root = std::env::var_os("PHYZOME_TEST_VOLUME").expect("set PHYZOME_TEST_VOLUME");
+    // Use a FAT-family test volume: macOS may create ._NAME on our behalf.
+    let tmp = tempfile::tempdir_in(root).unwrap();
+    let dir = tmp.path();
+    common::copy_score(dir, "analog", "p");
+    for (name, args) in [
+        (".p.phyzome-takes", &["take", "p", "save", "a"][..]),
+        ("p.mid", &["midi", "p", "p.mid"]),
+        ("print", &["render", "p", "print"]),
+    ] {
+        let companion = dir.join(format!("._{name}"));
+        fs::write(&companion, b"foreign").unwrap();
+        let output = common::phyzome(dir).args(args).output().unwrap();
+        assert!(fs::read(&companion).unwrap() == b"foreign", "{name}");
+        assert!(!output.status.success());
+        assert!(!dir.join(name).exists());
+    }
+}
+
 #[test]
 fn test_scores_and_synth_settings_survive_midi() {
     let temp = tempfile::tempdir().unwrap();

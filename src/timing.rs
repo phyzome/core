@@ -114,7 +114,15 @@ pub(crate) struct Request {
     #[serde(default, deserialize_with = "present")]
     pub target_lufs: Option<f64>,
     #[serde(default, deserialize_with = "present")]
+    pub gain: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
     ceiling_dbfs: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    ceiling_dbtp: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    pub limiter: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub overwrite: Option<bool>,
 }
 
 /// Which command reads the request: each refuses fields it cannot use.
@@ -162,6 +170,9 @@ impl Request {
     }
 
     fn check(&self, usage: Use) -> Result<(), String> {
+        if self.overwrite.is_some() && usage != Use::Deliver {
+            return Err("overwrite is only for deliver".into());
+        }
         if !(self.seconds.is_finite() && self.seconds > 0. && self.seconds <= MAX_SECONDS) {
             return Err(format!(
                 "seconds must be a length above 0 and at most {MAX_SECONDS}, got {}",
@@ -227,11 +238,14 @@ impl Request {
             || self.bpm_step.is_some()
             || self.count.is_some();
         let finish = self.fade_seconds.is_some()
+            || self.gain.is_some()
+            || self.ceiling_dbtp.is_some()
+            || self.limiter.is_some()
             || self.target_lufs.is_some()
             || self.ceiling_dbfs.is_some();
         match usage {
             Use::Fit if finish => {
-                return Err("fade_seconds, target_lufs and ceiling_dbfs need a score: \
+                return Err("fade_seconds, gain, limiter, target_lufs, ceiling_dbtp and ceiling_dbfs need a score: \
                      use fit FILE JSON or deliver"
                     .into());
             }
@@ -277,12 +291,25 @@ impl Request {
                     ));
                 }
                 let [low, high] = TARGET_LUFS;
+                if let Some(gain) = self.gain {
+                    if !(gain.is_finite() && gain > 0.) {
+                        return Err("gain must be a finite positive linear factor".into());
+                    }
+                    if self.target_lufs.is_some() {
+                        return Err("choose gain or target_lufs, not both".into());
+                    }
+                }
                 if let Some(t) = self.target_lufs
                     && !(t.is_finite() && (low..=high).contains(&t))
                 {
                     return Err(format!("target_lufs must be in {low}..={high}, got {t}"));
                 }
                 let [low, high] = CEILING_DBFS;
+                if let Some(c) = self.ceiling_dbtp
+                    && !(c.is_finite() && (low..=high).contains(&c))
+                {
+                    return Err(format!("ceiling_dbtp must be in {low}..={high}, got {c}"));
+                }
                 if let Some(c) = self.ceiling_dbfs
                     && !(c.is_finite() && (low..=high).contains(&c))
                 {
@@ -313,10 +340,10 @@ impl Request {
     pub(crate) fn fade(&self) -> f64 {
         self.fade_seconds.unwrap_or(DEFAULT_FADE.min(self.seconds))
     }
-    /// The sample-peak ceiling to check: as given, else the default when a
-    /// target loudness asks for a gain. Without a target and without an
-    /// explicit ceiling nothing is checked: the words are the print's, which
-    /// the renderer keeps under −0.54 dBFS.
+    pub(crate) fn true_ceiling(&self) -> f64 {
+        self.ceiling_dbtp.unwrap_or(DEFAULT_CEILING)
+    }
+    /// The independent sample-peak ceiling, defaulting only with a target.
     pub(crate) fn ceiling(&self) -> Option<f64> {
         self.ceiling_dbfs
             .or(self.target_lufs.map(|_| DEFAULT_CEILING))
@@ -753,7 +780,7 @@ pub(crate) fn catalog() -> Value {
             "usage": ["fit JSON", "fit FILE JSON"],
             "request": "seconds (target length); markers [{id, at (seconds), land?}]; tolerance_ms (default 10; errors are whole frames, within when |frames| <= tolerance_ms x 48); subdivision 1|2|3|4 grid lines per beat (default 1); beats_per_bar 1..16 (default 4); land grid|note (default grid)",
             "fit_json": "proposes tempos; also bpm_min, bpm_max (default 60..180), bpm_step 1|0.5|0.1|0.01 (default 1), count 1..20 (default 5). A marker lands when within the tolerance and before the final barline; others are named in misses with a reason. Reads no project",
-            "fit_file": "checks a score: length, every marker (grid or note start, before the final barline and inside the file) and the loudness of the delivery deliver would write; also fade_seconds, target_lufs, ceiling_dbfs as for deliver. A failed check is exit 0 with pass:false",
+            "fit_file": "checks a score: length, every marker (grid or note start, before the final barline and inside the file) and the loudness of the delivery deliver would write; also fade_seconds, target_lufs or gain, limiter, ceiling_dbtp and ceiling_dbfs as for deliver. A failed check is exit 0 with pass:false",
             "ranking": "fewest misses, smallest worst error, smallest total error, plainer tempo, final barline nearest the end, slower; one candidate per distinct grid",
             "example": {"seconds": 30, "markers": [{"id": "a", "at": 4.2}, {"id": "b", "at": 9.5}], "tolerance_ms": 10, "subdivision": 2}
         },

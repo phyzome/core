@@ -64,12 +64,15 @@ pub(crate) fn all() -> Map<String, Value> {
         "fit_file".into(),
         json!([{"seconds": 19.2, "markers": [{"id": "top", "at": 0, "land": "note"}], "tolerance_ms": 10,
                 "subdivision": 1, "beats_per_bar": 4, "land": "grid", "fade_seconds": 1,
-                "target_lufs": -24, "ceiling_dbfs": -1}]),
+                "target_lufs": -24, "ceiling_dbfs": -1, "ceiling_dbtp": -1, "limiter": false},
+                {"seconds": 2, "gain": 0.5}]),
     );
     m.insert(
         "deliver".into(),
         json!([{"seconds": 19.2, "markers": [{"id": "top", "at": 0}], "tolerance_ms": 10, "subdivision": 1,
-                "beats_per_bar": 4, "land": "grid", "fade_seconds": 1, "target_lufs": -30, "ceiling_dbfs": -1}]),
+                "beats_per_bar": 4, "land": "grid", "fade_seconds": 1, "target_lufs": -30, "ceiling_dbfs": -1,
+                "ceiling_dbtp": -1, "limiter": true, "overwrite": false},
+                {"seconds": 2, "gain": 0.5}]),
     );
     m.insert(
         "cues".into(),
@@ -196,6 +199,8 @@ fn edit_batch() -> Value {
         ops.push(set("drums", param, value));
     }
     ops.extend([
+        json!({"op": "set", "layer": "pad", "param": "gain_db", "by": 3}),
+        json!({"op": "set", "layer": "pad", "param": "tone", "by": -0.05}),
         json!({"op": "insert", "layer": "keys", "note": {"beat": 0, "len": 4, "key": 60, "vel": 80}}),
         json!({"op": "insert", "layer": "bass", "note": {"beat": 0, "len": 1.5, "key": 36, "vel": 90}}),
         json!({"op": "modify", "layer": "bass", "index": 0, "note": {"beat": 0, "len": 1.75, "key": 36, "vel": 96}}),

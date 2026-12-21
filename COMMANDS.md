@@ -1,8 +1,12 @@
 # PHYZOME command reference
 
-Every example below runs with the installed `phyzome` on your `PATH` ([install](docs/install.md)) and writes into a fresh temporary folder that it prints. None needs a file from this repository: each starts from `phyzome new` and builds the small score it needs. The binary carries no example scores. From a source checkout, `cargo build --release --locked` builds `target/release/phyzome`; put `target/release` on your `PATH`. Some examples also use Python 3. No audio device or display is required.
+Run these examples with Bash, Python 3 and `phyzome` on your `PATH` ([install](docs/install.md)). The scripted fixtures build their own scores in fresh temporary folders; the “Your own score” walkthrough uses a copy you provide. The binary carries no example scores. From a source checkout, `cargo build --release --locked` builds `target/release/phyzome`; put `target/release` on your `PATH`. No audio device or display is required.
 
 Besides starting from nothing, the recipes cover the [stem cache](docs/cache.md), [range audition](#change-one-part-and-hear-eight-bars), [timing and delivery](#deliver-30-seconds-that-hit-five-moments) and [takes with redo and a loudness-matched A/B](#compare-two-takes-and-keep-one). The [interface table](#interface) lists every command.
+
+**Preflight every edit.** Run `phyzome diff FILE JSON` with the exact request you intend to apply. Review each `path`, `before` and `after` in `changes`, then run `phyzome edit FILE JSON --if-match REVISION` with the preview's `revision`. If you selected targets from an earlier inspection, first check that the two revisions agree. If the edit is refused as stale, inspect again and make a new preview; don't just refresh the hash. `changed:false` needs no write or undo. A preview checks score changes, not how they sound or whether a save will succeed.
+
+The scripted fixtures below print previews and apply their known requests automatically. For your own score, stop and read the preview before applying it.
 
 ## Start a piece from nothing
 
@@ -18,6 +22,12 @@ import json, subprocess, sys
 p, work = sys.argv[1], sys.argv[2]
 def cli(*args):
     return json.loads(subprocess.check_output([p, *map(str, args)]))
+def apply_edit(score, ops, expected=None):
+    request = json.dumps(ops)
+    plan = cli("diff", score, request)
+    print(json.dumps(plan), flush=True)
+    assert plan["changed"] and (expected is None or plan["revision"] == expected), plan
+    return cli("edit", score, request, "--if-match", plan["revision"])
 schema = cli("schema")
 ops = {b["properties"]["op"]["const"] for b in schema["inputs"]["edit"]["schema"]["$defs"]["edit_op"]["oneOf"]}
 assert {"add_layer", "pattern", "insert", "section"} <= ops, ops
@@ -32,19 +42,19 @@ made = cli("new", song, json.dumps({"title": "From nothing", "bpm": top["bpm"], 
 print(made["bpm"], "BPM,", made["beats"], "beats,", made["seconds"], "s")
 end = made["beats"]
 # 3. Three more layers, then notes: chords, a bass that follows them, drums, a note on each marker.
-cli("edit", song, json.dumps([{"op": "add_layer", "id": "bass", "voice": "round"},
-                              {"op": "add_layer", "id": "lead", "voice": "pluck", "pan": 0.25},
-                              {"op": "add_layer", "id": "drums", "voice": "thump"}]), "--if-match", made["revision"])
-cli("edit", song, json.dumps([
+apply_edit(song, [{"op": "add_layer", "id": "bass", "voice": "round"},
+                  {"op": "add_layer", "id": "lead", "voice": "pluck", "pan": 0.25},
+                  {"op": "add_layer", "id": "drums", "voice": "thump"}], made["revision"])
+apply_edit(song, [
     {"op": "pattern", "pattern": {"layer": "pad", "start": 0, "end": end, "step": 8, "chord": [50, 57, 62, 65], "gate": 1, "vel": 64}},
     {"op": "pattern", "pattern": {"layer": "bass", "start": 0, "end": end, "step": 2, "held": "pad", "range": [36, 60], "octave": -1, "vel": 84}},
     {"op": "pattern", "pattern": {"layer": "drums", "start": 0, "end": end, "step": 1, "key": 36, "rhythm": "Xxxx", "vel": 88, "accent": 108}}]
-    + [{"op": "insert", "layer": "lead", "note": {"beat": m["score_beat"], "len": 1, "key": 76, "vel": 100}} for m in top["markers"]]))
+    + [{"op": "insert", "layer": "lead", "note": {"beat": m["score_beat"], "len": 1, "key": 76, "vel": 100}} for m in top["markers"]])
 # 4. A recipe answers between the two lead notes; name the two halves.
 arp = cli("recipes", json.dumps({"id": "phrase_arp", "layer": "lead", "start": 2, "end": 10}))["recipes"][0]["ops"]
 half = top["markers"][1]["score_beat"]
-cli("edit", song, json.dumps(arp + [{"op": "section", "section": {"id": "open", "start": 0, "end": half}},
-                                    {"op": "section", "section": {"id": "turn", "start": half, "end": end}}]))
+apply_edit(song, arp + [{"op": "section", "section": {"id": "open", "start": 0, "end": half}},
+                       {"op": "section", "section": {"id": "turn", "start": half, "end": end}}])
 # 5. Hear two bars, check the length and both markers against note starts, deliver, render.
 cli("audition", song, f"{work}/two-bars.wav", json.dumps({"start": 0, "end": 8}))
 req = {"seconds": 24, "markers": [dict(m, land="note") for m in markers]}
@@ -60,7 +70,7 @@ Listen to `piece.wav`: the pad's notes from the start (a `pattern` with `chord` 
 
 ## One take, from score to audio and back
 
-Run in Bash. The working directory is disposable; keep the path it prints. It builds an eight-bar score (pad, bass, a pluck lead from bar 3, and the three newer drum voices), checks that it survives MIDI byte for byte, edits it, renders and undoes. The exported audio retains the edits even after undo.
+Run in Bash with Python 3. The working directory is disposable; keep the path it prints. It builds an eight-bar score (pad, bass, a pluck lead from bar 3, and the three newer drum voices), checks that it survives MIDI byte for byte, edits it, renders and undoes. The exported audio retains the edits even after undo.
 
 ```bash
 set -eu
@@ -68,8 +78,15 @@ p=phyzome
 work=$(mktemp -d)
 echo "$work"
 take="$work/take.json"
+apply_edit() {
+  local plan rev
+  plan=$("$p" diff "$1" "$2") || return 1
+  printf '%s\n' "$plan" >&2
+  rev=$(python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["changed"]; print(r["revision"])' <<<"$plan") || return 1
+  "$p" edit "$1" "$2" --if-match "$rev"
+}
 "$p" new "$take" '{"title":"Eight bars","bpm":96,"bars":8,"layers":[{"id":"pad","voice":"pad"},{"id":"bass","voice":"round"},{"id":"lead","voice":"pluck"},{"id":"kick","voice":"thump"},{"id":"snare","voice":"rim"},{"id":"hat","voice":"tick"}]}' > /dev/null
-"$p" edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
+apply_edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
   {"op":"pattern","pattern":{"layer":"bass","start":0,"end":32,"step":2,"key":45,"vel":90}},
   {"op":"pattern","pattern":{"layer":"lead","start":8,"end":32,"step":0.5,"chord":[69,72,76],"order":"up","rhythm":"X.xx.x.x","vel":76}},
   {"op":"pattern","pattern":{"layer":"kick","start":0,"end":32,"step":1,"key":36,"rhythm":"X.xx","vel":96,"accent":112}},
@@ -80,7 +97,7 @@ song="$take"
 "$p" midi "$song" "$work/score.mid"
 "$p" import "$work/score.mid" "$work/reimport.json"
 cmp "$song" "$work/reimport.json"
-"$p" edit "$song" '[
+apply_edit "$song" '[
   {"op":"set","layer":"bass","param":"gain","value":0.6},
   {"op":"modify","layer":"lead","index":0,"note":{"beat":8.5,"len":0.5,"key":75,"vel":86}},
   {"op":"automation","layer":"lead","points":[{"beat":0,"value":0.2},{"beat":30,"value":0.8}]}
@@ -102,8 +119,15 @@ p=phyzome
 work=$(mktemp -d)
 echo "$work"
 take="$work/take.json"
+apply_edit() {
+  local plan rev
+  plan=$("$p" diff "$1" "$2") || return 1
+  printf '%s\n' "$plan" >&2
+  rev=$(python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["changed"]; print(r["revision"])' <<<"$plan") || return 1
+  "$p" edit "$1" "$2" --if-match "$rev"
+}
 "$p" new "$take" '{"title":"Held chord","bpm":90,"beats":36,"layers":[{"id":"chord","voice":"poly"}]}'
-"$p" edit "$take" '[{"op":"set","layer":"chord","param":"lfo_depth","value":0},
+apply_edit "$take" '[{"op":"set","layer":"chord","param":"lfo_depth","value":0},
   {"op":"insert","layer":"chord","note":{"beat":0,"len":30,"key":50,"vel":70}},
   {"op":"insert","layer":"chord","note":{"beat":0,"len":30,"key":57,"vel":64}},
   {"op":"insert","layer":"chord","note":{"beat":0,"len":30,"key":62,"vel":64}},
@@ -156,8 +180,15 @@ p=phyzome
 work=$(mktemp -d)
 echo "$work"
 take="$work/take.json"
+apply_edit() {
+  local plan rev
+  plan=$("$p" diff "$1" "$2") || return 1
+  printf '%s\n' "$plan" >&2
+  rev=$(python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["changed"]; print(r["revision"])' <<<"$plan") || return 1
+  "$p" edit "$1" "$2" --if-match "$rev"
+}
 "$p" new "$take" '{"title":"Eight bars","bpm":96,"bars":8,"layers":[{"id":"pad","voice":"pad"},{"id":"bass","voice":"round"},{"id":"lead","voice":"pluck"},{"id":"kick","voice":"thump"},{"id":"snare","voice":"rim"},{"id":"hat","voice":"tick"}]}' > /dev/null
-"$p" edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
+apply_edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
   {"op":"pattern","pattern":{"layer":"bass","start":0,"end":32,"step":2,"key":45,"vel":90}},
   {"op":"pattern","pattern":{"layer":"lead","start":8,"end":32,"step":0.5,"chord":[69,72,76],"order":"up","rhythm":"X.xx.x.x","vel":76}},
   {"op":"pattern","pattern":{"layer":"kick","start":0,"end":32,"step":1,"key":36,"rhythm":"X.xx","vel":96,"accent":112}},
@@ -165,8 +196,7 @@ take="$work/take.json"
   {"op":"pattern","pattern":{"layer":"hat","start":0,"end":32,"step":0.5,"key":44,"rhythm":".x","vel":60}}]' > /dev/null
 bars='{"start":16,"end":32}'
 "$p" audition "$take" "$work/before.wav" "$bars"
-before=$("$p" inspect "$take" --revision | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
-"$p" edit "$take" '{"op":"set","layer":"bass","param":"tone","value":0.62}' --if-match "$before" > "$work/receipt.json"
+apply_edit "$take" '{"op":"set","layer":"bass","param":"tone","value":0.62}' > "$work/receipt.json"
 "$p" audition "$take" "$work/after.wav" "$bars" > "$work/after.json"
 python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["synthesized"]==["bass"], r; print(r["frames"], "frames;", r["seconds"], "s; reused", r["reused"])' < "$work/after.json"
 "$p" audition "$take" "$work/bass-alone.wav" '{"start":16,"end":32,"solo":["bass"]}'
@@ -196,7 +226,14 @@ work=$(mktemp -d)
 echo "$work"
 take="$work/take.json"
 "$p" new "$take" '{"title":"Eight bars","bpm":96,"bars":8,"layers":[{"id":"pad","voice":"pad"},{"id":"bass","voice":"round"},{"id":"lead","voice":"pluck"},{"id":"kick","voice":"thump"},{"id":"snare","voice":"rim"},{"id":"hat","voice":"tick"}]}' > /dev/null
-"$p" edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
+apply_edit() {
+  local plan rev
+  plan=$("$p" diff "$1" "$2") || return 1
+  printf '%s\n' "$plan" >&2
+  rev=$(python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["changed"]; print(r["revision"])' <<<"$plan") || return 1
+  "$p" edit "$1" "$2" --if-match "$rev"
+}
+apply_edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
   {"op":"pattern","pattern":{"layer":"bass","start":0,"end":32,"step":2,"key":45,"vel":90}},
   {"op":"pattern","pattern":{"layer":"lead","start":8,"end":32,"step":0.5,"chord":[69,72,76],"order":"up","rhythm":"X.xx.x.x","vel":76}},
   {"op":"pattern","pattern":{"layer":"kick","start":0,"end":32,"step":1,"key":36,"rhythm":"X.xx","vel":96,"accent":112}},
@@ -205,9 +242,9 @@ take="$work/take.json"
 cp "$take" "$work/original.json"
 rev() { "$p" inspect "$take" --revision | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["revision"])'; }
 "$p" take "$take" save a
-# One reviewed edit: a brighter bass and a quieter pad.
-"$p" edit "$take" '[{"op":"set","layer":"bass","param":"tone","value":0.62},
-                    {"op":"set","layer":"pad","param":"gain","value":0.4}]' --if-match "$(rev)"
+# One preflighted edit: a brighter bass and a quieter pad.
+apply_edit "$take" '[{"op":"set","layer":"bass","param":"tone","value":0.62},
+                     {"op":"set","layer":"pad","param":"gain","value":0.4}]'
 "$p" take "$take" save b
 "$p" take "$take" list > "$work/takes.json"
 python3 -I -c 'import json,sys; [print(t["name"], t["differs"]["layers"]) for t in json.load(sys.stdin)["takes"]]' < "$work/takes.json"
@@ -245,6 +282,12 @@ import json, pathlib, subprocess, sys
 p, work = sys.argv[1], pathlib.Path(sys.argv[2])
 def cli(*args):
     return json.loads(subprocess.check_output([p, *map(str, args)]))
+def apply_edit(score, ops):
+    request = json.dumps(ops)
+    plan = cli("diff", score, request)
+    print(json.dumps(plan), flush=True)
+    assert plan["changed"], plan
+    return cli("edit", score, request, "--if-match", plan["revision"])
 markers = [{"id": "open", "at": 0}, {"id": "lift", "at": 4.2}, {"id": "turn", "at": 9.5},
            {"id": "peak", "at": 21}, {"id": "out", "at": 27.5}]
 # 1. A tempo and bar grid that puts every marker on a sixteenth note.
@@ -264,14 +307,13 @@ score.write_text(json.dumps(dict(version=1, title="Thirty seconds", bpm=bpm, bea
     layer("bass", "bass", 0.3, [dict(beat=b, len=2, key=38, vel=80) for b in range(0, int(beats), 4)]),
     layer("accent", "pluck", 0.4, [dict(beat=m["score_beat"], len=0.5, key=74, vel=100)
                                    for m in top["markers"]], space=0)])))
-# 3. Leave room on two layers from 4.0 to 9.5 s and 15 to 19.5 s: one reviewed, guarded edit.
+# 3. Leave room on two layers from 4.0 to 9.5 s and 15 to 19.5 s: one preflighted, guarded edit.
 ranges = [{"start": 4.0, "end": 9.5}, {"start": 15.0, "end": 19.5}]
 batch = []
 for i, gain in (("drone", 0.22), ("bass", 0.3)):
     q = {"id": "gain_ranges", "layer": i, "bpm": bpm, "ranges": ranges, "values": {"gain": gain, "depth_db": -9}}
     batch += cli("recipes", json.dumps(q))["recipes"][0]["ops"]
-plan = cli("diff", score, json.dumps(batch))
-cli("edit", score, json.dumps(batch), "--if-match", plan["revision"])
+apply_edit(score, batch)
 # 4. Check length, each marker on a note start, and loudness.
 req = {"seconds": 30, "markers": [dict(m, land="note") for m in markers], "tolerance_ms": 10, "target_lufs": -18}
 check = cli("fit", score, json.dumps(req))
@@ -286,7 +328,7 @@ accent = next(l for l in cues["layers"] if l["id"] == "accent")
 for m, n in zip(markers, accent["notes"]):
     print(f'{m["id"]:>4} {m["at"]:>5} s  frame {n["frame"]:>8}  {(n["seconds"] - m["at"]) * 1000:+.3f} ms')
 # 6. Change one layer and deliver again: only that layer is synthesized.
-cli("edit", score, json.dumps({"op": "set", "layer": "bass", "param": "tone", "value": 0.7}))
+apply_edit(score, {"op": "set", "layer": "bass", "param": "tone", "value": 0.7})
 again = cli("deliver", score, work / "delivery-2.wav", json.dumps(req))
 assert again["synthesized"] == ["bass"], again["synthesized"]
 print(out["frames"], "frames,", round(out["integrated_lufs"], 3), "LUFS, peak",
@@ -302,15 +344,24 @@ Listen to `delivery.wav`: the accents land at 0, 4.2, 9.5, 21 and 27.5 s, the dr
 
 For a thicker chord sound, try `velvet` instead of `poly`. To reuse a patch you like from another score, set `voice` to `velvet` on the intended layer, then copy the inspected values as described below. Keep the destination notes and automation.
 
-**Your own score:** inspect a regular file first. For supported MIDI, use `phyzome import my.mid my.json` with a fresh destination. For JSON, copy your score to a fresh `my.json`. Run `phyzome inspect my.json`. If the chord and bass layer IDs are `ch1` and `ch2`, the following prepares a take without changing a single note. Otherwise substitute the actual IDs; the CLI uses IDs, not track positions.
+**Your own score:** inspect a regular file first. For supported MIDI, use `phyzome import my.mid my.json` with a fresh destination. For JSON, copy your score to a fresh `my.json`. Run `phyzome inspect my.json --revision` and keep the revision from that inspection. If the chord and bass layer IDs are `ch1` and `ch2`, the following prepares a take without changing a single note. Otherwise substitute the actual IDs; the CLI uses IDs, not track positions.
 
 ```bash
 set -eu
 p=phyzome
-"$p" edit my.json '[
+ops='[
   {"op":"set","layer":"ch1","param":"voice","value":"poly"},
   {"op":"set","layer":"ch2","param":"voice","value":"round"}
 ]'
+plan=$("$p" diff my.json "$ops")
+printf '%s\n' "$plan"
+```
+
+Read `changes` and check that `revision` matches the earlier inspection. If both are as expected, continue in the same Bash shell with Python 3:
+
+```bash
+rev=$(python3 -I -c 'import json,sys; r=json.load(sys.stdin); print(r["revision"] if r["changed"] else "")' <<<"$plan")
+if [ -n "$rev" ]; then "$p" edit my.json "$ops" --if-match "$rev"; fi
 "$p" inspect my.json
 "$p" render my.json my-audio
 ```
@@ -322,12 +373,19 @@ set -eu
 p=phyzome
 work=$(mktemp -d)
 echo "$work"
+apply_edit() {
+  local plan rev
+  plan=$("$p" diff "$1" "$2") || return 1
+  printf '%s\n' "$plan" >&2
+  rev=$(python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["changed"]; print(r["revision"])' <<<"$plan") || return 1
+  "$p" edit "$1" "$2" --if-match "$rev"
+}
 "$p" new "$work/donor.json" '{"title":"Donor","bpm":96,"bars":1,"layers":[{"id":"donor","voice":"velvet","tone":0.46,"space":0.25}]}' > /dev/null
-"$p" edit "$work/donor.json" '[{"op":"set","layer":"donor","param":"thickness","value":0.35},
+apply_edit "$work/donor.json" '[{"op":"set","layer":"donor","param":"thickness","value":0.35},
   {"op":"set","layer":"donor","param":"lfo_hz","value":0.3},{"op":"set","layer":"donor","param":"attack_ms","value":120}]' > /dev/null
 take="$work/take.json"
 "$p" new "$take" '{"title":"Eight bars","bpm":96,"bars":8,"layers":[{"id":"pad","voice":"pad"},{"id":"bass","voice":"round"},{"id":"lead","voice":"pluck"},{"id":"kick","voice":"thump"},{"id":"snare","voice":"rim"},{"id":"hat","voice":"tick"}]}' > /dev/null
-"$p" edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
+apply_edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
   {"op":"pattern","pattern":{"layer":"bass","start":0,"end":32,"step":2,"key":45,"vel":90}},
   {"op":"pattern","pattern":{"layer":"lead","start":8,"end":32,"step":0.5,"chord":[69,72,76],"order":"up","rhythm":"X.xx.x.x","vel":76}},
   {"op":"pattern","pattern":{"layer":"kick","start":0,"end":32,"step":1,"key":36,"rhythm":"X.xx","vel":96,"accent":112}},
@@ -342,8 +400,11 @@ shaped = next(l for l in donor["layers"] if l["id"] == "donor")
 ops = [{"op": "set", "layer": "pad", "param": "voice", "value": shaped["voice"]}]
 ops += [{"op": "set", "layer": "pad", "param": k, "value": shaped[k]} for k in ("tone", "space")]
 ops += [{"op": "set", "layer": "pad", "param": k, "value": v} for k, v in shaped["synth"].items()]
-print(json.dumps(ops))
-subprocess.run([p, "edit", f"{work}/take.json", json.dumps(ops)], check=True)
+score, request = f"{work}/take.json", json.dumps(ops)
+plan = json.loads(subprocess.check_output([p, "diff", score, request]))
+print(json.dumps(plan), flush=True)
+assert plan["changed"], plan
+subprocess.run([p, "edit", score, request, "--if-match", plan["revision"]], check=True)
 PY
 "$p" render "$work/take.json" "$work/after"
 for f in "$work"/before/stems/*.wav; do
@@ -377,14 +438,21 @@ set -eu
 p=phyzome
 work=$(mktemp -d)
 echo "$work"
+apply_edit() {
+  local plan rev
+  plan=$("$p" diff "$1" "$2") || return 1
+  printf '%s\n' "$plan" >&2
+  rev=$(python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["changed"]; print(r["revision"])' <<<"$plan") || return 1
+  "$p" edit "$1" "$2" --if-match "$rev"
+}
 "$p" new "$work/before.json" '{"title":"Slow sweep","bpm":108,"bars":4,"layers":[{"id":"chords","voice":"velvet"}]}' > /dev/null
-"$p" edit "$work/before.json" '[{"op":"insert","layer":"chords","note":{"beat":0,"len":16,"key":55,"vel":72}},
+apply_edit "$work/before.json" '[{"op":"insert","layer":"chords","note":{"beat":0,"len":16,"key":55,"vel":72}},
   {"op":"insert","layer":"chords","note":{"beat":0,"len":16,"key":59,"vel":66}},
   {"op":"insert","layer":"chords","note":{"beat":0,"len":16,"key":62,"vel":66}},
   {"op":"insert","layer":"chords","note":{"beat":0,"len":16,"key":67,"vel":62}}]' > /dev/null
 "$p" inspect "$work/before.json"
 cp "$work/before.json" "$work/take.json"
-"$p" edit "$work/take.json" '{"op":"set","layer":"chords","param":"lfo_hz","value":0.05}'
+apply_edit "$work/take.json" '{"op":"set","layer":"chords","param":"lfo_hz","value":0.05}'
 "$p" inspect "$work/take.json"
 "$p" undo "$work/take.json"
 cmp "$work/before.json" "$work/take.json"
@@ -413,15 +481,22 @@ p=phyzome
 work=$(mktemp -d)
 echo "$work"
 take="$work/take.json"
+apply_edit() {
+  local plan rev
+  plan=$("$p" diff "$1" "$2") || return 1
+  printf '%s\n' "$plan" >&2
+  rev=$(python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["changed"]; print(r["revision"])' <<<"$plan") || return 1
+  "$p" edit "$1" "$2" --if-match "$rev"
+}
 "$p" new "$take" '{"title":"Eight bars","bpm":96,"bars":8,"layers":[{"id":"pad","voice":"pad"},{"id":"bass","voice":"round"},{"id":"lead","voice":"pluck"},{"id":"kick","voice":"thump"},{"id":"snare","voice":"rim"},{"id":"hat","voice":"tick"}]}' > /dev/null
-"$p" edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
+apply_edit "$take" '[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":32,"step":1,"chord":[57,60,64,67],"order":"up","vel":60}},
   {"op":"pattern","pattern":{"layer":"bass","start":0,"end":32,"step":2,"key":45,"vel":90}},
   {"op":"pattern","pattern":{"layer":"lead","start":8,"end":32,"step":0.5,"chord":[69,72,76],"order":"up","rhythm":"X.xx.x.x","vel":76}},
   {"op":"pattern","pattern":{"layer":"kick","start":0,"end":32,"step":1,"key":36,"rhythm":"X.xx","vel":96,"accent":112}},
   {"op":"pattern","pattern":{"layer":"snare","start":1,"end":32,"step":2,"key":38,"vel":90}},
   {"op":"pattern","pattern":{"layer":"hat","start":0,"end":32,"step":0.5,"key":44,"rhythm":".x","vel":60}}]' > /dev/null
 "$p" render "$work/take.json" "$work/before"
-"$p" edit "$work/take.json" '[{"op":"set","layer":"snare","param":"noise","value":0.07},
+apply_edit "$work/take.json" '[{"op":"set","layer":"snare","param":"noise","value":0.07},
   {"op":"set","layer":"snare","param":"tone","value":0.31},
   {"op":"set","layer":"hat","param":"noise","value":0},
   {"op":"set","layer":"hat","param":"tone","value":0.26}]'
@@ -453,16 +528,17 @@ only on `poly`, `round` and `velvet`. Drum `set` and synth `performance` have
 different `decay_ms` ranges. `voices` lists where a control can be adjusted,
 not a guarantee that it will be audible in the current patch.
 
-- Use inclusive `min`/`max` in `unit`, or the exact JSON `choices`. `off`
-  is an additional legal value. `scale` (`linear`, `log`, `choice`) describes
-  display, not interpolation. Keep off values outside a logarithmic slider.
+- Use inclusive `min`/`max` in `unit`, exact JSON `choices`, or a `reference`
+  resolved against the score. `off` is an additional legal value. `scale`
+  (`linear`, `log`, `choice`, `reference`) describes display, not interpolation.
+  Keep off values outside a logarithmic slider. `required` means no default.
 - `default` is a constant, a map keyed by voice for new layers and patches,
   or a source. `layer.voice` means keep the required current voice. A missing
   lane falls back to its named layer, synth or drum field, a constant, or
   `voice-derived` filtering. Empty clip curves use the named clip scalar.
-  Clip scalars are clip placement/playback fields, not synth or curve
-  controls; see `schema edit` for their bounds. Gesture `position` uses
-  the point's `value` field.
+  Clip `gain`, `speed`, `pitch`, `stretch`, `fade_in`, `fade_out` and boolean
+  `reverse` go on the added clip or in a clip `change` with `action:"set"`,
+  not a layer `set`. Each fade is at most the clip's playback duration in seconds.
 - For `set` and `lane`, use `id` as `param`. Gesture `position` is required
   on each point; its links use lane ids, voices and ranges. `automation`
   replaces CC1 directly. Clip curves use `id` as the field and `at` in
@@ -474,10 +550,30 @@ not a guarantee that it will be audible in the current patch.
   `max_writers_per_layer` counts lanes and gesture links together for
   that target. When changing voice, `requires_compatible` lists retained
   layer fields that must still validate; remove incompatible writers first.
+- `duck.layer` is a required reference in `settings.layer` to a different
+  existing layer, sampled before ducking. Duck settings replace the existing
+  duck as one object; the outer `layer` is the target. Tempo rows
+  have `scope:"score"` and `voices:[]`: the `tempo` op replaces the base
+  `bpm` and entire `tempo_map`, not a layer. Beat positions strictly increase,
+  a point at zero must match base `bpm`, and a `ramp` needs a successor. A tempo map
+  must keep total score duration within 120 seconds.
 - Check `phyzome schema edit` for request shapes and additional constraints.
   Wrong types, unknown targets, unsupported settings, duplicate writers and
   out-of-range values fail without committing the batch. `undo FILE` reverses
   a committed batch. Discovery itself creates no history.
+
+Concrete one-line edits (pass the same JSON argument to `diff` and guarded `edit`; use an
+existing distinct source layer for duck, and choose tempo values consistent
+with the score's length):
+
+```jsonl
+{"op":"duck","layer":"pad","settings":{"layer":"kick","drop_db":9,"attack_ms":8,"release_ms":250}}
+{"op":"tempo","bpm":96,"tempo_map":[{"beat":0,"bpm":96,"curve":"ramp"},{"beat":8,"bpm":120}]}
+```
+
+For a synthetic duck exercise, create `pad` and `kick` layers, put notes on
+`kick`, then preflight and apply the duck edit above to `pad`. The tempo edit uses a ramp
+from the new base tempo at beat zero to 120 BPM at beat eight.
 
 ## Interface
 
@@ -494,7 +590,7 @@ not a guarantee that it will be audible in the current patch.
 | `params` | Native targets, voices, units, ranges, defaults, scales, scopes, curves and static settings. `phyzome guide voices`, `guide synths`, `guide motion`. |
 | `musician` | What the editing and checking commands do, with an example request for each: memory (sections, motifs, locks), patterns, recipes, `diagnose`, `suggest`, `preview`, audition, timing and delivery. |
 | `schema [NAME]` | JSON Schema (2020-12) for the project format and every command's JSON input, with the limits, the rules beyond the schema and worked examples; `NAME` is one of the `names` it lists. See [start from nothing](docs/new.md). |
-| `recipes [JSON]` | List the recipes, or with `{"id",…}` print one recipe's edit ops for a layer and a span (review them with `diff`, apply with `edit`). `phyzome guide recipes`. |
+| `recipes [JSON]` | List the recipes, or with `{"id",…}` print one recipe's edit ops for a layer and a span (review them with `diff`, apply with `edit --if-match`). `phyzome guide recipes`. |
 | `diagnose FILE [MIX.wav]` | Read the score in four-second windows (starts, held notes, gaps, harmony), and with the print's `mix.wav` or a stem also its levels, five frequency bands, stereo and loudness; `review` flags what may need a look. `phyzome guide diagnose`, `guide measure`. |
 | `suggest FILE JSON` | Compare the notes a layer holds at two beat positions and propose a voicing for the second that keeps common tones, or `no_change`. `phyzome guide harmony`. |
 | `preview FILE OUT.wav JSON` | Write a **new** WAV of a short window (0.1–16 s, 1–8 loops) of one `poly`, `round` or `velvet` layer over the cached backing, with scripted tone and gain changes that never touch the score. `phyzome schema preview`. |
@@ -524,7 +620,7 @@ not a guarantee that it will be audible in the current patch.
 | `fit JSON` | Propose tempos and bar grids that put markers given in seconds on grid lines, or name the ones that miss. Reads no project. See [timing and delivery](docs/delivery.md). |
 | `fit FILE JSON` | Check a score against the same request: length, each marker (on the grid or on a note start) and the loudness of the file `deliver` would write. A failed check exits 0 with `"pass":false`. |
 | `cues FILE [JSON]` | Sections, bars, beats and every note start in beats, seconds and 48 kHz frames, on the score's tempo map if it has one (then also listed as `tempo_map`). A request must give `beats_per_bar` (1–16), as in `{"beats_per_bar":3}`. Add `"export":{}`, optionally with `seek_frame` and a signed `offset_frames`, for version-1 `note` and `clip` events in frames with the project `revision` ([export events](docs/delivery.md#export-events-for-a-playback-client)). With a [video reference](docs/delivery.md#video-reference), also `video` and `video_ms` on each position (null where negative). |
-| `deliver FILE OUT.wav JSON` | Write a **new** WAV of exactly `round(seconds × 48000)` frames of the print, with a fade instead of the fixed tail and optional gain to `target_lufs`. Refuses rather than clips, naming the layers with the highest peaks. Reports each marker's check under `markers` but never refuses for one. |
+| `deliver FILE OUT.wav JSON` | Write exactly `round(seconds × 48000)` frames. Exact positive linear `gain`, or unity unless `target_lufs` is requested. Enforces −1 dBTP by default, including at unity; linked limiter is opt-in. Re-delivers its verified unchanged output; foreign or legacy files require `"overwrite":true` on `deliver` only. Use a regular single-link file in a trusted directory without concurrent changes. |
 | `cache status` | Stem cache location, mode, entries, bytes in use, cap and engine identity. |
 | `cache clear` | Delete every stem cache entry. |
 | `midi FILE MIDI` | Write MIDI to a **new** file without rendering audio. |
@@ -534,7 +630,7 @@ not a guarantee that it will be audible in the current patch.
 
 Success exits 0 with one JSON object on stdout carrying `ok`, `command` and `version` (except `inspect FILE`, which prints exactly the project, and `skill`, `guide TOPIC` and `licences`, which print Markdown text). Errors exit 1 with `{"ok":false,"version":"…","error":"…"}` on stderr; [the contract](docs/contract.md) lists what holds: the promises made from 0.5.1 continue through every 0.6.x, and 0.6.0 removed, renamed and retyped nothing; the error names the field, where it is (`layers[2] (bass)`, `notes[4]`, `op 3 (insert)`) and what is allowed, as in `layers[2] (bass): synth.drive must be in 0..=1, got 1.4` ([error format](docs/new.md#errors)). Check exit status before reading results. Use UTF-8 arguments and an existing writable parent directory. No shell expansion occurs inside JSON. In programs, pass the serialized JSON as **one argument**, not interpolated shell code.
 
-For a guarded edit, compare `diff.revision` with the inspected revision and review each `path,before,after` in `changes`. This compares normalized scores, not audio. Pass that same revision to `edit` with `--if-match`. The CLI checks the exact file's BLAKE3 digest under the writer lock. A stale request changes nothing; reinspect and reconsider the selection rather than retrying with a new hash. Restoring the same bytes also restores their digest.
+The [preflight](#phyzome-command-reference) compares normalized scores, not audio. The `--if-match` guard checks the exact file's BLAKE3 digest under the writer lock. A stale request changes nothing. Restoring the same bytes also restores their digest.
 
 `edit`, `undo`, `redo`, `take restore` and `take mix` return `ok`, `command`, `changed` and the resulting `revision`. **Never undo `changed:false`**: no history entry was added and undo could remove an earlier edit. For a changed batch, one `undo` guarded by the receipt revision restores the previous file. A score change alone does not prove an audible change.
 
@@ -566,7 +662,13 @@ Use `inspect` to get exact layer IDs and zero-based note indexes. Each line belo
 {"op":"remove_layer","layer":"strings"}
 ```
 
-`levels FILE` reports each layer in score order, with its stored `gain`, `gain_db`, mute flag and cached `outline`. Each window starts at `start_frame` (`start_seconds`) and covers `frames` (`seconds`): one second except for a possible shorter last window, including the print tail. `peak` is the largest absolute sample across both channels after layer processing, automation and mute, **before** sidechain ducking, common trim or PCM rounding. This is not loudness or a final stem reading. `peak_dbfs` can exceed zero. Both dB fields use `20 log10(amplitude)` and `"silence"` for zero. A gain lane can override base gain. Use the returned `revision` with `edit --if-match` and `undo` as usual.
+`levels FILE` reports each layer in score order, with its stored `gain`, `gain_db`, mute flag and cached `outline`. Each window starts at `start_frame` (`start_seconds`) and covers `frames` (`seconds`): one second except for a possible shorter last window, including the print tail. `peak` is the largest absolute sample across both channels after layer processing, automation and mute, **before** sidechain ducking, common trim or PCM rounding. This is not loudness or a final stem reading. `peak_dbfs` can exceed zero. Both dB fields use `20 log10(amplitude)` and `"silence"` for zero. A gain lane can override base gain.
+
+For `set`, supply exactly one of `value` (absolute) or numeric `by` (relative, **only `gain_db` and `tone`**). Each step uses the layer's base value after earlier ops. Out-of-range results are refused, not clamped. Preview with `diff`, check `changes` and apply with `edit --if-match` using the preview revision.
+
+`{"op":"set","layer":"bass","param":"gain_db","by":3}` adds 3 dB: `gain × 10^(by/20)` takes 0.42 to about 0.593266 and leaves silence silent. In contrast, `value: 3` sets an absolute +3 dB. The maximum is about +6.02 dB (linear gain 2). For a small brightness increase, `{"op":"set","layer":"bass","param":"tone","by":0.05}` takes tone from 0.40 to 0.45. Audition the same passage; that's a starting point, not a universal audible step.
+
+To reach an exact endpoint, prefer `value`. Bounds apply to the parsed floating-point numbers before rounding the sum: for example, tone 0.8 plus 0.2 is just over 1 in binary and is refused. Use `{"op":"set","layer":"bass","param":"tone","value":1}` instead.
 
 `add_layer` appends an empty layer set up as `new` sets up a starting layer (only `id` and `voice` are required; see the [starting levels](docs/new.md#starting-levels-per-voice)). `remove_layer` refuses the only layer. `length` changes the score's length in beats; everything in the score must still fit. All three are refused under any lock. `schema edit` describes every op.
 
@@ -579,7 +681,11 @@ Use `inspect` to get exact layer IDs and zero-based note indexes. Each line belo
 - `lane` replaces or adds one target; `gesture` replaces or adds a named normalized curve with explicit `from,to` links, as in [Move a held chord](#move-a-held-chord). Only one writer per target per layer. Remove conflicts **before** adding replacements or switching to an incompatible voice. A lane overrides its static fallback until removed, holding both endpoints outward. Use `params[].scope`: `held` includes releases, `onset` latches on each drum strike, `mix` acts on the layer, `continuous` filters the layer's continuous noise (below). See `phyzome guide motion` and `phyzome params`.
 - `performance` replaces the whole object, not just the supplied fields. Omitted values reset to defaults. Nonzero glide requires mono legato. See `phyzome guide motion`. A rate with zero depth, EQ frequency with zero `eq_db`, or compressor threshold with zero `comp_mix` need not change audio.
 - `video` sets or replaces the [video reference](docs/delivery.md#video-reference); `clear_video` removes it. `cues` adds the signed offset to elapsed milliseconds. Neither operation opens media or changes audio.
-- `tempo` replaces the base BPM and optional [tempo map](docs/delivery.md) without moving notes in the score. For example, `{"op":"tempo","bpm":120,"tempo_map":[{"beat":4,"bpm":90}]}` steps down at beat four. Omit the map to restore constant tempo. Every intermediate state must validate; the first bad operation rejects the whole batch without saving. A no-op adds no undo step.
+- `tempo` replaces the base BPM and optional [tempo map](docs/delivery.md) without moving notes in the score. For example, `{"op":"tempo","bpm":120,"tempo_map":[{"beat":4,"bpm":90}]}` steps down at beat four. Omit the map to restore constant tempo.
+
+Every intermediate state must validate. For an ordinary, well-formed batch within limits, `diff` and `edit` report one diagnostic per failing operation in `error`, in input order (zero-based). Each operation sees successful predecessors but not changes from failed ones. Fix the whole batch and preview again: an earlier failure can cause later errors. Invalid JSON, unreadable numbers, batch limits and the standalone `harmony` rule can reject the request before individual checks. Any validation failure rejects the batch without saving. A no-op adds no undo step.
+
+Successful `diff` and `edit` may include `warnings` (strings with zero-based op indexes). They describe the final score, not intermediate states. A fixed value such as `tone` under a lane or gesture is saved but overridden. This check excludes `pan` and `lfo_hz`, whose fixed settings can still affect samples. A continuous bed without notes ignores `cutoff_hz` and `resonance`; use noise filters. Custom resonators bypass `tune_semitones`, `body` and `strike`; with noise off they also bypass `damping`, `decay_ms`, `tone` and CC1. A `poly` lane holding `fm_index` at or above 1 masks `tone`. Warnings are advisory, not an exhaustive test for audible changes.
 
 The remaining ops follow the same batch, guard and undo rules. `phyzome schema edit` gives every field and limit.
 
@@ -605,5 +711,7 @@ The importer rejects tempo changes, other meters, SMPTE timing, type 2 sequences
 
 - Work on a copy. Use regular files, not symlinks or hard links. PHYZOME locks the output parent against other PHYZOME writers; retry after a busy writer finishes. Use a trusted local directory, not one being changed concurrently by external tools.
 - A `watch` poll and every `transport` call, `prepare` included, take the same exclusive, non-blocking lock as a writer, on the project's folder, not the file. So polls and writers on any project in that folder can refuse each other, and each other's polls: exit 1 with `cannot lock output parent`, and nothing is written. Retry; a `transport` call retries with the same token.
-- Saves use same-directory temporary files and atomic renames. The hidden `.<filename>.phyzome-undo` keeps up to 16 prior snapshots within 16 MiB (journal format version 1). `.<filename>.phyzome-redo` keeps what `undo` left (16 snapshots and 24 MiB, never trimmed: [takes](docs/takes.md#limits-nothing-is-dropped)) and `.<filename>.phyzome-takes/` holds named takes. Keep all three with the file. An interruption between renames can be reconciled on the next edit/undo. If the log does not match, preserve both files, inspect the current project and continue from a **new filename**; don't overwrite the log. After an I/O or sync failure inspect before retrying.
-- Render to a new directory. Only a complete previous PHYZOME export matching `.phyzome-export` can be replaced, using Linux atomic rename/exchange. Added files, altered stems or a missing manifest block replacement. Choose a new output path; don't delete user work to bypass the check. If interrupted, inspect any adjacent `.phyzome-stage-*` alongside the destination before cleanup.
+- Saves stage data in the same directory. Replacing a project still uses atomic rename. The hidden `.<filename>.phyzome-undo` keeps up to 16 prior snapshots within 16 MiB (journal format version 1). `.<filename>.phyzome-redo` keeps what `undo` left (16 snapshots and 24 MiB, never trimmed: [takes](docs/takes.md#limits-nothing-is-dropped)) and `.<filename>.phyzome-takes/` holds named takes. Keep all three with the file. An interruption between renames can be reconciled on the next edit/undo. If the log does not match, preserve both files, inspect the current project and continue from a **new filename**; don't overwrite the log. After an I/O or sync failure inspect before retrying.
+- On drives without exclusive rename (such as some exFAT or FAT volumes), a **new** file or directory can become visible before it is complete. PHYZOME still claims the name exclusively. Wait for success before reading it or disconnecting the drive. After interruption, preserve and inspect the result, including any new history, watch or take files. Retry with a fresh name rather than overwriting partial output. For atomic publication of new files, work on a filesystem that supports it, such as APFS.
+- On macOS, keep `._NAME` available for the drive's metadata when creating `NAME`. If a companion already exists by itself, choose another output name. Don't modify the directory with other programs during publication.
+- Render to a new directory. Only a complete previous PHYZOME export matching `.phyzome-export` can be replaced, and only where atomic directory exchange works. Added files (including hidden metadata), altered stems or a missing manifest block replacement. Choose a new output path; don't delete user work to bypass the check. If interrupted, inspect any adjacent `.phyzome-stage-*` alongside the destination before cleanup.

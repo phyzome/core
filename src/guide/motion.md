@@ -2,7 +2,7 @@
 
 Sound that changes over time: CC1, lanes, gestures, the LFO and how notes connect.
 
-CC1, lanes and gestures interpolate in elapsed time between beat positions.
+CC1, lanes and gestures interpolate in elapsed time between beat positions. In `phyzome params`, `tempo` rows describe score-wide `tempo_map` points.
 
 ## CC1: the `automation` lane
 
@@ -14,7 +14,7 @@ What CC1 does depends on the voice: on the synths it brightens the filter (and o
 
 ## Lanes: one control, in its own units
 
-A `lane` sets one control from `phyzome params` in its own units. One point gives a fixed value. Each control allows one writer per layer. A lane overrides the static value throughout, extending its endpoints outward. Write the return explicitly.
+A `lane` uses a `lane` row's units. One point fixes the value. One writer per control per layer. Lanes override static values, holding endpoints outward. Write returns explicitly.
 
 `{"op":"lane","layer":"pad","lane":{"param":"cutoff_hz","points":[{"beat":0,"value":800},{"beat":8,"value":2400,"curve":"smooth"},{"beat":16,"value":1200}]}}`
 

@@ -9,11 +9,17 @@ use super::{Excerpt, RATE, Stems, grid, print_range, write_wav};
 use crate::{
     loudness::{self, Reading},
     model::{self, Project},
-    store,
+    render, store,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, io::Write, ops::Range, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Write,
+    ops::Range,
+    path::Path,
+};
 
 /// Compared with `schema audition` by this module's tests.
 const MAX_REQUEST: usize = 64 << 10;
@@ -348,9 +354,8 @@ fn compare(file: &Path, out: &Path, req: &Request, names: &[String]) -> Result<V
 }
 
 /// Match and meter the actual excerpts, then pad only the shorter tail.
-/// Stage both outputs together so even a late failure cannot expose half a pair.
+/// Stage both outputs together before publication.
 fn write_pair(path: &Path, halves: &mut [Half], reports: &mut [Value]) -> Result<usize, String> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
     let out = store::Output::lock(path)?;
     out.fresh()?;
     let stage = tempfile::Builder::new()
@@ -358,20 +363,29 @@ fn write_pair(path: &Path, halves: &mut [Half], reports: &mut [Value]) -> Result
         .tempdir_in(&out.parent)
         .map_err(|e| e.to_string())?;
     let frames = halves[0].plan.frames.len().max(halves[1].plan.frames.len());
+    let mut files = BTreeMap::new();
     for ((half, report), file) in halves.iter_mut().zip(reports).zip(["A.wav", "B.wav"]) {
         let words = &mut half.excerpt.words;
         report["padding_frames"] = json!(frames - words.len());
         words.resize(frames, [0; 2]);
         let mut bytes = Vec::with_capacity(44 + frames * 6);
         write_wav(&mut bytes, words).map_err(|e| e.to_string())?;
-        store::create_export(&stage.path().join(file), &bytes)?;
+        render::write_new(&stage.path().join(file), &bytes)?;
+        let hash = blake3::hash(&bytes).to_hex().to_string();
         report["file"] = json!(file);
-        report["render_id"] = json!(blake3::hash(&bytes).to_hex().as_str());
+        report["render_id"] = json!(&hash);
+        files.insert(file.to_owned(), hash);
     }
-    renameat_with(CWD, stage.path(), CWD, &out.path, RenameFlags::NOREPLACE)
+    render::clean_stage(stage.path(), &["A.wav", "B.wav"])?;
+    for (name, hash) in &files {
+        if render::export_hash(stage.path(), name, false)? != *hash {
+            return Err("staged audition changed".into());
+        }
+    }
+    File::open(stage.path())
+        .and_then(|dir| dir.sync_all())
         .map_err(|e| e.to_string())?;
-    let _ = stage.keep();
-    out.sync()?;
+    render::publish_fresh(stage, &out, &files, None)?;
     Ok(frames)
 }
 

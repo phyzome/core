@@ -59,6 +59,11 @@ impl Env {
         fs::create_dir_all(&bin_dir).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(BIN, bin_dir.join("phyzome")).unwrap();
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(home.join(".local/bin")).unwrap();
+            std::os::unix::fs::symlink(BIN, home.join(".local/bin/phyzome")).unwrap();
+        }
         Env {
             home,
             cache,
@@ -451,7 +456,7 @@ impl Catalog {
             &[
                 "diff",
                 "t.json",
-                r#"{"op":"set","layer":"pad","param":"tone","value":0.3}"#,
+                r#"[{"op":"lane","layer":"pad","lane":{"param":"tone","points":[{"beat":0,"value":0.4}]}},{"op":"set","layer":"pad","param":"tone","value":0.3}]"#,
             ],
         );
         ok(self, &["inspect", "t.json", "--revision"]);
@@ -862,7 +867,7 @@ impl Checker<'_> {
             .lines()
             .map(|l| {
                 let cmd = words(l.trim_start_matches("! "));
-                let skip = cmd.first().is_some_and(|w| w == "phyzome")
+                let skip = cmd.first().is_some_and(|w| w == "phyzome" || w == "\"$p\"")
                     && (Self::rendering(&cmd[1..]) || cmd.iter().any(|w| w.ends_with(".wav")));
                 if skip && !self.render {
                     self.t.examples_skipped += 1;
@@ -1004,7 +1009,7 @@ impl Checker<'_> {
             self.t.commands_checked += 1;
             return;
         }
-        if span.starts_with("phyzome ") {
+        if span.starts_with("phyzome ") || doc == "skill" && span.starts_with("\"$p\" ") {
             return self.command_span(doc, dir, span);
         }
         let first = span.split(' ').next().unwrap_or("");
@@ -1219,8 +1224,13 @@ fn the_guidance_names_only_what_the_binary_has_and_its_examples_run() {
             copy_tree(&base, &d);
             d
         };
-        for b in &blocks {
-            ck.run_block(name, &dir, b);
+        if name == "skill" {
+            // The card defines the executable and guarded edit helper for later blocks.
+            ck.run_block(name, &dir, &blocks.join("\n"));
+        } else {
+            for b in &blocks {
+                ck.run_block(name, &dir, b);
+            }
         }
         if name == "skill" {
             // Topics start from the skill's result, without its audio.
@@ -1264,6 +1274,154 @@ fn the_guidance_names_only_what_the_binary_has_and_its_examples_run() {
         t.failures.join("\n")
     );
     assert!(t.ranges >= 40 && t.names >= 200, "too few checks: {report}");
+}
+
+#[test]
+fn r4_first_screen_runs_without_phyzome_on_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let env = Env::new(dir);
+    let text = String::from_utf8(env.phyzome(dir, &["skill"]).stdout).unwrap();
+    let body = text.split_once("\n---\n").unwrap().1.trim_start();
+    assert!(
+        body.starts_with("# PHYZOME — quick start"),
+        "missing first-screen card"
+    );
+    let (card, rest) = body.split_once("## Ground rules").unwrap();
+    assert!(card.lines().count() <= 20 && rest.contains("## 6."));
+    assert!(card.lines().all(|line| line.chars().count() <= 100));
+    let script = card
+        .split_once("```sh\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    for required in [" new ", " diff ", " edit ", "--if-match", " deliver "] {
+        assert!(script.contains(required), "{required}");
+    }
+    let tools = dir.join("tools");
+    fs::create_dir(&tools).unwrap();
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|path| path.join("python3"))
+        .find(|p| p.is_file())
+        .expect("the quick start requires Python 3");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(python.canonicalize().unwrap(), tools.join("python3")).unwrap();
+    let out = env
+        .cmd("/bin/sh", dir)
+        .env("PATH", &tools)
+        .args([
+            "-ec",
+            &format!("if command -v phyzome; then exit 90; fi\n{script}"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let replies: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [new, diff, edit, delivery] = replies.as_slice() else {
+        panic!("{replies:?}")
+    };
+    assert_eq!(new["frames"], 480000);
+    assert_eq!(diff["command"], "diff");
+    assert_eq!(diff["revision"], new["revision"]);
+    assert_eq!(edit["changed"], true);
+    assert_eq!(delivery["command"], "deliver");
+    assert_eq!(delivery["frames"], 480000);
+    let wav = fs::read(dir.join("ten.wav")).unwrap();
+    assert_eq!(wav.len(), 44 + 480000 * 6);
+    assert!(wav[44..].iter().any(|&v| v != 0));
+
+    // Race the published helper, not a separate hand-written guarded edit.
+    let setup = script.split_once("\"$p\" new ").unwrap().0;
+    let race = r#"
+real=$p
+intervene() {
+  "$real" "$@" || return 1
+  if [ "$1" = diff ]; then
+    "$real" edit ten.json '{"op":"set","layer":"a","param":"gain","value":0.2}' >/dev/null
+  fi
+}
+p=intervene
+change ten.json '{"op":"set","layer":"a","param":"gain","value":0.3}'
+"#;
+    let refused = env
+        .cmd("/bin/sh", dir)
+        .env("PATH", &tools)
+        .args(["-ec", &format!("{setup}\n{race}")])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("stale revision"));
+    assert_eq!(
+        env.json(dir, &["inspect", "ten.json"])["layers"][0]["gain"],
+        0.2
+    );
+    let saved = fs::read(dir.join("ten.json")).unwrap();
+    for (invalid, reason) in [
+        (r#"{"ops":[]}"#, "missing field `op`"),
+        (
+            r#"{"op":"pattern","pattern":{"layer":"a","start":0,"end":4,"step":1,"key":60,"chord":[60,64]}}"#,
+            "exactly one",
+        ),
+    ] {
+        let bad = env.phyzome(dir, &["diff", "ten.json", invalid]);
+        assert_eq!(bad.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&bad.stderr).contains(reason));
+        assert_eq!(fs::read(dir.join("ten.json")).unwrap(), saved);
+    }
+}
+
+#[test]
+fn r4_compose_and_edit_rules() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = Env::new(temp.path());
+    let text = String::from_utf8(env.phyzome(temp.path(), &["skill"]).stdout).unwrap();
+    let compose = text.split_once("## 2.").unwrap().0;
+    for rule in [
+        "beats = seconds × bpm / 60",
+        "tempo map",
+        "$HOME/.local/bin/phyzome",
+        "\"$(cat ops.json)\"",
+        "string",
+        "envelope",
+        "decay_ms",
+        "exactly one",
+        "`key`",
+        "`chord`",
+        "`held`",
+        "pitch_bend",
+        "take1/mix.wav",
+        "not the delivered",
+    ] {
+        assert!(compose.contains(rule), "compose missing {rule}");
+    }
+    for rule in [
+        "gain_db",
+        "absolute",
+        "6.02",
+        "0.40",
+        "0.45",
+        "silence",
+        "before",
+        r#""param":"gain_db","by":3"#,
+        r#""param":"tone","by":0.05"#,
+        "0.593266",
+        "refused",
+        "--if-match",
+    ] {
+        assert!(text.contains(rule), "skill missing {rule}");
+    }
+    let commands = include_str!("../COMMANDS.md");
+    assert!(commands.contains("Preflight every edit"));
 }
 
 #[test]

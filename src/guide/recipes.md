@@ -20,14 +20,14 @@ Ready-made edit batches for common moves: what each one writes and how to use it
 
 1. Find it: `phyzome recipes '{"tags":["arp"]}'`, or by `kind`, `role`, `character`.
 2. Ask for it adapted: `id`, then `layer`, `start`, `end` and the `values` you want to change. Missing values keep their defaults.
-3. `diff` the ops on a copy. Check what they replace: a lane or gesture on the same control is replaced, and a voice change resets the patch.
-4. `edit` with `--if-match` and the diff's `revision`. One undo removes the whole batch.
+3. Preview the ops with `phyzome diff FILE JSON` on a copy. Check each `before` and after, including what a lane or gesture on the same control replaces and whether a voice change resets the patch.
+4. Apply with `phyzome edit FILE JSON --if-match REVISION`, using the diff's `revision`. One undo removes the whole batch.
 
 The gestures hold their end values outward: match `from` to the layer's current value so nothing jumps.
 
 ## `gain_ranges`
 
-It needs the tempo and the layer's current `gain` (from `inspect`), because it reads no project:
+It reads no project. Supply the tempo and the layer's current linear `gain`. Use `inspect` or read `before` at the gain path in a proposed change from `diff`. A no-op has no such row. Preview the final ops again before applying:
 
 `phyzome recipes '{"id":"gain_ranges","layer":"pad","bpm":96,"ranges":[{"start":4,"end":9.5}],"values":{"gain":0.5,"depth_db":-9}}'`
 

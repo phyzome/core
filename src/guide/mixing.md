@@ -2,7 +2,7 @@
 
 Balance levels, placement and inserts.
 
-Each layer prints its own stem; the mix is the exact sum of the stems. There is no master bus, master compressor or limiter.
+The rendered mix sums all stems. Optional limiting is for delivery only.
 
 ## The signal path of one layer
 
@@ -14,12 +14,16 @@ Each layer prints its own stem; the mix is the exact sum of the stems. There is 
 
 ## Levels
 
-`phyzome levels FILE` reports isolated peaks and base gain. Set dB with `{"op":"set","layer":"pad","param":"gain_db","value":-6}` or use "silence".
+`phyzome levels FILE` reports isolated peaks and base gain. For `set`, use exactly one of `value` (absolute) or numeric `by` (relative, only for `gain_db` and `tone`).
+
+`{"op":"set","layer":"bass","param":"gain_db","by":3}` adds three decibels: `gain 0.42` becomes about `gain 0.593266`. Silence stays silent. `{"op":"set","layer":"bass","param":"gain_db","value":3}` replaces the level. Maximum: about +6.02 dB. Use "silence" for zero.
+
+`{"op":"set","layer":"bass","param":"tone","by":0.05}` takes `tone 0.40` to `tone 0.45`. Stay within `tone 0–1`. Out-of-range results are refused, not clamped. Preview with `phyzome diff FILE JSON`, check `before` and use `--if-match`.
 
 - `gain` is linear: `gain 1` is the voice's own level, `gain 0.5` about six decibels lower. It scales the whole stem, echoes included.
 - `new` and `add_layer` use tested starting levels.
-- Balance by turning parts down. If any stem or the mix would pass the renderer's peak limit, every stem is lowered by one common trim: raising one layer can then make all the others quieter. `render`'s response gives it as `common_trim_db` (zero when no trim was needed), each stem's sample peak as `stems[].peak_dbfs`, and with a trim `loudest_before_trim`: the stems that set it, to turn down.
-- Loudness of the finished file is `deliver`'s job, not the layer gains' (`phyzome guide delivery`).
+- Turn parts down: one loud stem or mix can trigger common trim across every stem. Check `render`'s `common_trim_db`, `stems[].peak_dbfs` and, when trimmed, `loudest_before_trim`.
+- Finish with `deliver` (`phyzome guide delivery`).
 
 ## Placement
 

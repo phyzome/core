@@ -42,21 +42,52 @@ pub(crate) fn explain(name: &str, input: &str, error: &serde_json::Error) -> Str
         return serde_text;
     };
     let scan = Scan::new(input);
-    let at = scan.locate(offset(input, error.line(), error.column()));
     let edit = name == "edit";
+    let walk = Walk {
+        defs: schema.get("$defs").and_then(Value::as_object),
+        order: &scan,
+    };
+    let findings = walk.all(&schema, &value, edit);
+    describe(input, error, &value, &scan, edit, &findings, 0..input.len())
+}
+
+fn describe(
+    input: &str,
+    error: &serde_json::Error,
+    value: &Value,
+    scan: &Scan,
+    edit: bool,
+    findings: &[Finding],
+    span: std::ops::Range<usize>,
+) -> String {
+    // Tagged enum errors from serde's buffered content can have no
+    // position. In a batch locate these at the end of the offending op.
+    let mut serde_text = error.to_string();
+    let (mut line, mut column) = (error.line(), error.column());
+    if span.start > 0 {
+        let pos = if line == 0 {
+            span.end - 1
+        } else {
+            let suffix = format!(" at line {line} column {column}");
+            if serde_text.ends_with(&suffix) {
+                serde_text.truncate(serde_text.len() - suffix.len());
+            }
+            span.start + offset(&input[span.clone()], line, column)
+        };
+        let previous = &input.as_bytes()[..pos];
+        line = 1 + previous.iter().filter(|&&b| b == b'\n').count();
+        column = previous.iter().rev().take_while(|&&b| b != b'\n').count() + 1;
+        serde_text.push_str(&format!(" at line {line} column {column}"));
+    }
+    let at = scan.locate(offset(input, line, column));
     let duplicate = scan
         .duplicates
         .iter()
         .find(|d| d.start <= at.offset && at.offset <= d.end);
     if serde_text.starts_with("duplicate field") || duplicate.is_some() {
         let parent = duplicate.map_or(at.parent.as_str(), |d| d.parent.as_str());
-        return format!("{}{serde_text}", prefix(&segs_for(parent, &value, edit)));
+        return format!("{}{serde_text}", prefix(&segs_for(parent, value, edit)));
     }
-    let walk = Walk {
-        defs: schema.get("$defs").and_then(Value::as_object),
-        order: &scan,
-    };
-    let findings = walk.all(&schema, &value, edit);
     let inside =
         |f: &&Finding| at.pointer.is_empty() || f.pointer.starts_with(&format!("{}/", at.pointer));
     let tied = findings
@@ -66,15 +97,55 @@ pub(crate) fn explain(name: &str, input: &str, error: &serde_json::Error) -> Str
         .or_else(|| findings.iter().filter(inside).find(|f| f.shape))
         .or_else(|| findings.iter().find(inside));
     match (tied, findings.first()) {
-        (Some(f), _) => format!(
-            "{} (at line {}, column {})",
-            f.text,
-            error.line(),
-            error.column()
-        ),
+        (Some(f), _) => format!("{} (at line {}, column {})", f.text, line, column),
         (None, Some(f)) => format!("{serde_text}; also: {}", f.text),
         (None, None) => serde_text,
     }
+}
+
+/// Recovery only after typed batch decoding failed. Keep each original JSON
+/// slice (including duplicate keys) and map its coordinates back to the batch.
+pub(crate) fn recover_batch(input: &str) -> Result<Vec<Result<crate::edit::Edit, String>>, String> {
+    let value: Value =
+        serde_json::from_str(input).map_err(|e| format!("invalid edit: {}", syntax(input, &e)))?;
+    let items = value.as_array().expect("batch starts with [");
+    crate::edit::check_count(items.len())?;
+    let scan = Scan::new(input);
+    let schema = super::of("edit").expect("edit schema");
+    let walk = Walk {
+        defs: schema.get("$defs").and_then(Value::as_object),
+        order: &scan,
+    };
+    let root = walk.resolve(&schema["oneOf"][0]);
+    let mut result = Vec::with_capacity(items.len());
+    for span in scan
+        .spans
+        .iter()
+        .filter(|s| !s.key && s.pointer.matches('/').count() == 1)
+    {
+        let i = result.len();
+        let op = serde_json::from_str(&input[span.start..=span.end]).map_err(|e| {
+            let mut findings = vec![];
+            let mut path = vec![Seg::Op(i, label(&items[i], "op"), true)];
+            walk.walk(root, &items[i], &mut path, &mut findings);
+            let text = describe(
+                input,
+                &e,
+                &value,
+                &scan,
+                true,
+                &findings,
+                span.start..span.end + 1,
+            );
+            if text.starts_with(&format!("op {i}")) {
+                format!("invalid edit: {text}")
+            } else {
+                format!("invalid edit: op {i}: {text}")
+            }
+        });
+        result.push(op);
+    }
+    Ok(result)
 }
 
 /// A JSON syntax error, in words: what the parser expected at that point and

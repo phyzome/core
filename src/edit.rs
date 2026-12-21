@@ -6,10 +6,35 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 mod clip_edit;
+mod warnings;
 
 /// Most edits in one batch, and the largest edit argument.
 pub(crate) const MAX_EDITS: usize = 256;
 pub(crate) const MAX_INPUT: usize = 128 * 1024;
+
+#[test]
+fn batch_locations_follow_original_multiline_input() {
+    let input = "[{\"op\":\"tempo\",\"bpm\":-1},\n {\"op\":\"tempo\",\"bpm\":\"fast\"},\n {\"op\":\"tempo\"}]";
+    let err = apply(&crate::testing::ensemble(), input).unwrap_err();
+    let lines = err.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 3, "{err}");
+    assert!(lines[0].starts_with("op 0 (tempo):"), "{err}");
+    assert!(
+        lines[1].contains("op 1 (tempo): bpm must be a number"),
+        "{err}"
+    );
+    assert!(lines[1].ends_with("(at line 2, column 28)"), "{err}");
+    assert!(
+        lines[2].contains("op 2 (tempo): missing field `bpm`"),
+        "{err}"
+    );
+    assert!(lines[2].ends_with("(at line 3, column 15)"), "{err}");
+}
+
+// Missing fields default to None; a supplied null must still count as present.
+fn present_value<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(de).map(Some)
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -56,7 +81,10 @@ pub(crate) enum Edit {
     Set {
         layer: String,
         param: String,
-        value: serde_json::Value,
+        #[serde(default, deserialize_with = "present_value")]
+        value: Option<Value>,
+        #[serde(default, deserialize_with = "present_value")]
+        by: Option<Value>,
     },
     Insert {
         layer: String,
@@ -205,6 +233,13 @@ impl Edit {
     }
 }
 
+pub(crate) fn check_count(count: usize) -> Result<(), String> {
+    if !(1..=MAX_EDITS).contains(&count) {
+        return Err(format!("expected 1..={MAX_EDITS} edits, got {count}"));
+    }
+    Ok(())
+}
+
 /// Work on a private snapshot. Indexes refer to the result of all preceding edits.
 pub fn apply(original: &Project, input: &str) -> Result<Project, String> {
     apply_at(original, input, None)
@@ -215,44 +250,65 @@ pub(crate) fn apply_at(
     input: &str,
     path: Option<&std::path::Path>,
 ) -> Result<Project, String> {
+    proposal(original, input, path).map(|(project, _)| project)
+}
+
+pub(crate) fn proposal(
+    original: &Project,
+    input: &str,
+    path: Option<&std::path::Path>,
+) -> Result<(Project, Vec<String>), String> {
     if input.len() > MAX_INPUT {
         return Err(format!(
             "edit exceeds 128 KiB ({MAX_INPUT} bytes), got {} bytes",
             input.len()
         ));
     }
-    let edits: Vec<Edit> = if input.trim_start().starts_with('[') {
-        serde_json::from_str(input)
+    let edits = if input.trim_start().starts_with('[') {
+        match serde_json::from_str::<Vec<Edit>>(input) {
+            Ok(ops) => ops.into_iter().map(Ok).collect(),
+            Err(_) => crate::schema::recover_batch(input)?,
+        }
     } else {
-        serde_json::from_str(input).map(|edit| vec![edit])
-    }
-    .map_err(|e| {
-        format!(
-            "invalid edit: {}",
-            crate::schema::explain("edit", input, &e)
-        )
-    })?;
-    if !(1..=MAX_EDITS).contains(&edits.len()) {
-        return Err(format!(
-            "expected 1..={MAX_EDITS} edits, got {}",
-            edits.len()
-        ));
-    }
+        vec![serde_json::from_str(input).map_err(|e| {
+            format!(
+                "invalid edit: {}",
+                crate::schema::explain("edit", input, &e)
+            )
+        })]
+    };
+    check_count(edits.len())?;
     let mut project = original.clone();
     // Bound detector work to one score-length clip per request. Resolve only
     // for this operation; ordinary diffs remain independent of audio storage.
-    if edits.iter().any(|op| matches!(op, Edit::Harmony(_))) {
+    if edits.iter().any(|op| matches!(op, Ok(Edit::Harmony(_)))) {
         if edits.len() != 1 {
             return Err("harmony must be a standalone edit".into());
         }
         crate::media::resolve(path.ok_or("harmony requires a project file")?, &mut project)?;
     }
-    for (i, edit) in edits.into_iter().enumerate() {
-        let name = edit.name();
-        edit.checked(&mut project)
-            .map_err(|e| format!("op {i} ({name}): {e}"))?;
+    let mut errors = vec![];
+    let mut changes = warnings::Changes::default();
+    for (i, op) in edits.into_iter().enumerate() {
+        let result = op.and_then(|edit| {
+            let name = edit.name();
+            let targets = warnings::targets(&edit);
+            let next = edit
+                .checked(&project)
+                .map_err(|e| format!("op {i} ({name}): {e}"))?;
+            changes.record(i, targets, &project, &next);
+            Ok(next)
+        });
+        match result {
+            Ok(next) => project = next,
+            Err(error) => errors.push(error),
+        }
     }
-    Ok(project)
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    let warnings = changes.finish(original, &project);
+    Ok((project, warnings))
 }
 
 /// Compare the normalized score only. A resized array is one replacement:
@@ -367,26 +423,71 @@ fn gain_from_db(value: &Value, current: f64) -> Result<f64, String> {
     Ok(gain)
 }
 
+fn relative_gain_db(current: f64, by: f64) -> Result<f64, String> {
+    if current == 0. || by == 0. {
+        return Ok(current);
+    }
+    let min_gain = f64::from_bits(1);
+    let (min_db, max_db) = gain_db_limits();
+    let current_db = 20. * current.log10();
+    let min = min_db - current_db;
+    let max = if current > 1. {
+        // Near 2, dividing first or subtracting two dB readings can lose
+        // most of the remaining headroom. Subtract in linear units instead.
+        20. * ((2. - current) / current).ln_1p() * std::f64::consts::LOG10_E
+    } else {
+        max_db - current_db
+    };
+    // Check before multiplying: subnormal rounding can hide an invalid result.
+    if !(min..=max).contains(&by) {
+        return Err(format!(
+            "by: gain_db expected a number in {min}..={max} for the current gain"
+        ));
+    }
+    if by == min {
+        return Ok(min_gain);
+    }
+    if by == max {
+        return Ok(2.);
+    }
+    let factor = 10_f64.powf(by / 20.);
+    let gain = if factor.is_normal() {
+        current * factor
+    } else {
+        // Avoid an unrepresentable multiplier (or one rounded as a subnormal).
+        // The checked delta is bounded, so each half has a normal multiplier.
+        let half = 10_f64.powf(by / 40.);
+        (current * half) * half
+    };
+    // A valid step just inside the cap can round outward in powf. Compute
+    // from the remaining headroom in that case, never clamp an invalid step.
+    let gain = if gain > 2. {
+        2. * 10_f64.powf((by - max) / 20.)
+    } else {
+        gain
+    };
+    if !(min_gain..=2.).contains(&gain) {
+        return Err("by: gain_db must leave a positive gain at most 2".into());
+    }
+    Ok(gain)
+}
+
 impl Edit {
-    fn checked(self, project: &mut Project) -> Result<(), String> {
-        let before = project
-            .memory
-            .as_ref()
-            .is_some_and(|m| !m.locks.is_empty())
-            .then(|| project.clone());
+    fn checked(self, before: &Project) -> Result<Project, String> {
+        // Even a failing op can mutate before validation or the lock check.
+        // Only publish successful snapshots to the rest of this batch.
+        let mut project = before.clone();
         let unlock = match &self {
             Self::Unlock { id } => Some(id.clone()),
             _ => None,
         };
-        self.apply_to(project)?;
+        self.apply_to(&mut project)?;
         if memory::empty(&project.memory) {
             project.memory = None;
         }
         project.validate()?;
-        if let Some(before) = before {
-            memory::check_locks(&before, project, unlock.as_deref())?;
-        }
-        Ok(())
+        memory::check_locks(before, &project, unlock.as_deref())?;
+        Ok(project)
     }
 
     fn apply_to(self, project: &mut Project) -> Result<(), String> {
@@ -433,10 +534,64 @@ impl Edit {
                 layer,
                 param,
                 value,
+                by,
             } => {
                 let layer = target(project, &layer)?;
-                let voice = layer.voice.clone();
                 let shown = model::clip(&param);
+                let value = match (value, by) {
+                    (Some(value), None) => value,
+                    (None, Some(by)) => {
+                        let delta = by.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                            format!(
+                                "by: {shown} expected a number, got {}",
+                                crate::schema::kind(&by)
+                            )
+                        })?;
+                        match param.as_str() {
+                            "gain_db" => layer.gain = relative_gain_db(layer.gain, delta)?,
+                            "tone" => {
+                                // A sum just outside the range can round to 1.
+                                // Subtract the larger operand for an exact
+                                // comparison near the upper limit.
+                                if layer.tone.min(delta) > 1. - layer.tone.max(delta) {
+                                    return Err("by: tone must stay in 0..=1".into());
+                                }
+                                if delta != 0. {
+                                    layer.tone += delta;
+                                }
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "by: relative set only supports param gain_db or tone, got {shown}"
+                                ));
+                            }
+                        }
+                        // Validation and lock checks are shared with absolute edits.
+                        return Ok(());
+                    }
+                    (Some(_), Some(_)) => {
+                        let expected = match param.as_str() {
+                            "tone" => "a number in 0..=1",
+                            "gain_db" => "a number in dB or \"silence\"",
+                            _ => {
+                                return Err(format!(
+                                    "param: {shown} requires `value` without `by`"
+                                ));
+                            }
+                        };
+                        return Err(format!(
+                            "{shown} requires exactly one of `value` ({expected}) or numeric `by`, not both"
+                        ));
+                    }
+                    (None, None) => {
+                        return Err(match param.as_str() {
+                            "gain_db" | "tone" => "missing field `value` or numeric `by`",
+                            _ => "missing field `value`",
+                        }
+                        .into());
+                    }
+                };
+                let voice = layer.voice.clone();
                 let got = &value;
                 let number = || {
                     value.as_f64().ok_or_else(|| {

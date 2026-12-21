@@ -4,25 +4,25 @@ Reading refusals, guarding edits, and recovering safely when something goes wron
 
 ## The error object
 
-A refused command writes nothing to stdout, exits 1, and writes one JSON object to stderr: `ok` false, `version`, and `error`. The text says where, what is wrong, and what is allowed. This edit is refused (a leading exclamation mark shows a command that fails):
+A refusal exits 1 with empty stdout and one JSON object on stderr: `ok` false, `version`, and `error`. A leading exclamation mark indicates expected failure:
 
 ```sh
 ! phyzome edit song.json '{"op":"set","layer":"bass","param":"drive","value":1.4}'
 ```
 
-Its error names the op and its place in the batch, the layer, the field with its allowed range, and the value. Fix that and run again; a further problem is reported then.
+Ordinary batches report each failing op (from zero). Later ops see only successful predecessors. Malformed JSON, unreadable numbers, limits and standalone `harmony` rules can stop the whole request first.
 
-An unreadable command line also gets `help` and `usage`.
-
-`phyzome schema NAME` shows what an input accepts, with worked `examples`.
+Successful `diff` and `edit` may include `warnings` for ineffective controls.
 
 ## Guarded edits
 
+Preflight every edit with `phyzome diff FILE JSON`. It checks without writing and reports the same validation errors as `edit` for ordinary invalid requests.
+
 1. `phyzome inspect FILE --revision` gives the project and its `revision`.
-2. `phyzome diff FILE JSON` previews an edit: `changes` lists each path with before and after, and `revision` is the file it was computed on.
+2. `phyzome diff FILE JSON` previews an edit: `changes` lists each path with `before` and after, and `revision` identifies the file it was computed on. A no-op has an empty `changes` array and no `before` row.
 3. `phyzome edit FILE JSON --if-match REVISION` applies it only if the file is still that revision.
 
-A stale revision means the file changed: inspect again and reconsider rather than retrying with the new hash. A batch is all or nothing: the first refused op rejects the whole batch and nothing is saved.
+Stale? Inspect and reconsider; never just refresh the hash. A refused op rejects the entire batch. Successful validation cannot guarantee a later save.
 
 ## Undo safely
 
@@ -49,7 +49,7 @@ If writing the response fails after the command succeeded, the error object has 
 | `unknown layer` | the id is not in this project | `phyzome inspect FILE` for the real ids |
 | a lock's id | an edit would change a protected part | ask before `unlock` |
 | `duplicate writer` | a lane or gesture already drives that control | remove it first, in the same batch |
-| `already exists` | an output file is already there; PHYZOME never overwrites one | choose a new name |
+| `already exists` | the command cannot replace this output as requested | choose a new name; see `phyzome guide delivery` for verified replacements |
 | `history from an earlier project` | a project was deleted by hand and its hidden undo, redo or takes files remain | choose another name, or remove the files the message names if that project is really gone |
 | `inside an export` | an output path inside a folder `render` wrote | write beside that folder, not in it |
 

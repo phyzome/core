@@ -24,7 +24,7 @@ Use `cues`, not base `frames_per_beat`. Beat-placed clips follow the map, with s
 
 ## Check: `fit FILE JSON`
 
-Check length, markers (`land`: `grid` or audible `note`) and, with `target_lufs`, predicted delivery loudness. Read `pass` and `checks`: failed checks still exit 0. A marker's nearest `note` may be quiet; `layers_at_marker` lists all layers starting notes there.
+Check length, markers (`land`: `grid` or audible `note`) and loudness. Read `pass` and `checks`: failed checks exit 0. A nearby `note` may be quiet; see `layers_at_marker`.
 
 ## Cue sheet: `cues FILE`
 
@@ -38,18 +38,14 @@ Check length, markers (`land`: `grid` or audible `note`) and, with `target_lufs`
 
 ## Finish: `deliver FILE OUT.wav JSON`
 
-`deliver` takes the same request and writes one WAV of exactly that length:
+Use the same request. Check `markers`: misses never stop delivery. See `phyzome guide endings` for `fade_seconds` (default one second).
 
-- the ending: a fade (`fade_seconds`, one second by default), a cut, the whole print, or padding (`phyzome guide endings`);
-- with `target_lufs`, one constant gain to that integrated loudness, found by measuring;
-- never above `ceiling_dbfs` (minus one by default with a target). If the target needs more, nothing is written and the error gives the loudest target that fits, measured, and the layers with the highest peaks: ask for that target, or lower one of those layers.
-- `markers` never stop a delivery: the response reports each under `markers`, checked as `fit FILE JSON` checks it. Read `pass` there, or run `fit FILE JSON` first.
+- Choose `target_lufs` for integrated loudness or reuse the exact positive linear `gain` to keep level after edits. Omit both for unity.
+- `ceiling_dbtp`: −1 by default even at unity (32× true peak). Separate `ceiling_dbfs`: −1 with a target, otherwise unset.
+- Set `limiter` to true for linked limiting before quantization. Check gain reduction and affected frames. Unattained targets still refuse; use the measured retry JSON when offered.
+- Repeat to replace verified unchanged output. Without a matching hidden receipt, replacing a regular file requires explicit `overwrite` on `deliver` only. Avoid concurrent changes.
 
 `phyzome deliver song.json final.wav '{"seconds":40,"target_lufs":-16}'`
-
-## Loudness
-
-The meter is integrated loudness by ITU-R BS.1770 (LUFS) with sample peak in dBFS, not true peak. PHYZOME sets no target. Finished PHYZOME pieces measured about −19 to −15.6 LUFS as rendered, a place to start; a client's or platform's own target comes first.
 
 ## Levels over time in seconds
 
@@ -57,6 +53,6 @@ To lower a layer over ranges given in seconds (under a voice-over, before a hit)
 
 ## What delivery does not do
 
-Delivery adds no true-peak processing, dither, limiter or compressor. For layer dynamics see `phyzome guide audio`. `fit` proves timing and loudness, not that the music suits its purpose: a person decides.
+No dither. For layer dynamics see `phyzome guide audio`. `fit` checks timing and loudness, not artistic suitability.
 
 Deeper: `phyzome guide endings`, `phyzome guide takes`; `phyzome schema fit`, `phyzome schema fit_file`, `phyzome schema deliver`, `phyzome schema cues`.

@@ -179,6 +179,7 @@ fn differences(committed: &Value, now: &Value, path: &str, out: &mut Vec<String>
 
 /// (usage form, arguments). Order matters: later ones use earlier files.
 fn invocations() -> Vec<(&'static str, Vec<String>)> {
+    let masked = r#"[{"op":"lane","layer":"pad","lane":{"param":"tone","points":[{"beat":0,"value":0.4}]}},{"op":"set","layer":"pad","param":"tone","value":0.9}]"#;
     let piece = r#"{"title":"Contract","bpm":120,"bars":1,"layers":[{"id":"pad","voice":"poly"},{"id":"kick","voice":"thump"}]}"#;
     let notes = r#"[{"op":"pattern","pattern":{"layer":"pad","start":0,"end":4,"step":2,"chord":[57,60,64],"gate":1,"vel":70}},{"op":"pattern","pattern":{"layer":"kick","start":0,"end":4,"step":1,"key":33,"vel":100}}]"#;
     let s = |x: &str| x.to_string();
@@ -402,15 +403,21 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
                 r#"{"start":0,"end":2,"solo":["a"]}"#,
             ]),
         ),
-        // A delivery with a marker: `markers` as checked entries.
+        // This loud print exceeds the default true-peak ceiling at unity.
+        // Opt into limiting so the successful receipt still pins markers.
         (
             "deliver FILE OUT.wav JSON",
             v(&[
                 "deliver",
                 "loud.json",
                 "marked.wav",
-                r#"{"seconds":2,"markers":[{"id":"x","at":0,"land":"note"}]}"#,
+                r#"{"seconds":2,"limiter":true,"markers":[{"id":"x","at":0,"land":"note"}]}"#,
             ]),
+        ),
+        ("diff FILE JSON", v(&["diff", "song.json", masked])),
+        (
+            "edit FILE JSON [--if-match HASH]",
+            v(&["edit", "song.json", masked]),
         ),
     ]
 }

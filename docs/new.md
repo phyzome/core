@@ -44,7 +44,8 @@ What `new` guarantees:
 
 - **No music is invented.** Every layer has no notes, no automation, no lanes, gestures or performance, `mute` false, `width` 1 and `bass_mono_hz` 0 (both omitted from the file), and its voice's own patch written out: `synth` for `poly`, `round` and `velvet`, `drum` for `thump`, `rim` and `tick`, exactly as `params` lists under `patch_defaults`.
 - **Deterministic.** The same request always writes the same bytes.
-- **Safe.** It writes through the same path as `import`: never over an existing file (`FILE already exists, and new never overwrites a file: choose a new file name`), never inside an export or a takes directory, never at a reserved name (`.NAME.phyzome-undo`, `-redo`, `-takes`, `.phyzome-export`), and never at a name whose undo, redo or takes history an earlier file left behind.
+- **No overwrite.** Like `import`, `new` refuses existing files, paths inside exports or takes directories, and names with a leftover undo journal, redo file, takes directory or watch feed. Where atomic no-replace publication is unsupported (for example on FAT/exFAT), an interruption can leave an incomplete file at `FILE`. Inspect it before retrying.
+- **Reserved names.** Do not use `.phyzome-export` or names ending in `.phyzome-undo`, `.phyzome-redo`, `.phyzome-takes` or `.phyzome-feed`. Delivery receipt names such as `.NAME.wav.phyzome-delivery` are also reserved: any filename starting with a dot and ending in `.phyzome-delivery` (ignoring ASCII case), even without `.wav`. A receipt beside `FILE` does not by itself block `new`.
 - **Round trips.** The file's JSON content is exactly what `inspect` prints (the file is pretty-printed and `inspect` prints compactly, so the bytes differ, the values do not), and `new`, `midi`, `import` gives back the same bytes when `beats` is a whole number of MIDI ticks (any whole beat count is).
 
 ### Starting levels per voice

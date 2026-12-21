@@ -7,7 +7,7 @@ Sometimes a piece has to last an exact time and hit certain moments: 30 s, with 
 | `fit JSON` | Proposes tempos and bar grids that put the markers on grid lines | nothing; reads no project |
 | `fit FILE JSON` | Checks a score against the same request: length, every marker, and the loudness of the file `deliver` would write | nothing but [cache](cache.md) entries |
 | `cues FILE [JSON]` | Lists sections, bars, beats and note starts; optionally exports note and clip events in sample frames | nothing |
-| `deliver FILE OUT.wav JSON` | Writes the finished file: exact length, a controlled ending, gain to a target loudness | one new WAV |
+| `deliver FILE OUT.wav JSON` | Writes the finished file: exact length, a controlled ending and checked level | WAV and hidden ownership receipt |
 
 Shaping levels over ranges given in seconds is a recipe, `gain_ranges` (`phyzome guide recipes`, `phyzome schema recipes`), which prints ordinary edit operations.
 
@@ -30,7 +30,11 @@ The [30-second recipe in COMMANDS.md](../COMMANDS.md#deliver-30-seconds-that-hit
 | `count` | Candidates returned, 1–20 | 5 | `fit JSON` |
 | `fade_seconds` | Length of the closing fade when the delivery ends before the print; 0 is a hard cut. Must not exceed `seconds` | 1, or the whole file if it is shorter | `fit FILE JSON`, `deliver` |
 | `target_lufs` | Integrated loudness to reach with one constant gain, −70 to 0 | none: no gain | `fit FILE JSON`, `deliver` |
-| `ceiling_dbfs` | Sample peak the delivery must not exceed, −60 to 0 | −1 when `target_lufs` is given; otherwise none | `fit FILE JSON`, `deliver` |
+| `gain` | Positive linear factor; mutually exclusive with `target_lufs` | 1 (unity) | `fit FILE JSON`, `deliver` |
+| `ceiling_dbtp` | True-peak ceiling, −60 to 0 dBTP | −1, including at unity | `fit FILE JSON`, `deliver` |
+| `ceiling_dbfs` | Sample peak ceiling, −60 to 0 dBFS | −1 when `target_lufs` is given; otherwise none | `fit FILE JSON`, `deliver` |
+| `limiter` | Opt in to linked limiting before PCM conversion | `false` | `fit FILE JSON`, `deliver` |
+| `overwrite` | Allow replacing an unverified regular file | `false` | `deliver` only |
 
 **Frames.** A length in seconds is `round(seconds × 48000)` frames, halves rounded away from zero: 30 s is 1,440,000 frames and ⅓ s is 16,000. At constant tempo a beat position is `round(beat × 60 × 48000 / bpm)`. With a tempo map, round the accumulated elapsed frames at the requested beat, not each segment separately. Every time PHYZOME reports in seconds is a frame divided by 48,000, so it is exact for the file.
 
@@ -83,27 +87,7 @@ Reads the score, builds in memory exactly the words `deliver` would write for th
 
 - **`length`**: passes when the print (score plus the 4 s tail) covers the target. It also says whether the score alone covers it, and what `deliver` would do at the end (the `ending` object below).
 - **`marker`**, one per marker: `error_frames` and `error_ms` against what the marker must land on, a `reason` when no note could sound there (on or after the final barline, after the end of the file, or no audible note at all; the check then fails), and both candidates in full: `grid`, the nearest grid line of the score's tempo (bar, beat, frame, error), and `note`, the nearest start of a note on an audible layer (layer, note index, key, velocity, beat, length, frame, error), or null if there is none. A marker on the grid but on an empty beat passes with `land:"grid"` and fails with `land:"note"`: nothing starts there. Notes on muted, empty or zero-gain layers are not candidates. A note silenced by a gain lane still counts; `fit` reads the score, not the audio. Since the nearest note may be a quiet one, `layers_at_marker` lists every audible layer that starts a note within the tolerance (its voice, gain, how many notes, their keys and the highest velocity, and the nearest one's error), so you can judge whether something clearly happens there.
-- **`loudness`**: the integrated loudness and sample peak of that delivery, `before_gain` (after the ending, before any gain), the `gain` and `gain_db` it applies, and `max_target_lufs`: the loudness **measured** at the largest gain the ceiling allows (`max_target_ceiling_dbfs`, the default −1 dBFS when no ceiling applies). Asking for exactly that figure delivers. The check fails where `deliver` would refuse (below), with the numbers (`lufs_at_ceiling` and `estimated_peak_dbfs_at_target`, or `closest_lufs` and `closest_gain_db`) and a `reason` that also names the layers with the highest sample peaks; a read-only command never says anything was written. `loudest_layers` gives those layers and peaks (at most three, after the common trim, before the delivery gain) in every loudness check: the layer to turn down first when the ceiling is what stops a target.
-
-```json
-{"ok":true,"command":"fit","pass":false,"bpm":150.0,"frames_per_beat":19200.0,"seconds":30.0,"frames":1440000,"tolerance_ms":10.0,
- "checks":[
-  {"check":"length","pass":true,"frames":1440000,"score_frames":1382400,"print_frames":1574400,"score_covers_target":false,"ending":{"kind":"fade","…":"…"}},
-  {"check":"marker","id":"lift","at":4.2,"land":"note","pass":true,"error_frames":0,"error_ms":0.0,"tolerance_ms":10.0,"reason":null,
-   "grid":{"score_beat":10.0,"bar":3,"beat":3.0,"frame":192000,"seconds":4.0,"error_frames":-9600,"error_ms":-200.0},
-   "note":{"layer":"accent","index":1,"key":74,"vel":100,"beat":10.5,"len":0.5,"frame":201600,"seconds":4.2,"error_frames":0,"error_ms":0.0}},
-  {"check":"marker","id":"turn","at":9.5,"land":"grid","pass":false,"error_frames":4800,"error_ms":100.0,"reason":null,"…":"…"},
-  {"check":"marker","id":"end","at":30.0,"land":"grid","pass":false,"error_frames":0,"error_ms":0.0,
-   "reason":"on or after the final barline: no note can start there","…":"…"},
-  {"check":"loudness","pass":true,"target_lufs":-18.0,"ceiling_dbfs":-1.0,"gain":4.340411272227309,"gain_db":12.75061765382825,
-   "before_gain":{"integrated_lufs":-30.75061765382825,"sample_peak_dbfs":-14.93591299401106},
-   "integrated_lufs":-17.99999999720166,"sample_peak_dbfs":-2.18529519374512,"requantized":true,
-   "max_target_lufs":-16.8147,"max_target_ceiling_dbfs":-1.0,
-   "loudest_layers":[{"layer":"accent","peak_dbfs":-17.79},{"layer":"bass","peak_dbfs":-22.53},{"layer":"drone","peak_dbfs":-28.49}]}],
- "common_trim_db":0.0,"synthesized":[],"reused":["drone","bass","accent"],"silent":[]}
-```
-
-Here `lift` passes on its note even though the whole-beat grid line is 200 ms away; `turn`, checked against whole beats by default, fails by 100 ms (the score was written on sixteenths, so the request should say `"subdivision":4`); and `end` is exactly on a grid line, but that line is after the score's final barline, so nothing can happen there.
+- **`loudness`**: reports measured loudness, peaks, gain and `max_target_lufs` for constant gain under both ceilings. That conservative maximum reserves two PCM words for rounding. A limiter may reach higher. On a measurable refusal, find the element of `checks` with `"check":"loudness"` and copy its `retry` object as the next request. It retains the ending, markers and explicit ceilings, but never grants overwrite permission. `loudest_layers` names up to three layers by sample peak before delivery gain.
 
 ## `cues FILE [JSON]`: where everything falls
 
@@ -172,35 +156,19 @@ Writes one 48 kHz stereo 24-bit WAV of **exactly** `round(seconds × 48000)` fra
 
 The default fade is 1 s. Every delivery's `ending` carries `print_tail_audible`, the print's own `tail_risk` (some layer was still above −80 dBFS in the print's last two seconds), whatever the ending. It concerns the file only when `print_tail_in_file` is true, for `print` and `padded`: then the print's own fade may cut an echo that the silence exposes, and to keep a longer tail you add empty beats to the score. With `fade` or `cut` the print's end is not in the file, so `print_tail_audible` true needs no action; judge that ending by the peaks below. `ending` also reports `last_second_peak_dbfs`, `last_100ms_peak_dbfs` and `ends_at_zero`, so you can see whether the end is clean.
 
-**Loudness.** With `target_lufs`, one constant gain is applied to the whole file **after** the ending is shaped, and the words are requantized to 24-bit by rounding half away from zero (no dither). The gain is found by **measuring**: each candidate gain is applied, the resulting words are metered, and the next gain is the current one times the remaining difference, bracketed between the loudest gain found too quiet and the quietest found too loud (at most 12 measurements). This matters for quiet material: loudness is not exactly proportional to gain where 400 ms blocks that were under the −70 LUFS gate enter the measurement once lifted. The test score `tests/scores/ensemble.json` at 0.0025 times its gains (−69.4 LUFS) reaches −20 LUFS only with 51.28 dB of gain, not the 49.43 dB one extrapolation would give. The search stops within 0.05 LU of the target. If the ceiling stops it short of that, the request is refused (below). If gating jumps alone make 0.05 LU impossible, the closest gain within 0.5 LU is used; beyond that the request is refused with the closest loudness reached. Without `target_lufs` no gain is applied: the words are the print's, apart from the ending. `requantized` is true when any word was multiplied and rounded: by a fade or a gain.
+**Loudness and gain.** Metering follows the ending. With neither field, gain is unity. To keep the same multiplier after an edit, copy the exact positive linear `gain` from the first receipt instead of repeating `target_lufs`. To keep integrated loudness instead, repeat the target. The constant-gain search measures quantized candidates, aiming within 0.05 LU. A ceiling shortfall beyond that refuses. If the loudness gate causes jumps, the closest result within 0.5 LU can be used.
 
-**It refuses rather than clips.** No written word may exceed the ceiling: `ceiling_dbfs`, or −1 dBFS when a target is given. The check is made on the final words, separately for each sign, because the signed 24-bit range is asymmetric: at a 0 dBFS ceiling a word may be −8,388,608 but at most +8,388,607. The largest gain that fits is found on the words themselves (a product exactly half a step below the limit rounds away from zero, so the gain steps down until every word fits). If the target needs more, nothing is written, and the error gives the loudness measured at the ceiling, the loudest target that fits (measured, then rounded down to 0.01 LU, so asking for it delivers), an estimate of the peak the target would need, and the layers with the highest sample peaks over the delivered frames, which are the ones to turn down for more room. On the score of the [30-second recipe](../COMMANDS.md#deliver-30-seconds-that-hit-five-moments):
+**Ceilings.** True peak defaults to −1 dBTP, including at unity. The independent sample-peak ceiling defaults to −1 dBFS with a target, otherwise none. With `"limiter":true`, a peak refusal triggers linked stereo limiting of boosted floating-point samples before conversion to PCM, even at unity. A bounded search must reach the target within 0.05 LU or it still refuses. `gain_reduction_db` gives maximum attenuation and `limited_frames` counts affected frames. Both are zero on exact bypass.
 
-```json
-{"ok":false,"error":"deliver: -16.00 LUFS needs a peak of about -0.19 dBFS (sample peak, estimated), above the ceiling of -1.00 dBFS; at the ceiling the delivery measures -16.81 LUFS. Refusing rather than clipping or limiting: the loudest target that fits is -16.82 LUFS (measured -16.8147 at the largest gain the ceiling allows). The layers with the highest sample peaks in these frames (after the common trim, before any delivery gain): accent -17.79 dBFS, bass -22.53 dBFS, drone -28.49 dBFS; lowering the loudest of them leaves room; nothing written"}
-```
+No requested level is silently attenuated. Unattained targets and ceiling violations refuse rather than clip.
 
-Levels compared in a refusal are printed with enough decimals (2 to 6) to differ. Without a target, the ceiling is only checked if you give one; the print itself never exceeds −0.54 dBFS, the renderer's limit. There is no limiter and no clipping, and a value is never wrapped: every command writes WAV words through one checked conversion that refuses anything outside the signed 24-bit range.
+**Output.** Checks precede synthesis. `.NAME.wav.phyzome-delivery` binds the destination, file identity and digest. Repeating the command replaces an unchanged regular single-link output. Foreign files, including legacy deliveries without proof, require `"overwrite":true`. A foreign receipt blocks either mode. Never use the score, its audio directory, a link or a render tree. Use a trusted directory without concurrent modifications: the lock only coordinates PHYZOME writers. A level refusal leaves the prior WAV intact but may populate cache. Publication and receipt are separate writes: if saving the receipt fails after publication, inspect the new WAV; it may require explicit overwrite next time.
 
-**Output.** As for [`audition`](audition.md#output-file): `OUT.wav` must end in `.wav`, must not exist, must not be inside an export, and these checks run before any synthesis, so a refused request writes nothing, not even a cache entry. Refusals for loudness come after the stems are read, so they may leave cache entries but never an output file, and the project and its journal are never touched.
-
-```json
-{"ok":true,"command":"deliver","version":"0.6.0","seconds":30.0,"frames":1440000,"file_seconds":30.0,"score_frames":1382400,"print_frames":1574400,
- "ending":{"kind":"fade","fade_frames":48000,"fade_seconds":1.0,"cut_frames":134400,"padded_frames":0,"print_tail_audible":false,"print_tail_in_file":false,
-           "last_second_peak_dbfs":-20.890159471732147,"last_100ms_peak_dbfs":-66.67703914248216,"ends_at_zero":true},
- "target_lufs":-18.0,"gain":4.340411272227309,"gain_db":12.75061765382825,"integrated_lufs":-17.99999999720166,"sample_peak_dbfs":-2.18529519374512,
- "ceiling_dbfs":-1.0,"before_gain":{"integrated_lufs":-30.75061765382825,"sample_peak_dbfs":-14.93591299401106},
- "requantized":true,"dither":false,"common_trim_db":0.0,
- "markers":[{"check":"marker","id":"lift","at":4.2,"land":"note","pass":true,"error_frames":0,"error_ms":0.0,"…":"…",
-             "layers_at_marker":[{"layer":"accent","voice":"pluck","gain":0.4,"notes":1,"keys":[74],"max_vel":100,"error_frames":0,"error_ms":0.0}]},"…"],
- "synthesized":[],"reused":["drone","bass","accent"],"silent":[]}
-```
-
-`markers` holds the same checks `fit FILE JSON` makes, one per marker in the request; a failed one does not stop the delivery, so read its `pass`. Every level in the response is measured on the words written; `gain` is the exact factor applied, so each word is `round(print word × fade × gain)`. `synthesized`, `reused` and `silent` cover every layer, as for `audition`: after a one-layer edit, `synthesized` names only that layer, and the re-delivery is byte-identical to a delivery made with a cold cache or with `PHYZOME_CACHE=off`.
+`markers` holds the same checks `fit FILE JSON` makes; a failed marker does not stop delivery. Without limiting, each word is `round(round(print word × fade) × gain)` (halves away from zero). `synthesized`, `reused` and `silent` cover every layer; the result is the same with `PHYZOME_CACHE=off`.
 
 ## The loudness meter
 
-`src/loudness.rs` implements ITU-R BS.1770-4 integrated loudness for 48 kHz stereo: the standard's two K-weighting biquads at 48 kHz, mean squares over 400 ms blocks every 100 ms (75% overlap), only complete blocks, an absolute gate at −70 LUFS and a relative gate 10 LU below the mean of the blocks that passed it. Left and right have weight 1. It works in `f64` on samples given as fractions of 24-bit full scale, and also reports the **sample peak** in dBFS. It does not compute true peak (no oversampling), so no figure from PHYZOME is labelled dBTP.
+`src/loudness.rs` measures ITU-R BS.1770-4 integrated loudness on 48 kHz stereo using K-weighting, complete 400 ms blocks every 100 ms, the −70 LUFS absolute gate and a relative gate 10 LU below the surviving mean. Delivery also measures `true_peak_dbtp` on final words at 32× with a 96-tap Blackman-windowed sinc, both channels and zero extension beyond the boundaries. Silence reports null. This is a finite-grid estimate, not an analog guarantee.
 
 When no block passes the absolute gate (shorter than 400 ms, digital silence, or below −70 LUFS throughout) the integrated loudness is undefined; libebur128 reports −∞, and PHYZOME reports `null`. `deliver` refuses a `target_lufs` for such a file.
 
@@ -239,9 +207,8 @@ Use 1–255 ASCII bytes total. Separate nonempty names with `/`. Each name allow
 
 ## What it does not do
 
-- **No true peak**, only sample peak. Inter-sample peaks can exceed the ceiling slightly after conversion.
-- **No dither** when a gain is applied: words are rounded.
-- **No limiter, compressor or clipping.** A target that does not fit is refused.
+- **No dither.** Converted words are rounded.
+- **No silent attenuation.** An unattained target is refused.
 - **No automatic tempo changes.** `fit` checks a mapped score but never writes a map.
 - **No video processing or playback**, and no brief format. Markers are ids and times.
 - **No composing.** `fit` proves timing and loudness, not that the music suits its purpose. That still needs a person.
@@ -249,4 +216,4 @@ Use 1–255 ASCII bytes total. Separate nonempty names with `/`. Each name allow
 
 ## What it costs
 
-`fit JSON` takes milliseconds (27,001 tempos and 256 markers is the bound). `fit FILE JSON` and `deliver` cost what an [`audition`](audition.md#what-it-costs) of the whole print costs: every layer is read from the cache or synthesized, plus one pass of the meter.
+`fit JSON` searches at most 27,001 tempos. `fit FILE JSON` and `deliver` read cached or synthesized layers, then measure loudness and true peak. The 32× true-peak measurement adds work compared with 0.6.0, especially when the optional limiter tries several gain settings. The cost depends on the signal.

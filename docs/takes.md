@@ -11,7 +11,7 @@ Try two versions of a passage, hear them at the same loudness, keep the one you 
 | `redo FILE [--if-match HASH]` | Re-apply the state the last `undo` left. |
 | `audition FILE OUT.wav JSON` with `compare` | One WAV holding version A, a short silence, then version B over the same beats, the louder one turned down to match. |
 
-The project file and its undo journal stay the only musical state. Takes and redo history are plain files beside the project; no process holds anything. Killing any command loses nothing (see [interruptions](#interruptions)).
+The project file and its undo journal stay the only musical state. Takes and redo history are plain files beside the project; no process holds anything. See [interruptions](#interruptions) before retrying a save.
 
 The copyable recipe is [Compare two takes and keep one](../COMMANDS.md#compare-two-takes-and-keep-one).
 
@@ -26,9 +26,11 @@ For a project `DIR/song.json`:
 | `DIR/.song.json.phyzome-redo` | `{"phyzome_redo_v1":[...],"head":...}`: earlier states `undo` left, the next to redo last; `head` is the BLAKE3 revision they apply to. At most 16 snapshots and 24 MiB ([why](#limits-nothing-is-dropped)). Removed when its last state is redone or a change clears it. | `undo`, `redo`; removed by `edit`, `take restore`, `take mix` |
 | `DIR/.song.json.phyzome-takes/NAME.json` | the project's exact bytes when the take was saved | `take save` only |
 
-Every file is written to a temporary file, synced, renamed into place and its directory synced, like the project itself. A take is published with a no-replace rename, so it can never be written twice. Keep these files with the project when you copy it.
+PHYZOME stages and syncs replacements, renames them into place and syncs the directory. A take is always saved under a new name, never over another take. Keep these files with the project when you copy it.
 
-Names ending in `.phyzome-undo`, `.phyzome-redo` or `.phyzome-takes` are refused as outputs of every command, and nothing writes **inside** a takes directory, at any depth: `edit .song.json.phyzome-takes/a.json` and `new .song.json.phyzome-takes/sub/new.json '{…}'` are refused. Reading a take is fine: `inspect` or `audition` it like any project. A new project, MIDI file or WAV is refused where an undo journal, redo file or takes directory already exists for its name, so a new file never inherits another file's history.
+Output names ending in `.phyzome-undo`, `.phyzome-redo`, `.phyzome-takes` or `.phyzome-feed` are reserved. So are hidden delivery receipt names such as `.NAME.wav.phyzome-delivery`: the filename must start with a dot and end in `.phyzome-delivery` (ignoring ASCII case), with no `.wav` required. A new project, MIDI file or WAV is refused where an undo journal, redo file, takes directory or feed already exists for its name. A neighboring receipt alone does not block fresh output; [`deliver`](delivery.md) checks receipts separately.
+
+You cannot direct output **inside** a takes directory, at any depth: `edit .song.json.phyzome-takes/a.json` and `new .song.json.phyzome-takes/sub/new.json '{…}'` are refused. Reading a take is fine: `inspect` or `audition` it like any project.
 
 **Long file names.** A project name can be up to 241 bytes (its journal `.NAME.phyzome-undo` then has the system's maximum of 255). The redo file's name is exactly as long as the journal's, so redo always works where undo does. The takes directory's name is one byte longer: for a 241-byte name it cannot exist, so it counts as absent (every other command works), `take list` shows no takes and `take save` is refused before anything is written, asking for a shorter name. From 242 bytes, `new`, `import`, `midi` and WAV outputs fail on the journal name.
 
@@ -124,9 +126,14 @@ Restore and mix are checked exactly like an `edit`: the transition from the **cu
 
 ## Interruptions
 
-Every write is one atomic rename, so a kill leaves each file either old or new. The order is chosen so that each in-between state is either completed by repeating the command or already complete:
+Replacements are atomic: the file is either old or new. New files normally appear complete. Where atomic no-replace publication is unsupported (for example on FAT/exFAT), PHYZOME creates the final name exclusively and writes there. The file can be visible while incomplete and remain so after interruption. Inspect it before retrying.
 
-- **edit, restore, mix, redo:** journal (current state pushed), then project, then redo file. Killed after the journal: the project is unchanged and the next command drops the pushed snapshot. Killed after the project: the change is complete; a redo file the edit did not get to remove no longer matches the project and is refused as stale.
+- An incomplete first undo journal or redo file fails validation instead of being applied. The project has not yet changed.
+- An incomplete take can occupy its final `NAME.json`. `take list` reports damaged entries; `take save` will not overwrite them.
+
+For interruptions **between completed writes**, the order matters:
+
+- **edit, restore, mix, redo:** journal (current state pushed), then project, then redo file. Killed after the journal: the project is unchanged and the next command drops the pushed snapshot. Killed after the project: the change is complete; a redo file the edit did not get to remove normally no longer matches the project and is refused as stale.
 - **undo:** if the journal still held a snapshot an interrupted command left (the next command always drops it), the journal is first stored as reconciled: a consistent journal without the leftover snapshot (if the interrupted change had trimmed the oldest entry at the limit, that entry stays gone). Then the redo file (current state pushed), then the project, then the journal. Killed after the redo file: its newest entry equals the project, so it is dropped and the earlier redo history is intact. Killed after the project: the journal's newest entry equals the project and is dropped.
 - That first write matters for a **second** interruption: an edit killed after its journal write, then an undo killed after its project write, would otherwise leave a journal matching neither state.
 - No order applies a snapshot twice. Two edge cases revive a redo history an interrupted edit, restore or mix did not get to remove, and both replay real earlier transitions: the change produced **exactly** the redo file's newest state (indistinguishable on disk from an interrupted `redo` of it, so the history continues as after a redo), or **exactly** the revision a stale redo file was recorded for (the file then applies again, by the rule above).

@@ -2,6 +2,20 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.6.1
+
+20 December 2026.
+
+### New and changed
+
+- **Saving on FAT-family drives.** New project files, journals, takes and fresh exports have a fallback for drives without the usual atomic file operations (tested on exFAT, not physical FAT). Existing projects on filesystems with atomic replacement retain that behavior. Where a safe replacement cannot be established, PHYZOME refuses and recommends a new directory; a fallback copy can be visible or incomplete if interrupted, and is not silently cleaned up. Unrecognized companion files remain protected.
+- **Deliveries.** `deliver` can replace its own verified, unmodified output without an overwrite flag. Other existing files require `overwrite:true`; foreign receipts, links and conflicting project/media files are still refused. Existing receipts are proof of file identity and contents, not signatures. Replacement writes and syncs the WAV before its receipt, so receipt failure can leave a new WAV unverified.
+- **Delivery level and peak safety.** Use a previous delivery's positive linear `gain` instead of `target_lufs` to keep the gain. Omit both to use unity gain; there is no automatic loudness target. Delivery reports true peak measured with 32× oversampling. The default −1.0 dBTP ceiling applies even at unity, separately from the default −1 dBFS sample ceiling with a target. A refusal can offer a reachable loudness retry; it does not accept that retry automatically. Limiting is opt-in with `limiter:true`, and reports maximum gain reduction and affected frames. The bounded search and measured ceiling are not an analog guarantee. This 32× measurement adds work in `deliver` and `fit FILE` compared with 0.6.0, especially during limiter trials.
+- **Delivery compatibility note.** In a check of 19 scores delivered near the old ceiling, 4 deliveries changed bytes at the same request, 10 were refused and offered reachable retries, and 5 were unchanged. Even a unity-gain delivery can now be refused if it exceeds the true-peak ceiling. These are delivery changes, not render changes.
+- **Parameters and edits.** `params` now includes the 14 previously omitted duck, clip and tempo controls, with their scope and domains. For batches that pass request-level checks, `edit` and `diff` report failing operations in order and save nothing if any operation fails. Successful previews and edits can warn when a requested control has no effect in the final configuration; warnings are advisory, not a complete detector of inaudibility.
+- **Relative controls.** A `set` operation on a named layer accepts exactly one of absolute `value` or numeric `by` for `gain_db` and `tone`. Relative `gain_db` multiplies the current linear gain by `10^(by/20)` (zero stays zero; positive gain must stay positive and at most 2). Relative `tone` adds to the current tone within 0–1. Stored score fields are unchanged in form. This does not add wildcard, tempo-factor, transpose or length-relative edits. Floating-point boundary checks can reject a decimal-looking sum just above a limit.
+- **Guidance.** The skill now starts with a compact task card, teaches `diff` as read-only preflight before a guarded edit, and clarifies delivery, control and tone/gain guidance. `gain_db` remains an absolute, capped setting unless the relative `by` form is explicitly used.
+
 ## 0.6.0
 
 20 December 2026. Nothing that 0.5.1 promised was removed, renamed or retyped. Everything below is an addition.

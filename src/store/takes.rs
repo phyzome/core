@@ -2,13 +2,16 @@
 //! `.NAME.phyzome-takes/` beside the project. Saving never touches the project
 //! or its undo journal; restoring or mixing is an ordinary guarded edit (see
 //! `store::change`), so the project file and its journal stay the only state.
-use super::{Output, PROJECT_LIMIT, TAKES, digest, exists, parse, read, sidecar, too_long};
+use super::{
+    Output, PROJECT_LIMIT, TAKES, digest, exists, parse, persist_fresh, read, sidecar, too_long,
+};
 use crate::model::{Layer, MAX_LAYERS, Object, Project, valid_id};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -33,6 +36,14 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    fn checked_destination(dir: &Path) -> Result<PathBuf, String> {
+        let path = dir.join(ACTIVE);
+        if !exists(&path)? {
+            super::check_companion(&path)?;
+        }
+        Ok(path)
+    }
+
     fn read(dir: &Path) -> Result<Self, String> {
         let path = dir.join(ACTIVE);
         if !exists(&path)? {
@@ -77,6 +88,8 @@ impl Selection {
         if map.len() > MAX_TAKES {
             return Err(format!("too many entries in {ACTIVE}"));
         }
+        // Refuse a known companion collision before saving/restoring a take.
+        Self::checked_destination(dir)?;
         serde_json::to_vec(&data)
             .map(Some)
             .map_err(|e| e.to_string())
@@ -84,9 +97,11 @@ impl Selection {
 
     pub(super) fn store(dir: &Path, data: Option<Vec<u8>>) -> Result<(), String> {
         if let Some(data) = data {
-            publish(dir, &dir.join(ACTIVE), &data, true).map_err(|e| {
-                format!("take committed, but selection write failed: {e}; check take list")
-            })?;
+            Self::checked_destination(dir)
+                .and_then(|path| publish(dir, &path, &data, true))
+                .map_err(|e| {
+                    format!("take committed, but selection write failed: {e}; check take list")
+                })?;
         }
         Ok(())
     }
@@ -157,16 +172,31 @@ fn load_entry(path: &Path, name: &str) -> Result<(Vec<u8>, Project), String> {
     Ok((bytes, project))
 }
 
-/// All directory entries and bytes except the separately bounded selection.
+fn entry_names(dir: &Path) -> Result<Vec<OsString>, String> {
+    let mut names = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .map(|e| e.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// All directory entries and bytes except selection and its or a take's
+/// confirmed filesystem metadata. Unexpected entries still use both budgets.
 fn usage(dir: &Path) -> Result<(usize, u64), String> {
     let mut count = 0;
     let mut bytes = 0;
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        if entry.file_name() == ACTIVE {
+    let names = entry_names(dir)?;
+    for file in &names {
+        if file == ACTIVE {
             continue;
         }
-        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if appledouble_companion(dir, file, &names) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(dir.join(file)).map_err(|e| e.to_string())?;
         count += 1;
         bytes += meta.len();
     }
@@ -210,6 +240,7 @@ pub(crate) fn save(path: &Path, name: &str, expected: Option<&str>) -> Result<Va
             ));
         }
     } else {
+        super::check_companion(&dir)?;
         fs::create_dir(&dir).map_err(|e| {
             if too_long(&e) {
                 format!(
@@ -245,10 +276,10 @@ fn publish(dir: &Path, target: &Path, bytes: &[u8], replace: bool) -> Result<(),
         .map_err(|e| e.to_string())?;
     if replace {
         tmp.persist(target)
+            .map_err(|e| format!("cannot save {}: {}", target.display(), e.error))?;
     } else {
-        tmp.persist_noclobber(target)
+        persist_fresh(tmp, target, bytes, 0o600)?;
     }
-    .map_err(|e| format!("cannot save {}: {}", target.display(), e.error))?;
     File::from(
         rustix::fs::open(
             dir,
@@ -259,6 +290,17 @@ fn publish(dir: &Path, target: &Path, bytes: &[u8], replace: bool) -> Result<(),
     )
     .sync_all()
     .map_err(|e| format!("saved, but directory sync failed: {e}"))
+}
+
+#[test]
+fn fresh_save_take_uses_shared_fallback_without_clobbering() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("a.json");
+    super::fresh_tests::unsupported_next_publish();
+    publish(dir.path(), &target, b"snapshot", false).unwrap();
+    super::fresh_tests::unsupported_next_publish();
+    assert!(publish(dir.path(), &target, b"different bytes", false).is_err());
+    assert_eq!(fs::read(target).unwrap(), b"snapshot");
 }
 
 /// Ids of layers in both whose content differs, in `a`'s order.
@@ -349,6 +391,53 @@ fn take_name(file: &std::ffi::OsStr) -> Option<&str> {
     file.to_str()?.strip_suffix(".json").filter(|n| valid_id(n))
 }
 
+/// Confirm the macOS AppleDouble layout seen on FAT-family volumes. Neither a
+/// `._` name nor the magic alone is enough, and a case-folded lookup cannot
+/// prove the exact spelling of the companion's base.
+#[cfg(target_os = "macos")]
+fn appledouble_companion(dir: &Path, file: &OsString, names: &[OsString]) -> bool {
+    use std::io::Read;
+
+    let Some(base) = file.to_str().and_then(|s| s.strip_prefix("._")) else {
+        return false;
+    };
+    let limit = if base == ACTIVE {
+        8192
+    } else if take_name(base.as_ref()).is_some() {
+        PROJECT_LIMIT
+    } else {
+        return false;
+    };
+    if names
+        .binary_search_by(|name| name.as_os_str().cmp(base.as_ref()))
+        .is_err()
+        || super::regular(&dir.join(base), limit).is_err()
+    {
+        return false;
+    }
+
+    let Ok(mut metadata) = super::regular(&dir.join(file), 1 << 20) else {
+        return false;
+    };
+    let Ok(size) = metadata.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    // Header, then Finder info (9) and resource fork (2) descriptors.
+    let mut header = [0u8; 50];
+    if metadata.read_exact(&mut header).is_err()
+        || &header[..26] != b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x02"
+    {
+        return false;
+    }
+    let word = |at| u64::from(u32::from_be_bytes(header[at..at + 4].try_into().unwrap()));
+    word(26) == 9
+        && word(38) == 2
+        && word(30) == header.len() as u64
+        && word(34) >= 32
+        && word(30) + word(34) == word(42)
+        && word(42) + word(46) == size
+}
+
 #[derive(Default)]
 struct Active {
     preferred: Option<String>,
@@ -416,7 +505,8 @@ pub(crate) fn project_summary(path: &Path) -> Result<Value, String> {
 }
 
 /// `take FILE list`: every take, with what tells it apart from the project.
-/// Anything else in the directory is reported under `damaged`, never skipped.
+/// Anything else, except selection and confirmed filesystem metadata, is
+/// reported under `damaged`.
 pub(crate) fn list(path: &Path) -> Result<Value, String> {
     let current = read(path, PROJECT_LIMIT)?;
     let project = parse(&current)?;
@@ -427,18 +517,17 @@ pub(crate) fn list(path: &Path) -> Result<Value, String> {
     let mut damaged = vec![];
     if present(&dir)? {
         selection = Active::read(&dir, &revision)?;
-        let mut entries: Vec<_> = fs::read_dir(&dir)
-            .map_err(|e| e.to_string())?
-            .map(|e| e.map(|e| e.file_name()))
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        entries.sort();
-        for file in entries {
+        let entries = entry_names(&dir)?;
+        for file in &entries {
             if file == ACTIVE {
                 continue;
             }
+            #[cfg(target_os = "macos")]
+            if appledouble_companion(&dir, file, &entries) {
+                continue;
+            }
             let label = file.to_string_lossy().into_owned();
-            let Some(name) = take_name(&file) else {
+            let Some(name) = take_name(file) else {
                 let why = if label.starts_with(PARTIAL) {
                     "an interrupted take save left this temporary file; it is not a take and can be deleted"
                 } else {
@@ -447,7 +536,7 @@ pub(crate) fn list(path: &Path) -> Result<Value, String> {
                 damaged.push(json!({"file": label, "error": why}));
                 continue;
             };
-            match load_entry(&dir.join(&file), name) {
+            match load_entry(&dir.join(file), name) {
                 Ok((bytes, take)) => {
                     selection.consider(name, &bytes, &current);
                     takes.push(summary(name, &bytes, &take, (&current, &project)));

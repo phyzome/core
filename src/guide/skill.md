@@ -3,64 +3,69 @@ name: phyzome
 description: Make, change and deliver music with PHYZOME, a command-line instrument for WAV recordings, synthesizers and drums. Use it to compose, arrange, edit, mix, render, audition or compare a piece, fit music to an exact length or to moments in seconds, deliver a WAV at a target loudness, edit samples or work on a PHYZOME score or MIDI file.
 ---
 
-# PHYZOME
-
-Each command prints JSON on stdout, or an error object on stderr and exits non-zero; `phyzome skill` and `phyzome guide TOPIC` print Markdown. Output is 48 kHz stereo 24-bit WAV.
-
-Start with `phyzome --version`. `phyzome guide` lists deeper topics; `phyzome schema` describes every input with its fields, limits and examples.
+# PHYZOME — quick start
+Compose in a fresh folder (sh, Python 3). Editing a copy? Use just the p assignment and Edit steps.
+At constant tempo: beats = seconds × bpm / 60. For a tempo map check `fit`.
+```sh
+set -e
+p="$HOME/.local/bin/phyzome"
+change() {
+  plan=$("$p" diff "$1" "$2") || return 1
+  printf '%s\n' "$plan"
+  rev=$(printf '%s\n' "$plan"|python3 -I -c 'import json;print(json.loads(input())["revision"])') ||
+    return 1
+  "$p" edit "$1" "$2" --if-match "$rev"
+}
+"$p" new ten.json '{"title":"Ten","bpm":120,"beats":20,"layers":[{"id":"a","voice":"pluck"}]}'
+change ten.json '{"op":"pattern","pattern":{"layer":"a","start":0,"end":20,"step":1,"key":60}}'
+"$p" deliver ten.json ten.wav '{"seconds":10,"target_lufs":-24}'
+```
+Edit: `"$p" inspect FILE --revision`, then `"$p" diff FILE JSON`. Check `changes`, `before`
+and matching `revision`. Apply with `"$p" edit FILE JSON --if-match REVISION`.
 
 ## Ground rules
 
-- For recordings, stems, clip edits and music under speech, start with `phyzome guide audio`. Keep the sibling audio folder with the score and its takes.
-- For bends and independent timing see `phyzome guide stretch`; for printed strikes and drones see `phyzome guide metal`.
-
-- Never write or hand-edit the project file. `phyzome new` creates it, `phyzome edit` changes it, `phyzome inspect` reads it.
-- Pass each JSON argument as one shell argument, in single quotes; for long or nested JSON, write it to a file and pass "$(cat FILE)" as that argument.
-- Check the exit status first. An error names the field, where it is and what is allowed: fix that and run again.
-- Every changing edit is one undo step: `phyzome undo FILE`. Never undo a response whose `changed` is false.
-- Guard edits to files you share: `phyzome edit FILE JSON --if-match REVISION` with the `revision` of your last response. If it is stale, inspect again instead of retrying.
-- An agent cannot listen. Report what you measured and where the files are; the person listens.
-- Rendering caches stems in $XDG_CACHE_HOME/phyzome, by default ~/.cache/phyzome (at most 1 GB, safe to delete; `phyzome guide cache`).
+- Review `warnings` on successful `diff` and `edit`: a saved control may be overridden. If validation fails, fix all reported ops and preview again; nothing was applied.
+- Run the blocks in order in the same shell. Substitute your executable if installed elsewhere. Start with `phyzome --version`; `phyzome schema` lists inputs, `phyzome guide` lists topics. Check exit status: errors are JSON on stderr.
+- Never hand-edit scores. Preflight every edit: the helper above prints the preview and immediately applies these known examples. For unfamiliar changes review first. If stale, inspect and reconsider. Only undo if `changed` was true: `phyzome undo FILE --if-match REVISION` with the edit receipt's revision.
+- Pass one quoted JSON argument: a bare edit object or array, no envelope. For long requests save just that JSON beside the project in a writable `ops.json`, then pass "$(cat ops.json)".
+- For recordings see `phyzome guide audio`; keep sibling audio with scores and takes. See also `phyzome guide stretch`, `phyzome guide metal`, `phyzome guide cache`. Agents report measurements and paths, not listening impressions.
 
 ## 1. Start a piece from nothing
 
-1. Create the project with a title, tempo, length and its first layer.
-2. Add the other layers in one edit.
-3. Write notes: `insert` for chords (one op per note, same `beat` and `len`) and single notes; `pattern` for bass lines, broken chords and drums. Batch them: one edit is one undo step.
-4. Render, then read the measurements.
+Give each layer an `id` and a string `voice`, not a patch object. Quarter-note beats start at zero. MIDI middle C is 60. For chords `insert` one note per key at the same beat. Notes take `beat`, `len`, `key`, `vel`; `decay_ms` belongs on a drum patch.
 
-Positions are in beats, a beat being a quarter note. In 4/4, bar N starts at beat (N − 1) × 4: bar 1 is beat 0, bar 5 is beat 16, bar 9 is beat 32. Pitches are MIDI keys: 60 is middle C (C4), and each step is a semitone, so 62 is D4 and 50 is D3. The chords below are D minor (D3 A3 D4 F4: keys 50, 57, 62, 65) and B♭ major (B♭2 F3 B♭3 D4: keys 46, 53, 58, 62), each held for four bars.
+For `pattern` choose exactly one source: `key`, `chord` or `held` (another layer's id). No keys or pitch_bend fields. Rhythm: `x` hit, `X` accent, `.` rest.
 
 ```sh
-phyzome new song.json '{"title":"First light","bpm":96,"bars":16,"layers":[{"id":"pad","voice":"poly"}]}'
-phyzome edit song.json '[{"op":"add_layer","id":"bass","voice":"round"},{"op":"add_layer","id":"lead","voice":"velvet","pan":0.2},{"op":"add_layer","id":"kick","voice":"thump"},{"op":"add_layer","id":"hat","voice":"tick"}]'
-phyzome edit song.json '[{"op":"insert","layer":"pad","note":{"beat":0,"len":16,"key":50,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":0,"len":16,"key":57,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":0,"len":16,"key":62,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":0,"len":16,"key":65,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":16,"len":16,"key":46,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":16,"len":16,"key":53,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":16,"len":16,"key":58,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":16,"len":16,"key":62,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":32,"len":16,"key":50,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":32,"len":16,"key":57,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":32,"len":16,"key":62,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":32,"len":16,"key":65,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":48,"len":16,"key":46,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":48,"len":16,"key":53,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":48,"len":16,"key":58,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":48,"len":16,"key":65,"vel":64}}]'
-phyzome edit song.json '[{"op":"pattern","pattern":{"layer":"bass","start":0,"end":64,"step":2,"held":"pad","octave":-1,"range":[36,52],"vel":84}},{"op":"pattern","pattern":{"layer":"kick","start":0,"end":64,"step":1,"key":33,"rhythm":"Xxxx","vel":96,"accent":112}},{"op":"pattern","pattern":{"layer":"hat","start":0,"end":64,"step":0.5,"key":80,"rhythm":".x","vel":60}}]'
-phyzome edit song.json '[{"op":"insert","layer":"lead","note":{"beat":8,"len":2,"key":69,"vel":90}},{"op":"insert","layer":"lead","note":{"beat":10,"len":1,"key":72,"vel":80}}]'
-phyzome render song.json take1
-phyzome diagnose song.json take1/mix.wav
+"$p" new song.json '{"title":"First light","bpm":96,"bars":16,"layers":[{"id":"pad","voice":"poly"}]}'
+change song.json '[{"op":"add_layer","id":"bass","voice":"round"},{"op":"add_layer","id":"lead","voice":"velvet","pan":0.2},{"op":"add_layer","id":"kick","voice":"thump"},{"op":"add_layer","id":"hat","voice":"tick"}]'
+change song.json '[{"op":"insert","layer":"pad","note":{"beat":0,"len":16,"key":50,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":0,"len":16,"key":57,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":0,"len":16,"key":62,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":0,"len":16,"key":65,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":16,"len":16,"key":46,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":16,"len":16,"key":53,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":16,"len":16,"key":58,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":16,"len":16,"key":62,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":32,"len":16,"key":50,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":32,"len":16,"key":57,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":32,"len":16,"key":62,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":32,"len":16,"key":65,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":48,"len":16,"key":46,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":48,"len":16,"key":53,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":48,"len":16,"key":58,"vel":64}},{"op":"insert","layer":"pad","note":{"beat":48,"len":16,"key":65,"vel":64}}]'
+change song.json '[{"op":"pattern","pattern":{"layer":"bass","start":0,"end":64,"step":2,"held":"pad","octave":-1,"range":[36,52],"vel":84}},{"op":"pattern","pattern":{"layer":"kick","start":0,"end":64,"step":1,"key":33,"rhythm":"Xxxx","vel":96,"accent":112}},{"op":"pattern","pattern":{"layer":"hat","start":0,"end":64,"step":0.5,"key":80,"rhythm":".x","vel":60}}]'
+printf '%s\n' '[{"op":"insert","layer":"lead","note":{"beat":8,"len":2,"key":69,"vel":90}},{"op":"insert","layer":"lead","note":{"beat":10,"len":1,"key":72,"vel":80}}]' > ops.json
+change song.json "$(cat ops.json)"
+"$p" deliver song.json song.wav '{"seconds":40,"target_lufs":-24}'
+"$p" render song.json take1
+"$p" diagnose song.json take1/mix.wav
 ```
 
-`render` writes `mix.wav`, one WAV per layer in `stems/` and `song.mid`; its response names each file and gives the length and the common trim. Deeper: `phyzome guide voices`, `phyzome guide rhythm`, `phyzome guide harmony`; `phyzome schema new`, `phyzome schema edit`.
+Deliver `song.wav` as the finished file. The optional `render` directory adds a tail, `stems/` and `song.mid`. Diagnose this score's `take1/mix.wav`, not the delivered WAV. See `phyzome guide voices`, `phyzome guide rhythm`, `phyzome guide harmony`.
 
 ## 2. Change one part and listen
 
-1. Save the current version as a take.
-2. Change one thing in one edit.
-3. Audition the bars it affects; only the changed layer is synthesized again (the response lists it under `synthesized`).
-4. Solo or mute layers in the audition to hear the part alone; that never changes the score.
+Save a take. Change one thing and audition the affected bars. Solo and mute never change the score.
 
 ```sh
-phyzome take song.json save a
-phyzome edit song.json '{"op":"set","layer":"bass","param":"tone","value":0.3}'
-phyzome audition song.json bars-9-16.wav '{"start":32,"end":64}'
-phyzome audition song.json bass-alone.wav '{"start":32,"end":64,"solo":["bass"]}'
+"$p" take song.json save a
+change song.json '{"op":"set","layer":"bass","param":"tone","value":0.3}'
+"$p" audition song.json bars-9-16.wav '{"start":32,"end":64}'
+"$p" audition song.json bass-alone.wav '{"start":32,"end":64,"solo":["bass"]}'
 ```
 
 One note: `modify` replaces note `index` (indexes from `phyzome inspect FILE`), `remove` deletes it (highest index first) and `velocity` adds `delta` to notes starting in a beat range:
 
 ```sh
-phyzome edit song.json '[{"op":"modify","layer":"lead","index":1,"note":{"beat":10,"len":2,"key":74,"vel":84}},{"op":"velocity","layer":"hat","start":16,"end":24,"delta":-8}]'
+change song.json '[{"op":"modify","layer":"lead","index":1,"note":{"beat":10,"len":2,"key":74,"vel":84}},{"op":"velocity","layer":"hat","start":16,"end":24,"delta":-8}]'
 ```
 
 Deeper: `phyzome guide mixing`, `phyzome guide space`, `phyzome guide motion`; `phyzome schema audition`.
@@ -72,10 +77,10 @@ Deeper: `phyzome guide mixing`, `phyzome guide space`, `phyzome guide motion`; `
 3. Check the score against the same request with `"land":"note"`; `pass` must be true. A failed check still exits 0, so read `pass`.
 
 ```sh
-phyzome fit '{"seconds":30,"markers":[{"id":"drop","at":12}],"subdivision":4}'
-phyzome new cue.json '{"title":"Thirty seconds","bpm":80,"beats":40,"layers":[{"id":"hit","voice":"pluck"},{"id":"drone","voice":"pad"}]}'
-phyzome edit cue.json '[{"op":"insert","layer":"hit","note":{"beat":16,"len":1,"key":74,"vel":100}},{"op":"insert","layer":"drone","note":{"beat":0,"len":40,"key":50,"vel":60}},{"op":"insert","layer":"drone","note":{"beat":0,"len":40,"key":57,"vel":60}},{"op":"insert","layer":"drone","note":{"beat":0,"len":40,"key":62,"vel":60}}]'
-phyzome fit cue.json '{"seconds":30,"markers":[{"id":"drop","at":12,"land":"note"}],"subdivision":4}'
+"$p" fit '{"seconds":30,"markers":[{"id":"drop","at":12}],"subdivision":4}'
+"$p" new cue.json '{"title":"Thirty seconds","bpm":80,"beats":40,"layers":[{"id":"hit","voice":"pluck"},{"id":"drone","voice":"pad"}]}'
+change cue.json '[{"op":"insert","layer":"hit","note":{"beat":16,"len":1,"key":74,"vel":100}},{"op":"insert","layer":"drone","note":{"beat":0,"len":40,"key":50,"vel":60}},{"op":"insert","layer":"drone","note":{"beat":0,"len":40,"key":57,"vel":60}},{"op":"insert","layer":"drone","note":{"beat":0,"len":40,"key":62,"vel":60}}]'
+"$p" fit cue.json '{"seconds":30,"markers":[{"id":"drop","at":12,"land":"note"}],"subdivision":4}'
 ```
 
 `fit` proposes constant tempos. For steps and ramps, replace `tempo_map` with a `tempo` edit, then check with `phyzome fit FILE JSON`. See `phyzome guide delivery`.
@@ -84,12 +89,10 @@ phyzome fit cue.json '{"seconds":30,"markers":[{"id":"drop","at":12,"land":"note
 
 ## 4. Deliver
 
-1. `deliver` writes exactly the requested seconds with a closing fade, and one gain to reach `target_lufs`.
-2. It refuses rather than clip: the error gives the loudest target that fits. Ask for that, or lower the loudest layers.
-3. For stems and MIDI, `render` as well.
+`deliver` writes the requested seconds with a closing fade. Choose `target_lufs`, reuse exact linear `gain`, or omit both for unity. The true-peak ceiling defaults to −1 dBTP; limiting is opt-in. Review retry JSON when offered. Verified unchanged deliveries can be replaced; keep the hidden receipt.
 
 ```sh
-phyzome deliver cue.json cue.wav '{"seconds":30,"target_lufs":-20}'
+"$p" deliver cue.json cue.wav '{"seconds":30,"target_lufs":-20}'
 ```
 
 **A loop.** There is no loop mode, and a `render` (score plus a fixed tail) does not repeat cleanly. Deliver exactly the score's length with `fade_seconds` zero: one pass with a hard cut. What rings at the cut is lost, so keep releases and `space` short at the end. More: `phyzome guide loops`.
@@ -98,17 +101,15 @@ Deeper: `phyzome guide delivery`, `phyzome guide endings`; `phyzome schema deliv
 
 ## 5. Compare versions and keep one
 
-1. Save the version you have as a take, make one change, save the result as a second take.
-2. Audition both over the same beats: A, a short gap, then B, matched in loudness so you compare the music, not the level.
-3. Keep one: restore a take, or combine whole layers from takes with `take mix`. Either is one undoable edit.
+Save two takes and audition the same beats, loudness matched. Restore the preferred take.
 
 ```sh
-phyzome take song.json save before
-phyzome edit song.json '{"op":"set","layer":"pad","param":"space","value":0.3}'
-phyzome take song.json save after
-phyzome audition song.json before-after.wav '{"start":0,"end":32,"compare":["before","after"]}'
-phyzome take song.json restore before
-phyzome take song.json list
+"$p" take song.json save before
+change song.json '{"op":"set","layer":"pad","param":"space","value":0.3}'
+"$p" take song.json save after
+"$p" audition song.json before-after.wav '{"start":0,"end":32,"compare":["before","after"]}'
+"$p" take song.json restore before
+"$p" take song.json list
 ```
 
 The response gives `difference_lu_before` (how far apart the two were) and `difference_lu` (after matching). `phyzome take FILE mix JSON` takes whole layers from different takes. Deeper: `phyzome guide takes`; `phyzome schema take_mix`.
@@ -118,16 +119,16 @@ The response gives `difference_lu_before` (how far apart the two were) and `diff
 1. Never edit their file. Copy it to a working file, or `phyzome import THEIR.mid work.json` for MIDI.
 2. `phyzome inspect FILE`: use their layer ids, voices and note indexes, never names from an example.
 3. Preview the smallest change with `phyzome diff FILE JSON`; check `changes`, then apply with `--if-match` and that `revision`.
-4. Prove it: render before and after into two folders. Only the changed layer's stem should differ; if every stem changed, compare the two responses' `common_trim_db`.
+4. Render before and after into two folders. Independent unedited stems should match unless common trim changes. Check `common_trim_db` and ducking dependencies.
 5. A refusal that names a lock means someone protected that part: ask before `unlock`.
 
 Deeper: `phyzome guide errors`, `phyzome guide memory`, `phyzome guide midi`.
 
 ## The sound in one page
 
-Starting points, not rules. Reference ranges are the middle half of what finished pieces made with PHYZOME used. For words such as warm, soft, punchy, wide or distant, `phyzome guide words` turns each into first moves on real controls.
+Reference ranges are the middle half of settings in finished pieces. See `phyzome guide words` for moves like warmer or wider.
 
-**Register first.** Where the notes sit changes the sound more than any patch setting: on a low test line, an octave down lowered every band but the lowest by about eight to eleven decibels and raised the lowest by about eight (`phyzome guide bass`).
+**Register first.** Try shifting an octave before reshaping the patch (`phyzome guide bass`).
 
 **Synths.** `poly` suits chords and drifting stereo parts, `velvet` thick pads and leads, `round` bass (mono). `tone` sets brightness, `drive` saturation, `detune_cents` the spread between oscillators; the LFO (`lfo_hz`, `lfo_depth`) moves the filter or pitch. Reference ranges: `poly: tone 0.31–0.43`, `round: tone 0.27–0.44`, `velvet: thickness 0.48–0.78`. Set `voice` first: changing it resets that layer's patch.
 
@@ -135,7 +136,7 @@ Starting points, not rules. Reference ranges are the middle half of what finishe
 
 **Drums.** `thump` (kick), `rim` (snare) and `tick` (hat) take `noise`, `strike`, `damping`, `decay_ms`, `body` and `tune_semitones`. For less hiss, more `damping` lowered the top band by five to eight decibels on every kit voice tested; less `noise` did more on `rim` and `thump`, and on `tick` it depends on the key (`phyzome guide drums`).
 
-**Levels.** `new` and `add_layer` start each voice at a level from finished pieces. Balance by turning parts down: when stems would clip, every stem is lowered by one common trim, so raising one gain can make everything else quieter.
+**Small moves.** For `set`, use exactly one of `value` (absolute) or numeric `by` (relative, only for `gain_db` and `tone`). `{"op":"set","layer":"bass","param":"gain_db","by":3}` adds three decibels: `gain 0.42` becomes about `gain 0.593266`. Silence stays silent. Maximum ≈+6.02 dB. That is `gain 2`; use "silence" for zero. For brightness try `{"op":"set","layer":"bass","param":"tone","by":0.05}` to go from `tone 0.40` to `tone 0.45`. Stay within `tone 0–1`. Out-of-range results are refused, not clamped. Common trim can lower all stems when one gets louder.
 
 **Common mistakes.**
 

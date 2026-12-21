@@ -35,6 +35,11 @@ pub(crate) const SYNTH_LIMITS: &Limits = &[
 ];
 pub(crate) const VOICE_PROCESSING_LIMITS: &Limits =
     &[("de_ess_db", -60., 0.), ("ceiling_dbtp", -24., 0.)];
+pub(crate) const DUCK_LIMITS: &Limits = &[
+    ("drop_db", 0., 60.),
+    ("attack_ms", 0.1, 5000.),
+    ("release_ms", 0.1, 10000.),
+];
 pub(crate) const MAX_RESONATORS: usize = 5;
 pub(crate) const RESONATOR_LIMITS: &Limits = &[
     ("frequency_hz", 20., 18000.),
@@ -847,14 +852,10 @@ impl Project {
                         id_rule("layer", &d.layer)
                     ));
                 }
-                range(&format!("{here}: duck.drop_db"), d.drop_db, 0., 60.)?;
-                range(&format!("{here}: duck.attack_ms"), d.attack_ms, 0.1, 5000.)?;
-                range(
-                    &format!("{here}: duck.release_ms"),
-                    d.release_ms,
-                    0.1,
-                    10000.,
-                )?;
+                let prefix = format!("{here}: duck.");
+                within(DUCK_LIMITS, &prefix, "drop_db", d.drop_db)?;
+                within(DUCK_LIMITS, &prefix, "attack_ms", d.attack_ms)?;
+                within(DUCK_LIMITS, &prefix, "release_ms", d.release_ms)?;
             }
             if l.voice == "audio" {
                 if !l.notes.is_empty()
