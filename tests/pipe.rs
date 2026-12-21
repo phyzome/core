@@ -1127,7 +1127,10 @@ fn a_symlink_and_a_hard_link_are_both_refused() {
     );
     let (name, reason) = message.split_once(": ").unwrap();
     assert_eq!(name, "link.json");
-    assert_eq!(reason, "expected a regular file with one link");
+    // A live symbolic link is refused on purpose and is named as a link,
+    // not with the generic "not a regular file" wording that would also
+    // be true of a directory and names neither (see `tests/json_arg_messages.rs`).
+    assert_eq!(reason, "is a symbolic link");
 
     fs::hard_link(dir.join("real.json"), dir.join("hardlinked.json")).unwrap();
     let out = phyzome(dir)

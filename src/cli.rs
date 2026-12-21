@@ -131,26 +131,51 @@ fn usage_failure(args: &[String]) -> Failure {
     Failure { error, usage: true }
 }
 
+/// The number named in a `json_arg` oversize message: either the real
+/// published bound of the position being read, or (`audio snap`, which has
+/// none) the plain reading limit, named as that rather than as a bound of
+/// the position.
+enum SizeLabel {
+    Bound(usize),
+    ReadLimit,
+}
+
+/// `suggest`, `preview`, `audition` and `take mix` publish their bound only
+/// through `phyzome schema` (their own constant is private to their
+/// module); read it from there rather than guess a number that could drift.
+fn schema_request_bound(key: &str) -> usize {
+    crate::schema::command(None)
+        .expect("schema command(None) does not fail")
+        ["limits"]["request_bytes"][key]
+        .as_u64()
+        .expect("published request_bytes are integers") as usize
+}
+
 /// `-` reads standard input; `@PATH` reads that file; anything else is
 /// returned unchanged, with no copy. Bounded so a JSON argument never holds
 /// more than one byte over the largest command's own size limit in memory,
-/// whichever of the three routes carried it.
-fn json_arg(source: &str) -> Result<Cow<'_, str>, String> {
+/// whichever of the three routes carried it. `label` names the position's
+/// real bound for an oversize message; it is only evaluated if one is
+/// printed, so computing it is never paid for by a success.
+fn json_arg(source: &str, label: impl FnOnce() -> SizeLabel) -> Result<Cow<'_, str>, String> {
     if source != "-" && !source.starts_with('@') {
         return Ok(Cow::Borrowed(source));
     }
-    let bound = edit::MAX_INPUT + 1;
+    let read_limit = edit::MAX_INPUT + 1;
     let (name, data): (String, Result<Vec<u8>, String>) = if source == "-" {
         (
             "standard input".to_string(),
-            read_bounded(io::stdin(), bound),
+            read_bounded(io::stdin(), read_limit, label),
         )
     } else {
         let path = &source[1..];
         if path.is_empty() {
             return Err(format!("{}: @ needs a path", model::clip(source)));
         }
-        (model::clip(path), read_file(Path::new(path), bound))
+        (
+            clip_path(path),
+            read_file(Path::new(path), read_limit, label),
+        )
     };
     let data = data.map_err(|e| format!("{name}: {e}"))?;
     if data.is_empty() {
@@ -165,23 +190,32 @@ fn json_arg(source: &str) -> Result<Cow<'_, str>, String> {
 /// directory, a device or a FIFO are all refused, named by the caller (never
 /// repeated here, so a long path cannot make a long message); a FIFO never
 /// blocks, because this metadata check alone already answers "not a regular
-/// file" before any `open` is attempted. The open itself uses the same
-/// flags `store::regular` does (read-only, no-follow, non-blocking,
-/// close-on-exec) and re-checks the opened handle, guarding the race
-/// between the two checks. Unlike calling `store::regular`, a failure of
-/// the open itself (no read permission, say) is told apart from a failure
-/// of that second check: the former is reported as the operating system's
-/// own reason, the latter as "expected a regular file with one link". A
-/// file over `bound` is refused later by `read_bounded`, not here, so both
-/// routes give the identical "too long" message.
-fn read_file(path: &Path, bound: usize) -> Result<Vec<u8>, String> {
+/// file" before any `open` is attempted. A dangling link reads as a missing
+/// file, a directory and a live link each name themselves (see
+/// `not_regular_message`); that lookup never follows the final component
+/// itself, so it cannot be fooled by a symlink into reading past this
+/// directory. The open itself uses the same flags `store::regular` does
+/// (read-only, no-follow, non-blocking, close-on-exec) and re-checks the
+/// opened handle, guarding the race between the two checks. Unlike calling
+/// `store::regular`, a failure of the open itself (no read permission, say)
+/// is told apart from a failure of that second check: the former is
+/// reported as the operating system's own reason, the latter as "expected a
+/// regular file with one link" (still accurate there: a multiply-linked
+/// file is exactly that). A file over `read_limit` is refused later by
+/// `read_bounded`, not here, so both routes give the identical "too long"
+/// message.
+fn read_file(
+    path: &Path,
+    read_limit: usize,
+    label: impl FnOnce() -> SizeLabel,
+) -> Result<Vec<u8>, String> {
     let is_regular = |m: &fs::Metadata| m.is_file() && m.nlink() == 1;
     let meta = fs::symlink_metadata(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => "no such file".to_string(),
         _ => e.to_string(),
     })?;
     if !is_regular(&meta) {
-        return Err("expected a regular file with one link".to_string());
+        return Err(not_regular_message(path, &meta));
     }
     let file = File::from(
         rustix::fs::open(
@@ -195,25 +229,77 @@ fn read_file(path: &Path, bound: usize) -> Result<Vec<u8>, String> {
     if !is_regular(&opened) {
         return Err("expected a regular file with one link".to_string());
     }
-    read_bounded(file, bound)
+    read_bounded(file, read_limit, label)
 }
 
-/// Reads at most one byte over `bound` through a bounded reader, so the
-/// caller can tell "within bound" from "longer" without ever holding more
-/// than that much in memory.
-fn read_bounded(mut reader: impl Read, bound: usize) -> Result<Vec<u8>, String> {
+/// `meta` is `path`'s own metadata, never following its final component, and
+/// is already known not to be a single-linked regular file: say which it is.
+/// A dangling link and a missing file are the same fact to the caller, so
+/// both read "no such file"; telling a dangling link from a live one takes
+/// one further `metadata` call (which does follow), made only here, in this
+/// error path, never on the path that accepts a file. A live link is named
+/// as a link, not as "not a regular file" (true of a directory too, and
+/// naming neither).
+fn not_regular_message(path: &Path, meta: &fs::Metadata) -> String {
+    if meta.is_symlink() {
+        return match fs::metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => "no such file".to_string(),
+            _ => "is a symbolic link".to_string(),
+        };
+    }
+    if meta.is_dir() {
+        return "is a directory".to_string();
+    }
+    "expected a regular file with one link".to_string()
+}
+
+/// Reads at most one byte over `read_limit` through a bounded reader, so the
+/// caller can tell "within limit" from "longer" without ever holding more
+/// than that much in memory. `read_limit` never moves (it is one byte over
+/// `edit::MAX_INPUT`, deliberately, so a merely-oversize input still reaches
+/// its own command's own, smaller check); `label` supplies only the number
+/// named in the message, evaluated here because this is the one place that
+/// is reached solely when it is about to be printed.
+fn read_bounded(
+    mut reader: impl Read,
+    read_limit: usize,
+    label: impl FnOnce() -> SizeLabel,
+) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     reader
         .by_ref()
-        .take(bound as u64 + 1)
+        .take(read_limit as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
-    if data.len() > bound {
-        return Err(format!(
-            "exceeds the {bound}-byte bound for a JSON argument"
-        ));
+    if data.len() > read_limit {
+        return Err(match label() {
+            SizeLabel::Bound(bound) => {
+                format!("exceeds the {bound}-byte bound for a JSON argument")
+            }
+            SizeLabel::ReadLimit => format!(
+                "exceeds {read_limit} bytes, the limit for reading a JSON argument from @file or -"
+            ),
+        });
     }
     Ok(data)
+}
+
+/// Like `model::clip`, but for a path: clipped to the same 64 characters and
+/// the same "(N bytes)" byte count, with the same ellipsis, but kept from
+/// the end rather than the start, so a long absolute path still shows the
+/// file name the caller is most likely to recognise instead of a run of
+/// parent directories.
+fn clip_path(path: &str) -> String {
+    const MAX: usize = 64;
+    if path.chars().count() <= MAX {
+        return path.to_string();
+    }
+    let tail: String = {
+        let mut chars: Vec<char> = path.chars().rev().take(MAX).collect();
+        chars.reverse();
+        chars.into_iter().collect()
+    };
+    format!("…{tail} ({} bytes)", path.len())
 }
 
 /// A live preview reads its own edits from standard input, so its request
@@ -253,7 +339,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<Output, Failure> {
         // pick it out of JSON text (which could hold user text that looks
         // like a revision field).
         ("diff", [file, input, flag]) if flag == "--revision" => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(edit::MAX_INPUT))?;
             let revision = store::snapshot(Path::new(file), Some(&input))?["revision"]
                 .as_str()
                 .unwrap()
@@ -297,7 +383,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             crate::media::slices(Path::new(source)).map(Some)
         }
         ("audio", [op, source, options]) if op == "snap" => {
-            let options = json_arg(options)?;
+            let options = json_arg(options, || SizeLabel::ReadLimit)?;
             let snap = crate::snap::Snap::parse(&options)?;
             crate::media::pitch(Path::new(source), Some(snap)).map(Some)
         }
@@ -330,7 +416,8 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             "snap":{"usage":"audio snap SOURCE.wav JSON","read_only":true,
                 "options":crate::schema::snap_options(),"schema":"schema.outputs.snap",
                 "confidence_min":0.8,"hop_ms":10,"root_zero":"C","ties":"lower without hysteresis",
-                "apply":"clip set correction_cents"},
+                "apply":"clip set correction_cents",
+                "size_limit":format!("none for JSON passed directly as an argument; @file and - are still read with a {}-byte limit", edit::MAX_INPUT + 1)},
             "recipes": recipes::catalog(),
             "preview": crate::audio::preview_catalog(),
             "audition": crate::audio::audition_catalog(),
@@ -353,12 +440,12 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         ("schema", [name]) => crate::schema::command(Some(name)).map(Some),
         ("schema", [input, op]) if input == "edit" => crate::schema::command_edit_op(op).map(Some),
         ("new", [file, input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(crate::new::MAX_REQUEST))?;
             crate::new::run(Path::new(file), &input).map(Some)
         }
         ("recipes", []) => recipes::list("{}").map(Some),
         ("recipes", [input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(recipes::MAX_QUERY_WITH_POINTS))?;
             recipes::list(&input).map(Some)
         }
         ("diagnose", [file]) => diagnose::report(Path::new(file), None).map(Some),
@@ -366,11 +453,11 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             diagnose::report(Path::new(file), Some(Path::new(mix))).map(Some)
         }
         ("suggest", [file, input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(schema_request_bound("suggest")))?;
             diagnose::suggest(Path::new(file), &input).map(Some)
         }
         ("preview", [file, out, input]) => {
-            let resolved = json_arg(input)?;
+            let resolved = json_arg(input, || SizeLabel::Bound(schema_request_bound("preview")))?;
             if input == "-" && requests_live(&resolved) {
                 Err("a live preview reads its edits from standard input; \
                      pass the request as an argument or @file"
@@ -380,24 +467,24 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             }
         }
         ("audition", [file, out, input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(schema_request_bound("audition")))?;
             crate::audio::audition(Path::new(file), Path::new(out), &input).map(Some)
         }
         ("fit", [input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(timing::MAX_REQUEST))?;
             timing::fit(&input).map(Some)
         }
         ("fit", [file, input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(timing::MAX_REQUEST))?;
             crate::audio::fit_file(Path::new(file), &input).map(Some)
         }
         ("cues", [file]) => timing::cues(Path::new(file), None).map(Some),
         ("cues", [file, input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(timing::MAX_CUES_REQUEST))?;
             timing::cues(Path::new(file), Some(&input)).map(Some)
         }
         ("deliver", [file, out, input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(timing::MAX_REQUEST))?;
             crate::audio::deliver(Path::new(file), Path::new(out), &input).map(Some)
         }
         ("summary", [file]) => store::project_summary(Path::new(file)).map(Some),
@@ -416,15 +503,15 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             store::snapshot(Path::new(file), None).map(Some)
         }
         ("diff", [file, input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(edit::MAX_INPUT))?;
             store::snapshot(Path::new(file), Some(&input)).map(Some)
         }
         ("edit", [file, input]) => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(edit::MAX_INPUT))?;
             store::change(Path::new(file), Step::Edit(&input), None).map(Some)
         }
         ("edit", [file, input, flag, hash]) if flag == "--if-match" => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(edit::MAX_INPUT))?;
             store::change(Path::new(file), Step::Edit(&input), Some(hash)).map(Some)
         }
         ("undo", [file]) => store::change(Path::new(file), Step::Undo, None).map(Some),
@@ -553,7 +640,7 @@ fn take(file: &Path, rest: &[String]) -> Result<Option<Value>, String> {
             store::change(file, Step::Restore(name), guard)
         }
         ([action, input], _) if action == "mix" => {
-            let input = json_arg(input)?;
+            let input = json_arg(input, || SizeLabel::Bound(schema_request_bound("take_mix")))?;
             store::change(file, Step::Mix(&input), guard)
         }
         _ => return Ok(None),
