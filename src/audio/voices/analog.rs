@@ -358,6 +358,11 @@ impl Voice {
         let hz = (base * c.pitch_ratio).min(16_000.);
         let tracked = (tracking * c.pitch_ratio).min(16_000.);
         let vel = self.velocity.at(i);
+        // Only a set or laned cutoff is tracked: the voice's own follows the key.
+        let fixed = c.cutoff.map(|hz| match c.p.cutoff_tracking {
+            0. => hz,
+            amount => hz * (tracked / frequency(60.)).powf(amount as f32),
+        });
         let level = if c.bass { 0.49 } else { 0.32 };
         let tone = c.tone;
         let color = 0.48 * tone + 0.45 * m + 0.07 * vel;
@@ -388,9 +393,8 @@ impl Voice {
             // This pre-filter bandwidth guard follows the actual oscillator.
             let upper = 1. - smooth((hz - 2100.) / 1700.);
             let source = 0.98 * sub - upper * (0.44 * edge + 0.53 * octave);
-            let cutoff = c
-                .cutoff
-                .unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
+            let cutoff =
+                fixed.unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
             let x = filters[0].tick(source, g, c.damping.unwrap_or(1.39 - 0.43 * color));
             let y = gain * warm(x) * (0.88 + 0.12 * bite);
@@ -419,10 +423,7 @@ impl Voice {
             ];
             let push = 0.14 * decay(t, 5.4) + 0.09 * smooth(t * 0.65);
             let sheen = (color + push + 0.072 * sway).max(0.);
-            let cutoff = c
-                .cutoff
-                .unwrap_or(tracked * 1.56 + 90. + 3500. * sheen * sheen)
-                * sweep;
+            let cutoff = fixed.unwrap_or(tracked * 1.56 + 90. + 3500. * sheen * sheen) * sweep;
             let first_hz = if c.cutoff.is_some() {
                 cutoff.clamp(35., 16_000.)
             } else {
@@ -452,9 +453,7 @@ impl Voice {
             let sides = weight * (0.48 + 0.37 * held);
             let bite = decay(t, 6. + 8. * tap) * (1. - held);
             let sheen = color + 0.065 * slow_wave + 0.17 * bite + 0.08 * held * smooth(t * 0.49);
-            let cutoff = c
-                .cutoff
-                .unwrap_or(tracked * 1.45 + 105. + 3380. * sheen * sheen);
+            let cutoff = fixed.unwrap_or(tracked * 1.45 + 105. + 3380. * sheen * sheen);
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
             let damping = c.damping.unwrap_or(1.39 - 0.61 * color);
             let level = gain * (0.85 + 0.19 * m + 0.19 * bite);

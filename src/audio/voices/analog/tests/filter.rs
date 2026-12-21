@@ -420,6 +420,60 @@ mod f2 {
     }
 
     #[test]
+    fn a_bend_moves_the_cutoff_by_the_power_of_the_amount() {
+        for voice in VOICES {
+            for amount in [0.5, 2.] {
+                let mut l = single(voice, 48);
+                l.lanes = vec![held(Param::PitchSemitones, 7.)];
+                let moved = dry(&tracked(&with_cutoff(&l, 800.), amount));
+                let expected = dry(&with_cutoff(&l, 800. * factor(amount, 55.)));
+                close(&moved, &expected, 1e-4, &format!("{voice} {amount}"));
+            }
+        }
+    }
+
+    /// With no glide the pitch jumps, but the cutoff slews as the voice's own
+    /// does. A lane is too smooth to write that, so run the voice by hand.
+    #[test]
+    fn legato_without_glide_slews_the_tracked_cutoff() {
+        const JOIN: usize = 6000;
+        for voice in VOICES {
+            let l = tracked(&with_cutoff(&layer(voice), 600.), 1.);
+            let run = |hz: Option<&dyn Fn(usize) -> f32>| {
+                let mut c = Controls::new(&l);
+                c.set_filter(Some(600.), Some(0.8));
+                if hz.is_some() {
+                    c.p.cutoff_tracking = 0.;
+                }
+                let mut v = Voice::new(&note(0., 1., 48), BEAT, 42, &c);
+                let mut audio = vec![[0.; 2]; BEAT];
+                for (i, frame) in audio.iter_mut().enumerate() {
+                    if i == JOIN {
+                        v.join(i, &note(0., 1., 72), 0);
+                    }
+                    if let Some(hz) = hz {
+                        c.cutoff = Some(hz(i));
+                    }
+                    v.tick(frame, i, 0.5, &c);
+                }
+                audio
+            };
+            let moved = run(None);
+            let slewed = run(Some(&|i| {
+                let way = (i.saturating_sub(JOIN) as f64 / SLEW as f64).min(1.);
+                (600. * factor(1., 48. + 24. * way)) as f32
+            }));
+            close(&moved, &slewed, 1e-4, voice);
+            let jumped = run(Some(&|i| if i < JOIN { 300. } else { 1200. }));
+            let gap = moved
+                .iter()
+                .zip(&jumped)
+                .fold(0_f32, |a, (x, y)| a.max((x[0] - y[0]).abs()));
+            assert!(gap > 0.01 * peak(&moved), "{voice}: {gap}");
+        }
+    }
+
+    #[test]
     fn the_tracked_cutoff_keeps_the_limits_and_clamps_last() {
         for voice in VOICES {
             for (key, hz) in [(127, 16000.), (0, 35.)] {
