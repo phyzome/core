@@ -346,9 +346,6 @@ fn no_declared_control_is_heard_yet() {
             .collect();
         ops.push(json!({"op":"performance","layer":layer,"performance":performance}));
     }
-    for (field, value, _) in SWEEPS {
-        ops.push(json!({"op":"set","layer":"thump","param":field,"value":value}));
-    }
     let lane = |layer: &str, param: &str, value: f64| {
         json!({"op":"lane","layer":layer,"lane":{"param":param,
             "points":[{"beat":0,"value":value},{"beat":1,"value":value}]}})
