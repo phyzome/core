@@ -2384,11 +2384,12 @@ pub(crate) fn command(name: Option<&str>) -> Result<Value, String> {
 }
 
 /// `schema edit OP`: one op's branch of `edit_op`, with only the
-/// definitions it reaches, no `notes` or `keywords`. `examples` is that op's
-/// own occurrences in the worked `edit` examples, each as a single op
-/// object, in document order, without duplicates; omitted if there are
-/// none. The op names come from `edit_op`'s own branches, so a new op needs
-/// no change here.
+/// definitions it reaches, and without the `notes` and `keywords` fields
+/// that `schema NAME` replies carry. `examples` is that op's own
+/// occurrences in the worked `edit` examples, each as a single op object,
+/// in document order, without duplicates; omitted if there are none. The
+/// op names come from `edit_op`'s own branches, so a new op needs no
+/// change here.
 pub(crate) fn command_edit_op(op: &str) -> Result<Value, String> {
     let defs = defs();
     let all = inputs();
