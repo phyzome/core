@@ -130,18 +130,26 @@ fn invalid_ops_and_a_missing_file_fail_exactly_as_the_full_form_does() {
     let base = r#"{"op":"set","layer":"pad","param":"tone","value":0.3}"#;
     let oversized = format!("{base}{}", " ".repeat(128 * 1024 - base.len() + 1));
     let file_path = dir.join("p.json").into_os_string().into_string().unwrap();
-    // Called in-process, as `tests/batch_errors.rs` already does, to bypass
-    // the OS argv limit rather than go through this file's own `run` (a
-    // child process); same retry for a lock another test's child process
-    // briefly shares before it execs.
-    let in_process = |args: &[&str]| loop {
-        let reply = phyzome::cli::run(args.iter().map(OsString::from));
-        match &reply {
-            Err(e) if e.error.starts_with("cannot lock output parent") => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+    // Retried while locked, for a lock another test's child process briefly
+    // shares before it execs; capped the same way as the identical retry in
+    // `tests/batch_errors.rs` (same try count, same sleep, same message), so
+    // a lock that is never released fails this test instead of hanging it.
+    const LOCK_RETRIES: u32 = 200;
+    let in_process = |args: &[&str]| {
+        for try_ in 1..=LOCK_RETRIES {
+            match phyzome::cli::run(args.iter().map(OsString::from)) {
+                Err(e) if e.error.starts_with("cannot lock output parent") => {
+                    if try_ == LOCK_RETRIES {
+                        panic!(
+                            "cannot lock output parent: still locked after {LOCK_RETRIES} tries"
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                other => return other,
             }
-            _ => break reply,
         }
+        unreachable!()
     };
     let full = match in_process(&["diff", &file_path, &oversized]) {
         Err(e) => e,

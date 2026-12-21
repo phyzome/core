@@ -165,6 +165,97 @@ fn cues_names_its_own_4096_byte_bound() {
     );
 }
 
+/// `recipes` has two published request-byte bounds (`phyzome schema`'s
+/// `limits.request_bytes.recipes` and its `recipes_with_points`); the lower
+/// one is only checked once a query without a `points` field has already
+/// parsed as JSON, so an oversize, unparsed argument can never be refused
+/// against it. The higher one is checked first, unconditionally, before any
+/// parsing is attempted (confirmed by reading `recipes::list`), and is the
+/// one this message names.
+#[test]
+fn recipes_names_its_own_65536_byte_bound() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("big.json"), " ".repeat(128 * 1024 + 2)).unwrap();
+    let message = refused(dir, &["recipes", "@big.json"]);
+    assert_eq!(
+        message,
+        "big.json: exceeds the 65536-byte bound for a JSON argument"
+    );
+}
+
+/// `fit` takes a request alone or a project ahead of it; both arms in
+/// `dispatch` read the same bound and are refused the same way, confirmed
+/// by reading both rather than assumed.
+#[test]
+fn fit_names_its_own_65536_byte_bound_with_or_without_a_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    fs::write(dir.join("big.json"), " ".repeat(128 * 1024 + 2)).unwrap();
+    for args in [
+        &["fit", "@big.json"][..],
+        &["fit", "p.json", "@big.json"][..],
+    ] {
+        let message = refused(dir, args);
+        assert_eq!(
+            message, "big.json: exceeds the 65536-byte bound for a JSON argument",
+            "{args:?}"
+        );
+    }
+}
+
+/// `deliver` shares `fit`'s bound. The oversize argument is refused before
+/// FILE or OUT.wav is opened, confirmed by reading `dispatch`'s `deliver`
+/// arm, so neither needs to exist here.
+#[test]
+fn deliver_names_its_own_65536_byte_bound() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    fs::write(dir.join("big.json"), " ".repeat(128 * 1024 + 2)).unwrap();
+    let message = refused(dir, &["deliver", "p.json", "out.wav", "@big.json"]);
+    assert_eq!(
+        message,
+        "big.json: exceeds the 65536-byte bound for a JSON argument"
+    );
+}
+
+/// `diff FILE JSON --revision` is matched ahead of the general dispatch
+/// table but shares `edit` and plain `diff`'s 131072-byte bound; it needs
+/// its own coverage since it is its own arm, not inherited from theirs.
+#[test]
+fn diff_with_revision_names_its_own_131072_byte_bound() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    fs::write(dir.join("big.json"), " ".repeat(128 * 1024 + 2)).unwrap();
+    let message = refused(dir, &["diff", "p.json", "@big.json", "--revision"]);
+    assert_eq!(
+        message,
+        "big.json: exceeds the 131072-byte bound for a JSON argument"
+    );
+}
+
+/// `edit FILE JSON --if-match HASH` shares the same bound. The oversize
+/// argument is refused before HASH is ever looked at, confirmed by reading
+/// this arm in `dispatch`, so any well-formed hash does here.
+#[test]
+fn edit_with_if_match_names_its_own_131072_byte_bound() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    new_project(dir);
+    fs::write(dir.join("big.json"), " ".repeat(128 * 1024 + 2)).unwrap();
+    let message = refused(
+        dir,
+        &["edit", "p.json", "@big.json", "--if-match", &"0".repeat(64)],
+    );
+    assert_eq!(
+        message,
+        "big.json: exceeds the 131072-byte bound for a JSON argument"
+    );
+}
+
 /// The read threshold itself has not moved: a 131073-byte input (one byte
 /// over `edit::MAX_INPUT`, `json_arg`'s deliberate read limit) is still
 /// read in full and still reaches `edit`'s own, smaller check, with
