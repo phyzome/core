@@ -53,10 +53,11 @@ fn present_values<'de, D: serde::Deserializer<'de>>(
 /// `values`'s own shape: an object, read entry by entry so a repeated key is
 /// seen (serde's map types silently keep the last one) and entries keep the
 /// order they were written in; anything else is kept for its own refusal.
-/// Applied recursively, so an entry's own value (which can itself be an
-/// object, `{"by": ...}`) gets the same key-preserving reading, and a
-/// repeated `by` inside one entry is just as visible as a repeated entry
-/// name in the outer object.
+/// The key-preserving read follows an object's entries, including an entry
+/// whose own value is itself an object (so a repeated `by` is as visible as
+/// a repeated entry name); an array element is read as plain JSON, because
+/// no control takes an array: any array-shaped `value` or `by` is refused
+/// on type before a nested key could matter.
 pub(crate) enum ValuesInput {
     Object(Vec<(String, ValuesInput)>),
     Other(Value),
