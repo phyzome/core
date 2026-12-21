@@ -37,31 +37,6 @@ fn reject_both(dir: &Path, ops: &str) -> String {
     diff["error"].as_str().unwrap().into()
 }
 
-/// Lock contention from another test's briefly-shared child (see the
-/// comment at the call site) is retried; a lock that is never released
-/// would otherwise hang the test instead of failing it.
-const LOCK_RETRIES: u32 = 200;
-
-/// Retries `call` while it answers with "cannot lock output parent", up to
-/// `LOCK_RETRIES` times, then panics naming the lock and the try count
-/// instead of retrying forever.
-fn retry_while_locked<T>(
-    mut call: impl FnMut() -> Result<T, phyzome::cli::Failure>,
-) -> Result<T, phyzome::cli::Failure> {
-    for try_ in 1..=LOCK_RETRIES {
-        match call() {
-            Err(e) if e.error.starts_with("cannot lock output parent") => {
-                if try_ == LOCK_RETRIES {
-                    panic!("cannot lock output parent: still locked after {LOCK_RETRIES} tries");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            other => return other,
-        }
-    }
-    unreachable!()
-}
-
 fn ordered(error: &str, diagnostics: &[&str]) {
     let mut rest = error;
     for want in diagnostics {
@@ -346,7 +321,7 @@ fn batch_count_and_input_byte_limits_are_preserved() {
         // starts a child, that child briefly shares this directory's lock
         // until it execs, so a lock refusal here is retried.
         let call = |input: &str| {
-            retry_while_locked(|| {
+            common::retry_while_locked(|| {
                 phyzome::cli::run(
                     [
                         OsString::from(cmd),
@@ -373,7 +348,7 @@ fn batch_count_and_input_byte_limits_are_preserved() {
 fn lock_retry_gives_up_after_the_cap_names_tries_exceeded() {
     let calls = std::cell::Cell::new(0u32);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        retry_while_locked(|| -> Result<(), phyzome::cli::Failure> {
+        common::retry_while_locked(|| -> Result<(), phyzome::cli::Failure> {
             calls.set(calls.get() + 1);
             Err("cannot lock output parent: x".to_string().into())
         })
@@ -391,7 +366,7 @@ fn lock_retry_gives_up_after_the_cap_names_tries_exceeded() {
         message.contains("cannot lock output parent") && message.contains("200 tries"),
         "{message}"
     );
-    assert_eq!(calls.get(), LOCK_RETRIES);
+    assert_eq!(calls.get(), common::LOCK_RETRIES);
 }
 
 #[test]

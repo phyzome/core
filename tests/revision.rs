@@ -131,31 +131,20 @@ fn invalid_ops_and_a_missing_file_fail_exactly_as_the_full_form_does() {
     let oversized = format!("{base}{}", " ".repeat(128 * 1024 - base.len() + 1));
     let file_path = dir.join("p.json").into_os_string().into_string().unwrap();
     // Retried while locked, for a lock another test's child process briefly
-    // shares before it execs; capped the same way as the identical retry in
-    // `tests/batch_errors.rs` (same try count, same sleep, same message), so
-    // a lock that is never released fails this test instead of hanging it.
-    const LOCK_RETRIES: u32 = 200;
-    let in_process = |args: &[&str]| {
-        for try_ in 1..=LOCK_RETRIES {
-            match phyzome::cli::run(args.iter().map(OsString::from)) {
-                Err(e) if e.error.starts_with("cannot lock output parent") => {
-                    if try_ == LOCK_RETRIES {
-                        panic!(
-                            "cannot lock output parent: still locked after {LOCK_RETRIES} tries"
-                        );
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                other => return other,
-            }
-        }
-        unreachable!()
-    };
-    let full = match in_process(&["diff", &file_path, &oversized]) {
+    // shares before it execs; `common::retry_while_locked` caps the retry
+    // and panics naming the lock and the try count instead of retrying
+    // forever, the same as `tests/batch_errors.rs`'s identical contention.
+    let diff_args: &[&str] = &["diff", &file_path, &oversized];
+    let full = match common::retry_while_locked(|| {
+        phyzome::cli::run(diff_args.iter().map(OsString::from))
+    }) {
         Err(e) => e,
         Ok(_) => panic!("oversized: full form unexpectedly succeeded"),
     };
-    let revision = match in_process(&["diff", &file_path, &oversized, "--revision"]) {
+    let revision_args: &[&str] = &["diff", &file_path, &oversized, "--revision"];
+    let revision = match common::retry_while_locked(|| {
+        phyzome::cli::run(revision_args.iter().map(OsString::from))
+    }) {
         Err(e) => e,
         Ok(_) => panic!("oversized: --revision form unexpectedly succeeded"),
     };
