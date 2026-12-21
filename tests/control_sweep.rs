@@ -132,6 +132,7 @@ fn unavailable(op: &str, id: &str, voice: &str, group: &Value) -> String {
         "set" if voice == "round" && id == "pulse_width" => {
             "pulse_width requires poly or velvet".into()
         }
+        "set" if id == "pulse_width" => "pulse_width expected a poly or velvet voice".into(),
         "set" if group == "synth" => format!("{id} expected a poly, round or velvet voice"),
         "set" if group == "drum" => format!("{id} expected a thump, rim or tick voice"),
         "performance" if voice == "audio" => "no notes, instrument patch or performance".into(),

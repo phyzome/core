@@ -9,6 +9,8 @@ enum Source {
     Gesture(String),
     Automation,
     Performance,
+    /// A `set` that may have removed the cutoff `cutoff_tracking` follows.
+    CutoffCleared,
 }
 
 pub(super) struct Target {
@@ -41,6 +43,22 @@ fn set_target(layer: &str, param: &str) -> Option<Target> {
 }
 
 pub(super) fn targets(edit: &Edit) -> Vec<Target> {
+    let mut all = written(edit);
+    let cleared: Vec<Target> = all
+        .iter()
+        .filter(|t| t.param == "cutoff_hz" && t.source == Source::Base)
+        .map(|t| Target {
+            layer: t.layer.clone(),
+            source: Source::CutoffCleared,
+            param: "cutoff_tracking",
+            db: false,
+        })
+        .collect();
+    all.extend(cleared);
+    all
+}
+
+fn written(edit: &Edit) -> Vec<Target> {
     let target = |layer: &String, source, param| Target {
         layer: layer.clone(),
         source,
@@ -125,13 +143,18 @@ fn link<'a>(l: &'a Layer, param: &str) -> Option<(&'a super::Gesture, &'a crate:
 impl Target {
     fn changed(&self, old: Option<&Layer>, new: &Layer) -> bool {
         let p = self.param;
+        let tracking = |l: &Layer| l.performance.map_or(0., |p| p.cutoff_tracking);
         match &self.source {
             Source::Base => fixed(new, p).is_some_and(|v| Some(v) != old.and_then(|l| fixed(l, p))),
             Source::Automation => old.is_none_or(|l| l.automation != new.automation),
-            Source::Performance => {
-                let tracking = |l: &Layer| l.performance.map_or(0., |p| p.cutoff_tracking);
-                tracking(new) != 0. && old.map(tracking) != Some(tracking(new))
-            }
+            // Tracking written by the same batch has its own warning.
+            Source::CutoffCleared => old.is_some_and(|l| {
+                fixed(l, "cutoff_hz").is_some()
+                    && fixed(new, "cutoff_hz").is_none()
+                    && tracking(new) != 0.
+                    && tracking(l) == tracking(new)
+            }),
+            Source::Performance => tracking(new) != 0. && old.map(tracking) != Some(tracking(new)),
             Source::Lane => lane(new, p).is_some_and(|v| Some(v) != old.and_then(|l| lane(l, p))),
             Source::Gesture(id) => link(new, p).is_some_and(|(g, a)| {
                 g.id == *id
@@ -218,6 +241,11 @@ fn noise_off(l: &Layer) -> bool {
     l.drum.is_some_and(|d| d.noise == 0.)
 }
 
+// At most two decimals, for a message.
+fn short(x: f64) -> f64 {
+    (x * 100.).round() / 100.
+}
+
 // The delay line holds 1.5 seconds, and a synced delay keeps one length
 // for the whole score.
 fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
@@ -232,17 +260,20 @@ fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
             .map(|p| a.from + (a.to - a.from) * p.value)
             .fold(0., f64::max)
     };
-    let bpm = project.bpm;
-    let seconds = peak * 60. / bpm;
+    let seconds = peak * 60. / project.bpm;
     let mut why = vec![];
     if seconds > 1.5 {
         why.push(format!(
-            "{PARAM} {peak} is {seconds} seconds at {bpm} BPM, longer than the 1.5 second delay line"
+            "{PARAM} {} is {} seconds at {} BPM, longer than the 1.5 second delay line",
+            short(peak),
+            short(seconds),
+            short(project.bpm)
         ));
     }
     if peak > 0. && !project.tempo_map.is_empty() {
         why.push(format!(
-            "{PARAM} follows the base tempo ({bpm} BPM), not tempo_map"
+            "{PARAM} follows the base tempo ({} BPM), not tempo_map",
+            short(project.bpm)
         ));
     }
     (!why.is_empty()).then(|| why.join("; "))

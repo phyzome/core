@@ -385,7 +385,7 @@ fn every_wire_control_has_one_complete_row() {
         strike damping noise body decay_ms tune_semitones gain pan width delay_send room_send chorus_send
         delay_ms delay_feedback delay_hz room_decay room_damping eq_db eq_hz eq_q comp_mix threshold_db
         ratio comp_attack_ms comp_release_ms makeup_db color noise_lowpass_hz noise_highpass_hz
-        mod_ratio am_depth ring_mix fm_index crush fold clip ping_pong delay_sync_beats noise_resonance
+        mod_ratio am_depth ring_mix fm_index crush fold hard_clip ping_pong delay_sync_beats noise_resonance
         pulse_width".split_whitespace().collect();
     for id in ["de_ess_db", "ceiling_dbtp"] {
         let row = rows.remove(&("voice_processing", id)).unwrap();

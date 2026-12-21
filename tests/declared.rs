@@ -212,6 +212,11 @@ fn round_has_no_pulse_width() {
     let set =
         |param: &str, value: Value| json!({"op":"set","layer":"round","param":param,"value":value});
     refused(d, set("pulse_width", json!(0.5)), "requires poly or velvet");
+    refused(
+        d,
+        json!({"op":"set","layer":"thump","param":"pulse_width","value":0.5}),
+        "pulse_width expected a poly or velvet voice; this layer's voice is thump",
+    );
     for target in ["lfo_target", "lfo2_target"] {
         refused(
             d,
@@ -251,6 +256,18 @@ fn declared_controls_warn_where_they_cannot_act() {
     let reply = edit(d, json!([tracking, set("poly", "cutoff_hz", 800.)]));
     assert!(warnings(&reply).is_empty(), "{reply}");
 
+    // Returning the cutoff to the voice's own leaves tracking idle.
+    let auto = json!({"op":"set","layer":"poly","param":"cutoff_hz","value":"auto"});
+    let reply = edit(d, auto.clone());
+    assert!(warnings(&reply)[0].contains("cutoff_tracking has no effect here"));
+    edit(d, set("poly", "cutoff_hz", 800.));
+    let values = json!({"op":"set","layer":"poly","values":{"cutoff_hz":"auto"}});
+    assert_eq!(warnings(&edit(d, values)).len(), 1);
+    edit(d, set("poly", "cutoff_hz", 800.));
+    edit(d, lane("poly", "cutoff_hz", 900.));
+    let reply = edit(d, auto);
+    assert!(warnings(&reply).is_empty(), "{reply}");
+
     for (param, value) in [
         ("cutoff_hz", 900.),
         ("resonance", 0.4),
@@ -283,8 +300,13 @@ fn declared_controls_warn_where_they_cannot_act() {
     // At 120 BPM, 3 beats are the whole 1.5 seconds.
     let reply = edit(d, lane("poly", "delay_sync_beats", 3.));
     assert!(warnings(&reply).is_empty(), "{reply}");
-    let reply = edit(d, lane("poly", "delay_sync_beats", 4.));
-    assert!(warnings(&reply)[0].contains("longer than the 1.5 second delay line"));
+    let reply = edit(d, lane("poly", "delay_sync_beats", 10. / 3.));
+    assert_eq!(
+        warnings(&reply),
+        [
+            "op 0 (poly): delay_sync_beats 3.33 is 1.67 seconds at 120 BPM, longer than the 1.5 second delay line"
+        ]
+    );
     let tempo = json!({"op":"tempo","bpm":120,"tempo_map":[{"beat":0,"bpm":120}]});
     let reply = edit(d, json!([tempo, lane("poly", "delay_sync_beats", 1.)]));
     assert!(warnings(&reply)[0].contains("not tempo_map"), "{reply}");
@@ -332,7 +354,13 @@ fn no_declared_control_is_heard_yet() {
             "points":[{"beat":0,"value":value},{"beat":1,"value":value}]}})
     };
     for layer in VOICES {
-        for param in ["crush", "fold", "clip", "ping_pong", "delay_sync_beats"] {
+        for param in [
+            "crush",
+            "fold",
+            "hard_clip",
+            "ping_pong",
+            "delay_sync_beats",
+        ] {
             ops.push(lane(layer, param, 0.7));
         }
     }

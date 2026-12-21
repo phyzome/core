@@ -118,7 +118,7 @@ params! {
     FmIndex: "fm_index", 0., 2., "rad", "linear", "held", ANALOG, Fixed(0.);
     Crush: "crush", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
     Fold: "fold", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
-    Clip: "clip", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
+    HardClip: "hard_clip", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
     PingPong: "ping_pong", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
     DelaySyncBeats: "delay_sync_beats", 0., 4., "beats", "linear", "mix", ALL, Fixed(0.);
     NoiseResonance: "noise_resonance", 0., 1., "fraction", "linear", "continuous", ANALOG, Fixed(0.);

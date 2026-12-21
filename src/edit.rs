@@ -733,10 +733,13 @@ fn apply_param(
     // field, so it drops the prefix the way the unknown-parameter arm
     // below already does for the same reason.
     let voice_prefix = if in_values { "" } else { "param: " };
+    let synths = if param == "pulse_width" {
+        "poly or velvet"
+    } else {
+        "poly, round or velvet"
+    };
     let patch = layer.synth.as_mut().ok_or_else(|| {
-        format!(
-            "{voice_prefix}{shown} expected a poly, round or velvet voice; this layer's voice is {voice}"
-        )
+        format!("{voice_prefix}{shown} expected a {synths} voice; this layer's voice is {voice}")
     });
     let drum = layer.drum.as_mut().ok_or_else(|| {
         format!(
