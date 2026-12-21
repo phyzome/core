@@ -402,6 +402,82 @@ fn values_op_warnings_equal_the_same_entries_as_separate_set_ops() {
     assert_eq!(values_warnings, warnings(&separate_reply));
 }
 
+/// `gain_db` inside `values` targets the same special `gain` (`db:true`)
+/// target as the single-param form, both set absolutely and with `by`.
+#[test]
+fn values_op_warnings_for_gain_db_equal_the_same_entry_as_a_separate_set_op() {
+    for by in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        score(dir, KEYS, "poly", true);
+        let writer = lane(KEYS, "gain", 0.5);
+        cli(dir, &["edit", "p", &writer.to_string()], true);
+
+        let (values_op, separate) = if by {
+            (
+                json!({"op":"set","layer":KEYS,"values":{"gain_db":{"by":-3}}}),
+                json!([{"op":"set","layer":KEYS,"param":"gain_db","by":-3}]),
+            )
+        } else {
+            (
+                json!({"op":"set","layer":KEYS,"values":{"gain_db":-6}}),
+                json!([{"op":"set","layer":KEYS,"param":"gain_db","value":-6}]),
+            )
+        };
+        let values_reply = cli(dir, &["diff", "p", &values_op.to_string()], true);
+        let separate_reply = cli(dir, &["diff", "p", &separate.to_string()], true);
+        let values_warnings = warnings(&values_reply);
+        assert_eq!(values_warnings.len(), 1, "{by}: {values_reply}");
+        assert!(
+            values_warnings[0].contains("gain_db"),
+            "{by}: {values_reply}"
+        );
+        assert_eq!(values_warnings, warnings(&separate_reply), "{by}");
+    }
+}
+
+/// Several entries in one `values` op, two of them masked by an earlier
+/// lane writer and one not, warn exactly as the same entries written as
+/// separate `set` ops would.
+#[test]
+fn values_op_with_several_entries_masks_the_same_ones_as_separate_set_ops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    score(dir, KEYS, "poly", true);
+    let writers = json!([lane(KEYS, "tone", 0.9), lane(KEYS, "width", 0.8)]);
+    cli(dir, &["edit", "p", &writers.to_string()], true);
+
+    let values_op = json!({"op":"set","layer":KEYS,"values":{"tone":0.5,"width":0.5,"gain":0.6}});
+    let separate = json!([
+        {"op":"set","layer":KEYS,"param":"tone","value":0.5},
+        {"op":"set","layer":KEYS,"param":"width","value":0.5},
+        {"op":"set","layer":KEYS,"param":"gain","value":0.6}
+    ]);
+    let values_reply = cli(dir, &["diff", "p", &values_op.to_string()], true);
+    let separate_reply = cli(dir, &["diff", "p", &separate.to_string()], true);
+    let values_warnings = warnings(&values_reply);
+    assert_eq!(values_warnings.len(), 2, "{values_reply}");
+    assert!(
+        values_warnings.iter().any(|w| w.contains("tone")),
+        "{values_reply}"
+    );
+    assert!(
+        values_warnings.iter().any(|w| w.contains("width")),
+        "{values_reply}"
+    );
+    // Each form's own warnings name the right op (one op for `values`, three
+    // for the separate ops): compare the entry each names, not which op.
+    let without_op = |w: &&str| {
+        w.split_once("): ")
+            .map_or((*w).into(), |(_, rest)| rest.into())
+    };
+    let mut a: Vec<String> = values_warnings.iter().map(without_op).collect();
+    let mut b: Vec<String> = warnings(&separate_reply).iter().map(without_op).collect();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b);
+}
+
 #[test]
 fn automation_can_still_use_the_fixed_pan_or_lfo_clock() {
     for (param, held, value) in [("pan", 0.75, 0.750000029), ("lfo_hz", 0.18, 6.)] {

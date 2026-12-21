@@ -30,7 +30,7 @@ pub(crate) const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// Every keyword the schemas use. Annotations (`title`, `description`,
 /// `default`, `examples`, `$comment`) never affect validity.
-pub(crate) const KEYWORDS: [&str; 27] = [
+pub(crate) const KEYWORDS: [&str; 29] = [
     "$schema",
     "$defs",
     "$ref",
@@ -46,8 +46,10 @@ pub(crate) const KEYWORDS: [&str; 27] = [
     "required",
     "additionalProperties",
     "items",
+    "prefixItems",
     "minItems",
     "maxItems",
+    "uniqueItems",
     "minProperties",
     "maxProperties",
     "minimum",
@@ -326,6 +328,33 @@ fn defs() -> Map<String, Value> {
                 ],
                 &["beat", "len", "key", "vel"],
             ),
+            "notes on the same key of one layer may not overlap",
+        ),
+    );
+    def(
+        "note_row",
+        cross(
+            json!({
+                "type": "array",
+                "prefixItems": [
+                    cross(
+                        num(0., model::MAX_BEATS),
+                        "before the score's (or motif's) beats",
+                    ),
+                    cross(
+                        with(above(0.), "maximum", model::MAX_BEATS),
+                        "at least one MIDI tick (1/480 beat) once start and end round to ticks; beat + len at most the beats",
+                    ),
+                    doc(
+                        json!({"oneOf": [int(0, 127), with(list(int(0, 127), 1, None), "uniqueItems", true)]}),
+                        "a single MIDI key, or a chord: a nonempty array of distinct keys (each 0..=127), sharing this row's beat, len and vel",
+                    ),
+                    int(1, 127),
+                ],
+                "items": false,
+                "minItems": 4,
+                "maxItems": 4,
+            }),
             "notes on the same key of one layer may not overlap",
         ),
     );
@@ -1265,6 +1294,14 @@ fn edit_op() -> Value {
             "insert",
             vec![layer(), ("note", rf("note"))],
             &["layer", "note"],
+        ),
+        op(
+            "notes",
+            vec![
+                layer(),
+                ("rows", list(rf("note_row"), 1, Some(edit::MAX_NOTE_ROWS))),
+            ],
+            &["layer", "rows"],
         ),
         op(
             "modify",
@@ -2851,6 +2888,10 @@ const MEANINGS: &[(&str, &str)] = &[
         "Several settings of this layer at once, applied in the order written; all or nothing with the op.",
     ),
     ("insert.note", "The note to append to the layer's notes."),
+    (
+        "notes.rows",
+        "Several notes to append in one op: each row [beat, len, key, vel], key a single MIDI key or a chord (a nonempty array of distinct keys), appended in row order, a chord's notes in key order.",
+    ),
     ("modify.note", "The note that replaces the one at index."),
     (
         "index",
@@ -3213,6 +3254,11 @@ fn describe_fields(schema: &mut Value, context: &str) {
             describe_fields(sub, &context);
         }
     }
+    if let Some(Value::Array(prefix)) = map.get_mut("prefixItems") {
+        for sub in prefix {
+            describe_fields(sub, &context);
+        }
+    }
     for key in ["oneOf", "allOf"] {
         if let Some(Value::Array(subs)) = map.get_mut(key) {
             for sub in subs {
@@ -3528,7 +3574,7 @@ mod tests {
         );
         assert_eq!(
             say("edit", r#"{"op":"sett"}"#),
-            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\", \"harmony\""
+            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\", \"harmony\""
         );
         assert_eq!(
             say(

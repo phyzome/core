@@ -334,6 +334,42 @@ fn values_op_matches_the_same_params_as_separate_set_ops_byte_for_byte() {
     assert_eq!(after_combo, after_separate);
 }
 
+/// A very long or control-character-and-quote-laden entry key: the message
+/// clips it (bounded, like every other caller text) and the whole reply
+/// stays valid, one-line JSON (the wire encoding escapes what `clip` itself
+/// does not strip).
+#[test]
+fn values_op_clips_a_long_or_control_character_key_to_one_safe_line() {
+    let tmp = project();
+    let dir = tmp.path();
+    for key in ["x".repeat(500), "a\"b\n\tc\u{7}d\\e".repeat(10)] {
+        let input = json!({"op":"set","layer":"pad","values":{key.clone(): 1}}).to_string();
+        let out = common::phyzome(dir)
+            .args(["edit", "p", &input])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{key}");
+        assert!(out.stdout.is_empty(), "{key}");
+        let text = String::from_utf8(out.stderr.clone()).unwrap();
+        assert_eq!(
+            text.trim_end_matches('\n').lines().count(),
+            1,
+            "not one line: {text:?}"
+        );
+        let reply: Value = serde_json::from_str(&text).unwrap();
+        let error = reply["error"].as_str().unwrap();
+        // The key appears twice (`values.KEY:` and the unknown-parameter
+        // message naming it again), each time clipped: the message does not
+        // grow with the key's own length.
+        assert!(error.len() < 700, "{error}");
+        assert!(error.starts_with("op 0 (set): values."), "{error}");
+        assert!(
+            !error.contains(&key),
+            "a clipped key must not appear whole: {error}"
+        );
+    }
+}
+
 #[test]
 fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
     let tmp = values_project();
@@ -373,7 +409,11 @@ fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
         ),
         (
             r#"{"op":"set","layer":"pad","values":{"gain":0.5,"gain_db":1}}"#,
-            "values: gain and gain_db may not both appear",
+            "values.gain_db: gain and gain_db both set the layer's gain",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"gain_db":1,"gain":0.5}}"#,
+            "values.gain_db: gain and gain_db both set the layer's gain",
         ),
         (
             r#"{"op":"set","layer":"pad","values":{"pan":{"by":0.1}}}"#,
@@ -391,9 +431,59 @@ fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
             r#"{"op":"set","layer":"pad"}"#,
             "missing field `param` or `values`",
         ),
+        // An empty entry object: what is expected, not "allows only `by`".
+        (
+            r#"{"op":"set","layer":"pad","values":{"tone":{}}}"#,
+            "values.tone: expected a value, or {\"by\": number}",
+        ),
+        // A wrong value type, and a non-numeric `by`, each naming the entry.
+        (
+            r#"{"op":"set","layer":"pad","values":{"tone":"nope"}}"#,
+            "values.tone: value: tone expected number, got string \"nope\"",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"tone":{"by":"x"}}}"#,
+            "values.tone: by: tone expected a number, got string \"x\"",
+        ),
+        // A relative change leaving the range, for both relative params.
+        (
+            r#"{"op":"set","layer":"pad","values":{"tone":{"by":0.9}}}"#,
+            "values.tone: by: tone must stay in 0..=1",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"gain_db":{"by":999}}}"#,
+            "values.gain_db: by: gain_db expected a number in",
+        ),
+        // An absolute value out of range, caught by the same validation a
+        // separate `set` would hit, now named by its entry (reader finding 1).
+        (
+            r#"{"op":"set","layer":"pad","values":{"pan":5}}"#,
+            "values.pan: pan must be in -1..=1, got 5",
+        ),
+        (
+            r#"{"op":"set","layer":"pad","values":{"drive":5}}"#,
+            "values.drive: synth.drive must be in 0..=1, got 5",
+        ),
+        (
+            r#"{"op":"set","layer":"hit","values":{"noise":5}}"#,
+            "values.noise: drum.noise must be in 0..=1, got 5",
+        ),
+        // A synth param on a drum layer, and a drum param on a synth layer.
+        (
+            r#"{"op":"set","layer":"hit","values":{"drive":0.5}}"#,
+            "values.drive: param: drive expected a poly, round or velvet voice; this layer's voice is thump",
+        ),
+        (
+            r#"{"op":"set","layer":"velvet","values":{"noise":0.5}}"#,
+            "values.noise: param: noise expected a thump, rim or tick voice; this layer's voice is velvet",
+        ),
     ] {
         let error = reject_both(dir, input);
         assert!(error.contains(reason), "{input}: {error}");
+        assert!(
+            error.starts_with(&format!("op 0 (set): {reason}")),
+            "{input}: {error}"
+        );
     }
 
     // A later `values` op failing in a batch leaves the earlier op's

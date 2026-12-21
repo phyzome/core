@@ -234,6 +234,51 @@ fn duplicate_fields_are_not_erased_when_batch_ops_are_split() {
     );
 }
 
+/// A `notes` op later in a batch, with its last row invalid: the batch
+/// commits nothing, including the earlier valid op, and the error names
+/// the failing row.
+#[test]
+fn a_notes_op_with_an_invalid_last_row_leaves_the_whole_batch_uncommitted() {
+    let temp = project();
+    let dir = temp.path();
+    let before = fs::read(dir.join("p")).unwrap();
+    let error = reject_both(
+        dir,
+        r#"[
+            {"op":"set","layer":"bass","param":"tone","value":0.4},
+            {"op":"notes","layer":"bass","rows":[
+                [0,1,45,80],
+                [1,1,47,80],
+                [2,1,200,80]
+            ]}
+        ]"#,
+    );
+    assert_eq!(
+        error,
+        "op 1 (notes): rows[2][2]: key must be an integer in 0..=127, got number 200"
+    );
+    assert_eq!(fs::read(dir.join("p")).unwrap(), before);
+
+    // An unknown layer, and a layer locked for notes, behave as `insert`.
+    let error = reject_both(dir, r#"{"op":"notes","layer":"nope","rows":[[0,1,45,80]]}"#);
+    assert_eq!(
+        error,
+        "op 0 (notes): layer: unknown layer: nope; the layers are bass, pad"
+    );
+
+    run(
+        dir,
+        &[
+            "edit",
+            "p",
+            r#"{"op":"lock","lock":{"id":"keep","kind":"notes","layer":"bass"}}"#,
+        ],
+        true,
+    );
+    let error = reject_both(dir, r#"{"op":"notes","layer":"bass","rows":[[0,1,45,80]]}"#);
+    assert!(error.contains("lock keep protects layer bass"), "{error}");
+}
+
 #[test]
 fn malformed_batch_reports_whole_input_location_not_partial_diagnostics() {
     let temp = project();

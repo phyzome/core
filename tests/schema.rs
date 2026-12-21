@@ -204,10 +204,33 @@ impl<'a> Schema<'a> {
             {
                 return false;
             }
-            if let Some(item) = s.get("items")
-                && !items.iter().all(|x| self.valid(x, item))
+            let prefix = s.get("prefixItems").and_then(Value::as_array);
+            let fixed = prefix.map_or(0, Vec::len);
+            if let Some(prefix) = prefix
+                && !items.iter().zip(prefix).all(|(x, p)| self.valid(x, p))
             {
                 return false;
+            }
+            match s.get("items") {
+                // A positional tuple (used with `prefixItems`): no item
+                // beyond the fixed ones is allowed.
+                Some(Value::Bool(false)) if items.len() > fixed => return false,
+                Some(Value::Bool(_)) => {}
+                Some(item)
+                    if !items[fixed.min(items.len())..]
+                        .iter()
+                        .all(|x| self.valid(x, item)) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+            if s.get("uniqueItems") == Some(&Value::Bool(true)) {
+                for (i, x) in items.iter().enumerate() {
+                    if items[..i].iter().any(|y| same(x, y)) {
+                        return false;
+                    }
+                }
             }
         }
         if let Some(map) = v.as_object() {
@@ -566,7 +589,9 @@ impl<'a> Generator<'a> {
                 more.resize(hi as usize + 1, items.last().unwrap().clone());
                 self.add(path, Some(json!(more)), "items", "reject", &ctx, &f);
             }
-            if let Some(item) = parts.iter().find_map(|p| p.get("items")) {
+            if let Some(item) = parts.iter().find_map(|p| p.get("items"))
+                && !matches!(item, Value::Bool(_))
+            {
                 for (i, x) in items.iter().enumerate() {
                     if i > 0 && !x.is_object() && !x.is_array() {
                         break;
@@ -574,6 +599,20 @@ impl<'a> Generator<'a> {
                     let mut p = path.to_vec();
                     p.push(P::I(i));
                     self.walk(item, x, &p, &ctx);
+                }
+            }
+            // A positional tuple (`prefixItems`, closed with `items: false`,
+            // as a `notes` row): each slot has its own schema, so walk it
+            // like any other fixed field, by its own index.
+            if let Some(prefix) = parts
+                .iter()
+                .find_map(|p| p.get("prefixItems"))
+                .and_then(Value::as_array)
+            {
+                for (i, (sub, x)) in prefix.iter().zip(items).enumerate() {
+                    let mut p = path.to_vec();
+                    p.push(P::I(i));
+                    self.walk(sub, x, &p, &ctx);
                 }
             }
         }
@@ -1065,10 +1104,15 @@ fn wanted(case: &Case) -> Vec<Vec<String>> {
                 .collect(),
         ),
         // Most closed objects are a fixed set of struct fields, so serde's
-        // own "unknown field" wording names the mistake; `values`'s keys
-        // are param names read at runtime, so its own refusal (reusing the
-        // single-param form's "unknown parameter") says it instead.
-        "extra" => tokens.push(vec!["unknown field".into(), "unknown parameter".into()]),
+        // own "unknown field" wording names the mistake; inside `set`'s
+        // `values` object the keys are param names read at runtime, so its
+        // own refusal (reusing the single-param form's "unknown parameter")
+        // says it instead. Scoped to `values` itself: everywhere else the
+        // single "unknown field" phrase stays required.
+        "extra" if m.path.iter().any(|p| matches!(p, P::K(k) if k == "values")) => {
+            tokens.push(vec!["unknown field".into(), "unknown parameter".into()]);
+        }
+        "extra" => tokens.push(vec!["unknown field".into()]),
         _ => {}
     }
     tokens.retain(|any| !any.is_empty());

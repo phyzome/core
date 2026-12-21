@@ -42,6 +42,14 @@ fn present_string<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Stri
     String::deserialize(de).map(Some)
 }
 
+// A supplied `values`, null included, counts as present: only an omitted
+// `values` leaves the classic `param`/`value`/`by` form free to apply.
+fn present_values<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<ValuesInput>, D::Error> {
+    ValuesInput::deserialize(de).map(Some)
+}
+
 /// `values`'s own shape: an object, read entry by entry so a repeated key is
 /// seen (serde's map types silently keep the last one) and entries keep the
 /// order they were written in; anything else is kept for its own refusal.
@@ -155,13 +163,21 @@ pub(crate) enum Edit {
         by: Option<Value>,
         /// Several parameters of the layer in one op; mutually exclusive
         /// with `param`, `value` and `by`.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "present_values")]
         values: Option<ValuesInput>,
     },
     Insert {
         layer: String,
         #[serde(deserialize_with = "object")]
         note: Note,
+    },
+    /// Several notes in one op: each row `[beat, len, key, vel]`, `key` a
+    /// single MIDI key or a chord (an array of distinct keys sharing the
+    /// row's beat, len and vel). Checked and validated as raw JSON, not
+    /// typed fields, so each problem can name its row (and chord key).
+    Notes {
+        layer: String,
+        rows: Vec<Value>,
     },
     Modify {
         layer: String,
@@ -266,6 +282,7 @@ impl Edit {
             Self::Harmony(_) => "harmony",
             Self::Set { .. } => "set",
             Self::Insert { .. } => "insert",
+            Self::Notes { .. } => "notes",
             Self::Modify { .. } => "modify",
             Self::Remove { .. } => "remove",
             Self::Automation { .. } => "automation",
@@ -702,7 +719,7 @@ fn apply_param(
 /// entry applied in the order written, all or nothing with the op (an op
 /// already runs on a private copy of the project, so a later failure here
 /// leaves it unused).
-fn apply_values(layer: &mut Layer, input: ValuesInput) -> Result<(), String> {
+fn apply_values(layer: &mut Layer, beats: f64, input: ValuesInput) -> Result<(), String> {
     let entries = match input {
         ValuesInput::Object(entries) => entries,
         ValuesInput::Other(v) => {
@@ -718,31 +735,237 @@ fn apply_values(layer: &mut Layer, input: ValuesInput) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for (key, _) in &entries {
         if !seen.insert(key.as_str()) {
-            return Err(format!("values.{key}: duplicate key"));
+            return Err(format!("values.{}: duplicate key", model::clip(key)));
         }
     }
     if seen.contains("gain") && seen.contains("gain_db") {
-        return Err("values: gain and gain_db may not both appear".into());
+        return Err("values.gain_db: gain and gain_db both set the layer's gain".into());
     }
     for (key, raw) in entries {
+        let shown = model::clip(&key);
         if key == "voice" {
-            return Err("values.voice: voice resets the patch; use a standalone set op".into());
+            return Err(format!(
+                "values.{shown}: voice resets the patch; use a standalone set op"
+            ));
         }
         let (value, by) = match raw {
             Value::Object(map) => {
                 if let Some(extra) = map.keys().find(|k| *k != "by") {
                     return Err(format!(
-                        "values.{key}: unknown field `{extra}`; an entry object allows only `by`"
+                        "values.{shown}: unknown field `{}`; an entry object allows only `by`",
+                        model::clip(extra)
                     ));
                 }
                 if !map.contains_key("by") {
-                    return Err(format!("values.{key}: an entry object allows only `by`"));
+                    return Err(format!(
+                        "values.{shown}: expected a value, or {{\"by\": number}}"
+                    ));
                 }
                 (None, Some(map["by"].clone()))
             }
             other => (Some(other), None),
         };
-        apply_param(layer, &key, value, by).map_err(|e| format!("values.{key}: {e}"))?;
+        apply_param(layer, &key, value, by).map_err(|e| format!("values.{shown}: {e}"))?;
+        // apply_param leaves range checks to the shared validation that
+        // every edit goes through once, after the whole op; call it here
+        // too so an out-of-range absolute value names its own entry, the
+        // way every other refusal in this op does, instead of surfacing
+        // later as an unprefixed, layer-level message.
+        layer
+            .validate(beats)
+            .map_err(|e| format!("values.{shown}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Most rows one `notes` op accepts.
+pub(crate) const MAX_NOTE_ROWS: usize = 1024;
+
+/// Where one of a `notes` op's new notes came from: its row, and, in a
+/// chord, its key's place in the chord's array.
+#[derive(Clone, Copy)]
+struct Loc {
+    row: usize,
+    chord: Option<usize>,
+}
+
+impl Loc {
+    /// `rows[row][slot]`, or `rows[row][2][k]` for a chord's key: where
+    /// this note's problem in the named slot (0 beat, 1 len, 2 key, 3 vel)
+    /// lives.
+    fn slot(&self, s: model::Slot) -> String {
+        match s {
+            model::Slot::Beat => format!("rows[{}][0]", self.row),
+            model::Slot::Len => format!("rows[{}][1]", self.row),
+            model::Slot::Vel => format!("rows[{}][3]", self.row),
+            model::Slot::Key => self.key(),
+        }
+    }
+
+    /// This note's own identity (not a particular slot): its row, and its
+    /// key's place in the chord, for overlaps and other whole-note problems.
+    fn key(&self) -> String {
+        match self.chord {
+            Some(k) => format!("rows[{}][2][{k}]", self.row),
+            None => format!("rows[{}][2]", self.row),
+        }
+    }
+}
+
+/// `v` as a MIDI key (0..=127), at `label`, the same range `note_problem`
+/// and the schema's `note_row` both use.
+fn located_key(label: &str, v: &Value) -> Result<u8, String> {
+    v.as_u64()
+        .filter(|n| *n <= 127)
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| {
+            format!(
+                "{label}: key must be an integer in 0..=127, got {}",
+                crate::schema::kind(v)
+            )
+        })
+}
+
+/// `v` as a velocity (1..=127), at `label`.
+fn located_vel(label: &str, v: &Value) -> Result<u8, String> {
+    v.as_u64()
+        .filter(|n| (1..=127).contains(n))
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| {
+            format!(
+                "{label}: vel must be an integer in 1..=127, got {}",
+                crate::schema::kind(v)
+            )
+        })
+}
+
+/// `{"op":"notes","layer":L,"rows":[[beat,len,key,vel], ...]}`: every row
+/// is what a separate `insert` would take, with `key` either a single MIDI
+/// key or a chord (a non-empty array of distinct keys, sharing the row's
+/// beat, len and vel). Every row is checked, and every new note validated
+/// against the others (new and existing) before any of them is kept, so an
+/// invalid row, including the last, leaves the layer untouched; every
+/// problem names the row (and, in a chord, the key) it came from, the
+/// other side of an overlap named `notes[N]` if it already existed.
+fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>) -> Result<(), String> {
+    if !(1..=MAX_NOTE_ROWS).contains(&rows.len()) {
+        return Err(format!(
+            "rows: expected 1..={MAX_NOTE_ROWS} rows, got {}",
+            rows.len()
+        ));
+    }
+    let mut new: Vec<(Loc, Note)> = vec![];
+    for (i, row) in rows.into_iter().enumerate() {
+        let items = match row.as_array() {
+            Some(items) if items.len() == 4 => items,
+            Some(items) => {
+                return Err(format!(
+                    "rows[{i}]: expected exactly [beat, len, key, vel] (4 entries), got {} entries",
+                    items.len()
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "rows[{i}]: expected exactly [beat, len, key, vel] (4 entries), got {}",
+                    crate::schema::kind(&row)
+                ));
+            }
+        };
+        let number = |slot: usize, name: &str| -> Result<f64, String> {
+            items[slot].as_f64().ok_or_else(|| {
+                format!(
+                    "rows[{i}][{slot}]: {name} must be a number, got {}",
+                    crate::schema::kind(&items[slot])
+                )
+            })
+        };
+        let beat = number(0, "beat")?;
+        let len = number(1, "len")?;
+        let vel = located_vel(&format!("rows[{i}][3]"), &items[3])?;
+        let keys: Vec<(Option<usize>, u8)> = match &items[2] {
+            Value::Array(ks) => {
+                if ks.is_empty() {
+                    return Err(format!("rows[{i}][2]: a chord needs at least one key"));
+                }
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::with_capacity(ks.len());
+                for (k, v) in ks.iter().enumerate() {
+                    let key = located_key(&format!("rows[{i}][2][{k}]"), v)?;
+                    if !seen.insert(key) {
+                        return Err(format!(
+                            "rows[{i}][2][{k}]: duplicate key {key} in the chord"
+                        ));
+                    }
+                    out.push((Some(k), key));
+                }
+                out
+            }
+            v => vec![(None, located_key(&format!("rows[{i}][2]"), v)?)],
+        };
+        for (chord, key) in keys {
+            let loc = Loc { row: i, chord };
+            let note = Note {
+                beat,
+                len,
+                key,
+                vel,
+            };
+            if let Some((slot, why)) = model::note_problem(&note, beats) {
+                return Err(format!("{}: {why}", loc.slot(slot)));
+            }
+            new.push((loc, note));
+        }
+    }
+    // Overlap, against the layer's existing notes and against each other;
+    // the other side of an overlap is named `notes[N]` if it already
+    // existed, by its row (and chord key) if it is new.
+    let mut spans: Vec<(u8, u32, u32, Option<Loc>, usize)> = layer
+        .notes
+        .iter()
+        .enumerate()
+        .map(|(n, note)| {
+            (
+                note.key,
+                model::tick(note.beat),
+                model::tick(note.beat + note.len),
+                None,
+                n,
+            )
+        })
+        .collect();
+    spans.extend(new.iter().enumerate().map(|(n, (loc, note))| {
+        (
+            note.key,
+            model::tick(note.beat),
+            model::tick(note.beat + note.len),
+            Some(*loc),
+            n,
+        )
+    }));
+    spans.sort_by_key(|s| (s.0, s.1, s.2));
+    if let Some(w) = spans
+        .windows(2)
+        .find(|w| w[0].0 == w[1].0 && w[0].2 > w[1].1)
+    {
+        let label = |s: &(u8, u32, u32, Option<Loc>, usize)| match s.3 {
+            Some(loc) => loc.key(),
+            None => format!("notes[{}]", s.4),
+        };
+        // Name whichever side is new first, so a new note's own row leads.
+        let (a, b) = if w[0].3.is_none() && w[1].3.is_some() {
+            (&w[1], &w[0])
+        } else {
+            (&w[0], &w[1])
+        };
+        return Err(format!(
+            "overlapping notes on the same MIDI key: {} and {} both hold key {} at the same tick",
+            label(a),
+            label(b),
+            a.0
+        ));
+    }
+    for (_, note) in new {
+        layer.notes.push(note);
     }
     Ok(())
 }
@@ -815,9 +1038,10 @@ impl Edit {
                 if values.is_some() && (param.is_some() || value.is_some() || by.is_some()) {
                     return Err("values: param, value and by may not appear beside values".into());
                 }
+                let beats = project.beats;
                 let layer = target(project, &layer)?;
                 match values {
-                    Some(values) => apply_values(layer, values)?,
+                    Some(values) => apply_values(layer, beats, values)?,
                     None => {
                         let param = param.ok_or("missing field `param` or `values`")?;
                         apply_param(layer, &param, value, by)?;
@@ -825,6 +1049,10 @@ impl Edit {
                 }
             }
             Self::Insert { layer, note } => target(project, &layer)?.notes.push(note),
+            Self::Notes { layer, rows } => {
+                let beats = project.beats;
+                apply_notes(target(project, &layer)?, beats, rows)?;
+            }
             Self::Modify { layer, index, note } => {
                 let layer = target(project, &layer)?;
                 let count = layer.notes.len();
