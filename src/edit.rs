@@ -492,6 +492,19 @@ pub(crate) const SET_LAYER: [&str; 9] = [
     "mute",
     "voice",
 ];
+/// `SET_LAYER` without `voice`: the allowed list `values` shows, since
+/// `values.voice` is refused on its own (resetting the patch is not a
+/// per-entry change) rather than listed as if it were ordinary.
+pub(crate) const VALUES_LAYER: [&str; 8] = [
+    "gain",
+    "gain_db",
+    "pan",
+    "width",
+    "bass_mono_hz",
+    "tone",
+    "space",
+    "mute",
+];
 pub(crate) const SET_SYNTH: [&str; 10] = [
     "lfo_hz",
     "lfo_depth",
@@ -605,6 +618,11 @@ fn apply_param(
     param: &str,
     value: Option<Value>,
     by: Option<Value>,
+    // Only the unknown-parameter arm reads this: `values` names its own
+    // allowed list (no `voice`) and does not use the field name `param`,
+    // which belongs to the other form. Every other message here is the
+    // same text on both routes and must stay that way.
+    in_values: bool,
 ) -> Result<(), String> {
     let shown = model::clip(param);
     let value = match (value, by) {
@@ -740,6 +758,15 @@ fn apply_param(
                 }
                 _ => "",
             };
+            if in_values {
+                return Err(format!(
+                    "unknown parameter: {}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
+                    shown_or_empty(param),
+                    VALUES_LAYER.join(", "),
+                    SET_SYNTH.join(", "),
+                    SET_DRUM.join(", ")
+                ));
+            }
             return Err(format!(
                 "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
                 SET_LAYER.join(", "),
@@ -751,11 +778,38 @@ fn apply_param(
     Ok(())
 }
 
+/// `model::clip(s)`, with an empty result (an empty `values` entry name,
+/// or a parameter name forwarded from one) shown as `""` instead of
+/// vanishing from the message; every other name is unchanged.
+fn shown_or_empty(s: &str) -> String {
+    let c = model::clip(s);
+    if c.is_empty() { "\"\"".into() } else { c }
+}
+
 /// `{"op":"set","layer":L,"values":{PARAM: VALUE or {"by": N}, ...}}`: every
 /// entry applied in the order written, all or nothing with the op (an op
 /// already runs on a private copy of the project, so a later failure here
 /// leaves it unused).
-fn apply_values(layer: &mut Layer, beats: f64, input: ValuesInput) -> Result<(), String> {
+///
+/// `here` is this layer's `layers[i] (id)`, the same text the plain `set`
+/// route gets from the project-wide validation every op goes through
+/// (`model::at`, read from `Project::validate`'s per-layer loop), or
+/// `None` if the caller could not resolve the layer's index. It is used
+/// only on the range check below: that is the one place where the plain
+/// route also carries a layer locator (added there by the same deferred,
+/// project-wide validation, after `apply_to` returns), because every
+/// other message here — an unknown or malformed entry, a rejected
+/// `voice`, a parameter forwarded to `apply_param` before any value was
+/// ever assigned — is also unlocated on the plain route: `apply_param`
+/// runs with no layer index there either, so making its own messages
+/// carry one here would make the two routes name the same mistake
+/// differently instead of alike.
+fn apply_values(
+    layer: &mut Layer,
+    beats: f64,
+    input: ValuesInput,
+    here: Option<&str>,
+) -> Result<(), String> {
     let entries = match input {
         ValuesInput::Object(entries) => entries,
         ValuesInput::Other(v) => {
@@ -771,14 +825,14 @@ fn apply_values(layer: &mut Layer, beats: f64, input: ValuesInput) -> Result<(),
     let mut seen = std::collections::HashSet::new();
     for (key, _) in &entries {
         if !seen.insert(key.as_str()) {
-            return Err(format!("values.{}: duplicate key", model::clip(key)));
+            return Err(format!("values.{}: duplicate key", shown_or_empty(key)));
         }
     }
     if seen.contains("gain") && seen.contains("gain_db") {
         return Err("values.gain_db: gain and gain_db both set the layer's gain".into());
     }
     for (key, raw) in entries {
-        let shown = model::clip(&key);
+        let shown = shown_or_empty(&key);
         if key == "voice" {
             return Err(format!(
                 "values.{shown}: voice resets the patch; use a standalone set op"
@@ -801,15 +855,18 @@ fn apply_values(layer: &mut Layer, beats: f64, input: ValuesInput) -> Result<(),
             }
             other => (Some(other), None),
         };
-        apply_param(layer, &key, value, by).map_err(|e| format!("values.{shown}: {e}"))?;
+        apply_param(layer, &key, value, by, true).map_err(|e| format!("values.{shown}: {e}"))?;
         // apply_param leaves range checks to the shared validation that
         // every edit goes through once, after the whole op; call it here
         // too so an out-of-range absolute value names its own entry, the
         // way every other refusal in this op does, instead of surfacing
-        // later as an unprefixed, layer-level message.
-        layer
-            .validate(beats)
-            .map_err(|e| format!("values.{shown}: {e}"))?;
+        // later as an unprefixed, layer-level message. Carry `here` as
+        // well, the same locator that later, deferred validation would
+        // add, so this early check does not drop it.
+        layer.validate(beats).map_err(|e| match here {
+            Some(h) => format!("{h}: values.{shown}: {e}"),
+            None => format!("values.{shown}: {e}"),
+        })?;
     }
     Ok(())
 }
@@ -1075,14 +1132,21 @@ impl Edit {
                     return Err("values: param, value and by may not appear beside values".into());
                 }
                 let beats = project.beats;
+                // Resolved before `target` takes the only mutable borrow,
+                // from the same search `target` does, so `apply_values`
+                // can carry the plain route's `layers[i] (id)` locator.
+                let index = project.layers.iter().position(|l| l.id == layer);
                 let layer = target(project, &layer)?;
                 match values {
-                    Some(values) => apply_values(layer, beats, values)?,
+                    Some(values) => {
+                        let here = index.map(|i| model::at("layers", i, &layer.id));
+                        apply_values(layer, beats, values, here.as_deref())?
+                    }
                     None => {
                         // Decoding `SetOp` already refuses neither being
                         // present; this is defensive, never actually hit.
                         let param = param.ok_or("missing field `param` or `values`")?;
-                        apply_param(layer, &param, value, by)?;
+                        apply_param(layer, &param, value, by, false)?;
                     }
                 }
             }

@@ -445,7 +445,7 @@ fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
         ),
         (
             r#"{"op":"set","layer":"pad","values":{"frobnicate":1}}"#,
-            "values.frobnicate: param: unknown parameter: frobnicate",
+            "values.frobnicate: unknown parameter: frobnicate",
         ),
         // Neither `param` nor `values`: a decode failure with the 0.6.1
         // framing (prefix and position), not a runtime refusal like the
@@ -477,15 +477,15 @@ fn values_op_refuses_every_malformed_form_and_leaves_the_project_untouched() {
         // separate `set` would hit, now named by its entry (reader finding 1).
         (
             r#"{"op":"set","layer":"pad","values":{"pan":5}}"#,
-            "values.pan: pan must be in -1..=1, got 5",
+            "layers[0] (pad): values.pan: pan must be in -1..=1, got 5",
         ),
         (
             r#"{"op":"set","layer":"pad","values":{"drive":5}}"#,
-            "values.drive: synth.drive must be in 0..=1, got 5",
+            "layers[0] (pad): values.drive: synth.drive must be in 0..=1, got 5",
         ),
         (
             r#"{"op":"set","layer":"hit","values":{"noise":5}}"#,
-            "values.noise: drum.noise must be in 0..=1, got 5",
+            "layers[2] (hit): values.noise: drum.noise must be in 0..=1, got 5",
         ),
         // A synth param on a drum layer, and a drum param on a synth layer.
         (
@@ -526,4 +526,100 @@ fn a_malformed_values_op_is_explained_like_a_malformed_single_set() {
     let error = reject_both(dir, input);
     assert!(error.starts_with("invalid edit: "), "{error}");
     assert!(error.contains("unknown field `surprise`"), "{error}");
+}
+
+/// The exact `values` text for an unknown entry name, pinned so it cannot
+/// drift back toward the plain form's wording: no `param:` prefix (that
+/// field does not exist here) and no `voice` in the allowed list (the
+/// entry above already refuses `voice` on its own, so offering it here
+/// would be a trap).
+#[test]
+fn values_op_unknown_parameter_excludes_param_prefix_and_voice() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let error = reject_both(
+        dir,
+        r#"{"op":"set","layer":"pad","values":{"frobnicate":1}}"#,
+    );
+    assert_eq!(
+        error,
+        "op 0 (set): values.frobnicate: unknown parameter: frobnicate; allowed: gain, gain_db, \
+         pan, width, bass_mono_hz, tone, space, mute, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
+         detune_cents, drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and \
+         noise, strike, damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+    );
+    assert!(!error.contains("param:"), "{error}");
+    assert!(!error.contains("voice"), "{error}");
+
+    // The entry that *is* about `voice` stays its own refusal, unchanged
+    // by the fix above.
+    let error = reject_both(
+        dir,
+        r#"{"op":"set","layer":"pad","values":{"voice":"round"}}"#,
+    );
+    assert_eq!(
+        error,
+        "op 0 (set): values.voice: voice resets the patch; use a standalone set op"
+    );
+}
+
+/// The plain `param` route's unknown-parameter text, pinned character for
+/// character: it keeps `param:` and `voice`, because `param` is the field
+/// it names and `voice` is a parameter it actually accepts, unlike
+/// `values` above.
+#[test]
+fn plain_set_unknown_parameter_message_is_pinned() {
+    let tmp = project();
+    let dir = tmp.path();
+    let error = reject_both(
+        dir,
+        r#"{"op":"set","layer":"pad","param":"frobnicate","value":1}"#,
+    );
+    assert_eq!(
+        error,
+        "op 0 (set): param: unknown parameter: frobnicate; allowed: gain, gain_db, pan, width, \
+         bass_mono_hz, tone, space, mute, voice, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
+         detune_cents, drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and \
+         noise, strike, damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+    );
+}
+
+/// A range failure inside `values` names both its layer and its entry,
+/// the same two facts the plain route and the rest of `values` each name
+/// on their own, instead of only the entry.
+#[test]
+fn values_op_range_failure_names_its_layer_and_entry() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let error = reject_both(dir, r#"{"op":"set","layer":"pad","values":{"pan":5}}"#);
+    assert_eq!(
+        error,
+        "op 0 (set): layers[0] (pad): values.pan: pan must be in -1..=1, got 5"
+    );
+    let error = reject_both(dir, r#"{"op":"set","layer":"hit","values":{"noise":5}}"#);
+    assert_eq!(
+        error,
+        "op 0 (set): layers[2] (hit): values.noise: drum.noise must be in 0..=1, got 5"
+    );
+}
+
+/// An empty entry name must still be visible in the refusal, unlike the
+/// bare interpolation that used to leave nothing between `values.` and
+/// the following `:`, or between `unknown parameter: ` and `;`.
+#[test]
+fn values_op_empty_entry_name_is_visible() {
+    let tmp = values_project();
+    let dir = tmp.path();
+    let error = reject_both(dir, r#"{"op":"set","layer":"pad","values":{"":1}}"#);
+    assert_eq!(
+        error,
+        "op 0 (set): values.\"\": unknown parameter: \"\"; allowed: gain, gain_db, pan, width, \
+         bass_mono_hz, tone, space, mute, lfo_hz, lfo_depth, lfo_target, lfo_wave, detune_cents, \
+         drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and noise, strike, \
+         damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+    );
+
+    // Two empty entries is a duplicate key, also named visibly.
+    let error = reject_both(dir, r#"{"op":"set","layer":"pad","values":{"":1,"":2}}"#);
+    assert_eq!(error, "op 0 (set): values.\"\": duplicate key");
 }

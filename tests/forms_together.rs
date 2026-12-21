@@ -382,7 +382,7 @@ fn assert_refused_identically_across_routes(op: &str, expect: &str) {
 fn a_refused_values_and_notes_op_gives_the_same_error_through_every_route() {
     assert_refused_identically_across_routes(
         r#"{"op":"set","layer":"pad","values":{"pan":5}}"#,
-        "op 0 (set): values.pan: pan must be in -1..=1, got 5",
+        "op 0 (set): layers[0] (pad): values.pan: pan must be in -1..=1, got 5",
     );
     assert_refused_identically_across_routes(
         r#"{"op":"notes","layer":"pad","rows":[[0,1,60,80,1]]}"#,
