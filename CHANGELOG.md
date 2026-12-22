@@ -4,7 +4,7 @@ What changed between public versions of PHYZOME. [The contract](docs/contract.md
 
 ## 0.7.3
 
-Not released yet. Wobbles that keep time, ducks that keep their length, and vowels. Existing scores render identically.
+22 December 2026. Wobbles that keep time, ducks that keep their length, and vowels. Existing scores render identically.
 
 ### New
 
