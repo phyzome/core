@@ -14,6 +14,7 @@ Longer and fuller songs, breaks cut from a line of text, and parts that share th
 - **Longer songs.** Up to six minutes instead of two, 32 layers instead of 16, 2,048 clips in a layer instead of 256 and 4,096 in a score. A print of more than 3 GiB is refused before any work. 16,384 notes and 16,384 lane points instead of 8,192 of each. 1 GiB of converted recordings instead of 512 MiB.
 - **Near and far.** The lanes `dry`, `delay_level` and `room_level` set the direct sound and what the sends bring back, so a part can stand far away and a thrown echo can be loud. See `phyzome guide space`.
 - **Swing and loose timing.** The edit op `groove` moves notes already written: `swing` for eighths or sixteenths, `late_ms` to lay back or push, `spread_ms` for a small seeded looseness. It writes ordinary notes. See `phyzome guide rhythm`.
+- **Repeated keys.** `"cut":true` in `notes` and `pattern` ends an earlier note where a new one takes its key, instead of refusing.
 - **Fixed sends and inserts.** `set` takes `room_send`, `eq_db` and every other lane control that had no field, and keeps it as a lane with one point.
 - **Velocity ramps.** `delta_to` in the `velocity` op goes evenly from one amount to another, for a roll that grows or a long crescendo.
 - **Loudest delivery.** `deliver` takes `loudest` for the highest level that fits under the ceilings, without a target or instead of refusing one.

@@ -245,6 +245,8 @@ pub(crate) enum Edit {
     Notes {
         layer: String,
         rows: Vec<Value>,
+        #[serde(default)]
+        cut: bool,
     },
     Modify {
         layer: String,
@@ -1039,6 +1041,23 @@ fn apply_values(layer: &mut Layer, input: ValuesInput, here: Option<&str>) -> Re
     Ok(())
 }
 
+/// Ends each note where the next on its key starts, if it would still sound.
+/// Two that start together stay an overlap, for the caller to refuse.
+pub(crate) fn cut_earlier(mut notes: Vec<&mut Note>) {
+    notes.sort_by_key(|n| (n.key, model::tick(n.beat)));
+    for i in 1..notes.len() {
+        let (key, beat) = (notes[i].key, notes[i].beat);
+        let old = &mut *notes[i - 1];
+        let on = model::tick(beat);
+        if old.key == key && model::tick(old.beat) < on && model::tick(old.beat + old.len) > on {
+            old.len = beat - old.beat;
+            while old.beat + old.len > beat {
+                old.len = old.len.next_down();
+            }
+        }
+    }
+}
+
 /// Most rows one `notes` op accepts.
 pub(crate) const MAX_NOTE_ROWS: usize = 1024;
 
@@ -1108,7 +1127,7 @@ fn located_vel(label: &str, v: &Value) -> Result<u8, String> {
 /// invalid row, including the last, leaves the layer untouched; every
 /// problem names the row (and, in a chord, the key) it came from, the
 /// other side of an overlap named `notes[N]` if it already existed.
-fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>) -> Result<(), String> {
+fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>, cut: bool) -> Result<(), String> {
     if !(1..=MAX_NOTE_ROWS).contains(&rows.len()) {
         return Err(format!(
             "rows: expected 1..={MAX_NOTE_ROWS} rows, got {}",
@@ -1176,6 +1195,10 @@ fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>) -> Result<(), St
             }
             new.push((loc, note));
         }
+    }
+    if cut {
+        let added = new.iter_mut().map(|(_, note)| note);
+        cut_earlier(layer.notes.iter_mut().chain(added).collect());
     }
     // Overlap, against the layer's existing notes and against each other;
     // the other side of an overlap is named `notes[N]` if it already
@@ -1335,9 +1358,9 @@ impl Edit {
                 }
             }
             Self::Insert { layer, note } => target(project, &layer)?.notes.push(note),
-            Self::Notes { layer, rows } => {
+            Self::Notes { layer, rows, cut } => {
                 let beats = project.beats;
-                apply_notes(target(project, &layer)?, beats, rows)?;
+                apply_notes(target(project, &layer)?, beats, rows, cut)?;
             }
             Self::Modify { layer, index, note } => {
                 let layer = target(project, &layer)?;

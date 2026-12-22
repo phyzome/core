@@ -1154,6 +1154,7 @@ fn pattern_def() -> Value {
                 cross(dflt(int(0, 12), 0), "vel ± vary stays in 1..=127"),
             ),
             ("seed", doc(int(0, u64::MAX), "default: the project's seed")),
+            ("cut", dflt(boolean(), false)),
         ],
         &["layer", "start", "end", "step"],
     )
@@ -1497,6 +1498,7 @@ fn edit_op() -> Value {
             vec![
                 layer(),
                 ("rows", list(rf("note_row"), 1, Some(edit::MAX_NOTE_ROWS))),
+                ("cut", dflt(boolean(), false)),
             ],
             &["layer", "rows"],
         ),
@@ -2346,9 +2348,9 @@ fn limits_report() -> Value {
         "points_per_clip_curve": MAX_CLIP_POINTS,
         "notes": model::MAX_NOTES,
         "automation_points": model::MAX_AUTOMATION,
+        "recording_bytes": crate::media::PROJECT_AUDIO,
         "tempo_points": crate::tempo::MAX_POINTS,
         "native_points": control::MAX_POINTS,
-        "recording_bytes": crate::media::PROJECT_AUDIO,
         "points_per_curve": control::MAX_CURVE,
         "held_seconds": model::MAX_HELD_SECONDS,
         "score_seconds": model::MAX_SCORE_SECONDS,
@@ -3687,6 +3689,10 @@ const MEANINGS: &[(&str, &str)] = &[
         "Probability of skipping each x hit, 0..1 (the pitch order still advances).",
     ),
     ("vary", "Random ± velocity on x hits."),
+    (
+        "cut",
+        "Where a new note starts while an earlier one holds the same key, end the earlier note there instead of refusing.",
+    ),
     (
         "pattern.seed",
         "Seeds omit and vary; default: the project's seed.",

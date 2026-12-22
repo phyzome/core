@@ -229,6 +229,7 @@ fn edit_batch() -> Value {
         json!({"op": "insert", "layer": "keys", "note": {"beat": 0, "len": 4, "key": 60, "vel": 80}}),
         json!({"op": "notes", "layer": "keys", "rows": [
             [5, 1, 64, 70], [6, 1, [67, 71, 74], 75]]}),
+        json!({"op": "notes", "layer": "keys", "cut": true, "rows": [[6.5, 1, 67, 70]]}),
         json!({"op": "insert", "layer": "bass", "note": {"beat": 0, "len": 1.5, "key": 36, "vel": 90}}),
         json!({"op": "modify", "layer": "bass", "index": 0, "note": {"beat": 0, "len": 1.75, "key": 36, "vel": 96}}),
         json!({"op": "insert", "layer": "bass", "note": {"beat": 2, "len": 1.5, "key": 43, "vel": 80}}),

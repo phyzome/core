@@ -78,8 +78,8 @@ The project format stays version 1. Projects without these render identically.
 All optional; without them projects render identically:
 
 - Edit ops: `chop`, `groove`, `group`, `clear_group`. The voice `group` and a layer's `group`; a print holds the group's stem, not its layers'.
-- Lanes and gesture links: `low_pass_hz`, `high_pass_hz`, `pass_resonance`.
-- `set` on the lane targets listed in `params` under `set.lane`; `delta_to` in `velocity`.
+- Lanes and gesture links: `low_pass_hz`, `high_pass_hz`, `pass_resonance`, `dry`, `delay_level`, `room_level`.
+- `set` on the lane targets listed in `params` under `set.lane`; `delta_to` in `velocity`; `cut` in `notes` and `pattern`.
 - Higher `limits`.
 - `deliver` and `fit FILE JSON`: `loudest`; the reply says if the target was met.
 - `limiter_trim_db` beside `limited_frames`.

@@ -324,3 +324,46 @@ fn groove_refuses_what_it_cannot_do() {
         assert!(e.contains("groove"), "{e}");
     }
 }
+
+#[test]
+fn cut_ends_an_earlier_note_where_its_key_is_struck_again() {
+    let tmp = setup(json!([[0, 4, 60, 90], [0, 4, 64, 90], [6.1003, 1, 60, 90]]));
+    let dir = tmp.path();
+    let start = fs::read(dir.join("p")).unwrap();
+    // The new note cuts one and is cut by another; the other key rings on.
+    let rows =
+        json!({"op":"notes","layer":"line","rows":[[1.3337, 0.5, 60, 80], [1.7, 9, 60, 80]]});
+    assert!(refused(dir, rows.clone()).contains("overlapping"));
+    let mut cut = rows;
+    cut["cut"] = json!(true);
+    edit(dir, cut);
+    near(
+        &times(dir),
+        &[
+            (0., 1.3337),
+            (0., 4.),
+            (6.1003, 7.1003),
+            (1.3337, 1.7),
+            (1.7, 6.1003),
+        ],
+    );
+    let together = json!({"op":"notes","layer":"line","cut":true,"rows":[[1.7, 1, 60, 80]]});
+    assert!(refused(dir, together).contains("overlapping"));
+    fs::write(dir.join("p"), &start).unwrap();
+    let mut pattern = json!({"op":"pattern","pattern":{"layer":"line","start":1,"end":8,"step":2,"gate":1,"key":60}});
+    assert!(refused(dir, pattern.clone()).contains("conflicts"));
+    pattern["pattern"]["cut"] = json!(true);
+    edit(dir, pattern);
+    near(
+        &times(dir),
+        &[
+            (0., 1.),
+            (0., 4.),
+            (6.1003, 7.),
+            (1., 3.),
+            (3., 5.),
+            (5., 6.1003),
+            (7., 8.),
+        ],
+    );
+}

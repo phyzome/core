@@ -2,7 +2,7 @@
 
 Writing pulses, drum parts and broken chords with the `pattern` op, and shaping a groove with velocity, swing and rests.
 
-`pattern` writes ordinary notes on one layer, once. It does not keep running, does not change the sound, and leaves existing notes in place.
+`pattern` writes ordinary notes on one layer, once. It does not keep running, and leaves existing notes in place; with `cut` they end where a new note takes their key.
 
 ## One clock, one source
 
