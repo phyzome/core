@@ -15,7 +15,7 @@ phyzome edit song.json '{"op":"set","layer":"bass","values":{"cutoff_hz":500,"re
 phyzome edit song.json '{"op":"performance","layer":"bass","performance":{"lfo_restart":true,"lfo_start":0.75}}'
 ```
 
-For another speed on another note, use a lane with `hold` points: eighths, then triplets.
+For another speed on another note, use a lane with `hold` points: eighths, then triplets. Zero is off, so hold there too: a slope from zero races.
 
 `{"op":"lane","layer":"bass","lane":{"param":"lfo_sync_beats","points":[{"beat":0,"value":0.5,"curve":"hold"},{"beat":2,"value":0.3333,"curve":"hold"},{"beat":4,"value":0.5}]}}`
 

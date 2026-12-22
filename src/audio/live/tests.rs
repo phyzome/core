@@ -508,6 +508,32 @@ fn a_whole_layer_is_the_renderers_ducking_included() {
     let side = layer_audio(&project.layers[1], frames, beat, project.seed).0;
     crate::audio::duck(&mut ducked, &side, project.layers[0].duck.as_ref().unwrap());
     same(&ducked, &layer(&project, "lead").unwrap(), "a ducked layer");
+    let quiet = layer(&project, "lead").unwrap();
+    let mut other = project.layers[1].clone();
+    other.id = "other".into();
+    other.notes.iter_mut().for_each(|n| n.beat += 0.25);
+    other.notes.retain(|n| n.beat + n.len <= project.beats);
+    project.layers.push(other);
+    for length_ms in [None, Some(70.)] {
+        let duck = project.layers[0].duck.as_mut().unwrap();
+        duck.also = vec!["other".into()];
+        duck.length_ms = length_ms;
+        project.validate().unwrap();
+        let got = layer(&project, "lead").unwrap();
+        assert!(got != quiet, "{length_ms:?}");
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("print");
+        std::fs::create_dir(&out).unwrap();
+        crate::audio::render(&project, &out).unwrap();
+        let wav = std::fs::read(out.join("stems/lead.wav")).unwrap();
+        let printed = wav[44..].as_chunks::<3>().0.iter();
+        let printed = printed.map(|w| i32::from_le_bytes([0, w[0], w[1], w[2]]) >> 8);
+        let words = got
+            .iter()
+            .flatten()
+            .map(|x| (x * 8_388_608.).round() as i32);
+        assert!(words.eq(printed), "{length_ms:?} differs from the print");
+    }
     assert!(layer(&project, "nobody").is_err());
 }
 

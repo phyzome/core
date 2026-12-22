@@ -39,7 +39,7 @@ A voice's dry sound is either the same on both sides or different:
 ## What every voice shares
 
 - `tone` is the baseline brightness. Velocity mostly sets level and adds a little brightness; CC1 (`automation`) moves brightness over time, plus more on some voices (`phyzome guide motion`).
-- Each note's small variations come from the project `seed`, the layer, the key and the note's start, so moving a note can change its colour slightly. The `stable` performance option drops the note's start time from those variations. On `poly`, `round` and `velvet` the LFOs follow the piece's clock and the first moves by default, so exact repeats need `lfo_depth` and `lfo2_depth` at zero.
+- Each note's variations come from the project `seed`, the layer, the key and the note's start, so moving a note can change its colour. The `stable` performance option drops the note's start time from those variations. On `poly`, `round` and `velvet` the LFOs follow the piece's clock and the first moves by default, so exact repeats need `lfo_restart` or no `lfo_depth`, and no `lfo2_depth`.
 
 ## Changing a voice
 

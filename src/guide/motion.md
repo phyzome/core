@@ -34,7 +34,7 @@ The recipes `tone_answer` and `echo_answer` write one that eases, holds and retu
 
 ## The LFO
 
-On the synths, `lfo_hz` and `lfo_depth` cycle the filter, pitch, level, pan or pulse width, on a clock of seconds from the start of the piece: all notes of the layer move together, and a tempo change leaves the cycle alone. The `poly` layers of finished pieces made with PHYZOME used `poly: lfo_hz 0.1–0.34`, slow filter cycles. The second LFO, `lfo2_hz`, is fixed: no lane moves it (`phyzome guide modulation`).
+On the synths, `lfo_hz` and `lfo_depth` cycle the filter, pitch, level, pan or pulse width, on a clock of seconds from the start: all notes of the layer move together, whatever the tempo; for beats see `phyzome guide wobble`. The `poly` layers of finished pieces made with PHYZOME used `poly: lfo_hz 0.1–0.34`, slow filter cycles. The second LFO, `lfo2_hz`, is fixed: no lane moves it (`phyzome guide modulation`).
 
 ## `performance`: how notes connect and settle
 
@@ -45,7 +45,7 @@ On the synths, `lfo_hz` and `lfo_depth` cycle the filter, pitch, level, pan or p
 - `filter_octaves` with `filter_attack_ms`, `filter_decay_ms`, `filter_sustain`, `filter_release_ms` (synths): a filter envelope. `cutoff_tracking`: a set cutoff that follows the key (`phyzome guide filter`).
 - `mod_attack_ms`, `vel_mod_amount`, `fm_index`, `noise_level` and their companions (synths): a second envelope, velocity, bells and breath (`phyzome guide modulation`).
 - `drift` and `scoop` (synths): slow pitch drift and bend at the attack; `stack` (`poly`, `velvet`): level of the side oscillators and `velvet`'s lower octave.
-- `stable` (except `audio`): removes start-time variation. The LFOs still follow the piece's clock: identical repeats also need `lfo_depth` and `lfo2_depth` at zero.
+- `stable` (except `audio`): removes start-time variation. The LFOs still follow the piece's clock: identical repeats also need `lfo_restart` or no `lfo_depth`, and no `lfo2_depth`.
 - `gear_mix` blends synchronized sines. `gear_num` and `gear_den` set their ratio; `gear_phase` offsets the second in cycles.
 
 `clear_performance` returns to the defaults.

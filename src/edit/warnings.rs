@@ -17,6 +17,10 @@ enum Source {
     /// A write to either half of the bed's resonance: the amount, or the
     /// low-pass it peaks at.
     Bed,
+    /// A tempo that an LFO timed in beats now has to follow.
+    Tempo,
+    /// A duck with a length, which counts from notes and clips.
+    Strikes,
 }
 
 pub(super) struct Target {
@@ -133,6 +137,9 @@ fn written(edit: &Edit) -> Vec<Target> {
         Edit::Performance { layer, performance } if performance.cutoff_tracking != 0. => {
             vec![target(layer, Source::Performance, "cutoff_tracking")]
         }
+        Edit::Duck { layer, settings } if settings.length_ms.is_some() => {
+            vec![target(layer, Source::Strikes, "length_ms")]
+        }
         _ => vec![],
     }
 }
@@ -230,6 +237,13 @@ impl Target {
         let p = self.param;
         let tracking = |l: &Layer| l.performance.map_or(0., |p| p.cutoff_tracking);
         match &self.source {
+            Source::Tempo => true,
+            Source::Strikes => new.duck.is_some() && old.is_none_or(|l| l.duck != new.duck),
+            // Only beside a sync is the rate in hertz known to be idle.
+            Source::Base if p == "lfo_hz" => {
+                let hz = |l: &Layer| l.synth.map(|s| s.lfo_hz);
+                timed(new) && hz(new) != old.and_then(hz)
+            }
             Source::Base => fixed(new, p).is_some_and(|v| Some(v) != old.and_then(|l| fixed(l, p))),
             Source::Automation => old.is_none_or(|l| l.automation != new.automation),
             // Tracking written by the same batch has its own warning.
@@ -290,6 +304,18 @@ impl Changes {
                 }
             }
         }
+        if (before.bpm, &before.tempo_map) != (after.bpm, &after.tempo_map) {
+            self.0.retain(|(_, t)| t.source != Source::Tempo);
+            self.0.extend(after.layers.iter().map(|l| {
+                let target = Target {
+                    layer: l.id.clone(),
+                    source: Source::Tempo,
+                    param: "lfo_sync_beats",
+                    db: false,
+                };
+                (index, target)
+            }));
+        }
         for t in targets {
             let Some(new) = layer(after, &t.layer) else {
                 continue;
@@ -304,8 +330,16 @@ impl Changes {
     }
 
     pub(super) fn finish(self, before: &Project, after: &Project) -> Vec<String> {
+        // A lane written in the same batch speaks for the tempo as well.
+        let written: Vec<String> = self
+            .0
+            .iter()
+            .filter(|(_, t)| t.param == "lfo_sync_beats" && t.source != Source::Tempo)
+            .map(|(_, t)| t.layer.clone())
+            .collect();
         self.0
             .into_iter()
+            .filter(|(_, t)| t.source != Source::Tempo || !written.contains(&t.layer))
             .filter_map(|(index, t)| {
                 let l = layer(after, &t.layer)?;
                 if !t.changed(layer(before, &t.layer), l) {
@@ -319,6 +353,14 @@ impl Changes {
                     && let Some(why) = lfo_sync(after, l)
                 {
                     return Some(format!("{at}: {why}"));
+                }
+                if t.source == Source::Tempo {
+                    return None;
+                }
+                if t.source == Source::Strikes {
+                    return unstruck(after, l).then(|| {
+                        format!("{at}: length_ms counts from notes and clips, and no trigger has any; leave it out to duck by sound")
+                    });
                 }
                 if t.source == Source::Width {
                     return Some(format!(
@@ -378,18 +420,49 @@ fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
     (!why.is_empty()).then(|| why.join("; "))
 }
 
-// An LFO turns at most as fast as `lfo_hz` allows.
+// Triggers that sound but have no start to count a duck's length from.
+fn unstruck(project: &Project, l: &Layer) -> bool {
+    let Some(duck) = &l.duck else { return false };
+    let keys: Vec<_> = duck
+        .triggers()
+        .filter_map(|id| layer(project, id))
+        .collect();
+    keys.iter()
+        .all(|k| k.notes.is_empty() && k.clips.is_empty())
+        && keys.iter().any(|k| k.continuous.is_some())
+}
+
+// The lengths an LFO turn is given in beats, and whether each is held.
+fn turns(l: &Layer) -> Option<Vec<(f64, bool)>> {
+    const PARAM: &str = "lfo_sync_beats";
+    let held = |p: &crate::control::Point| p.curve == crate::control::Curve::Hold;
+    if let Some(a) = lane(l, PARAM) {
+        return Some(a.points.iter().map(|p| (p.value, held(p))).collect());
+    }
+    let (g, a) = link(l, PARAM)?;
+    let value = |p: &crate::control::Point| a.from + (a.to - a.from) * p.value;
+    Some(g.points.iter().map(|p| (value(p), held(p))).collect())
+}
+
+fn timed(l: &Layer) -> bool {
+    turns(l).is_some_and(|t| t.iter().all(|t| t.0 > 0.))
+}
+
+// An LFO turns at most as fast as `lfo_hz` allows, and a slope that touches
+// zero passes through turns shorter than that.
 fn lfo_sync(project: &Project, l: &Layer) -> Option<String> {
     const PARAM: &str = "lfo_sync_beats";
-    let least = |values: &mut dyn Iterator<Item = f64>| {
-        values.filter(|&v| v > 0.).fold(f64::INFINITY, f64::min)
-    };
-    let beats = if let Some(a) = lane(l, PARAM) {
-        least(&mut a.points.iter().map(|p| p.value))
-    } else {
-        let (g, a) = link(l, PARAM)?;
-        least(&mut g.points.iter().map(|p| a.from + (a.to - a.from) * p.value))
-    };
+    let turns = turns(l)?;
+    if turns
+        .windows(2)
+        .any(|t| !t[0].1 && (t[0].0 > 0.) != (t[1].0 > 0.))
+    {
+        return Some(format!(
+            "{PARAM} slopes to or from 0, which is off, through its fastest turns; use the hold curve there"
+        ));
+    }
+    let beats = turns.iter().map(|t| t.0).filter(|&v| v > 0.);
+    let beats = beats.fold(f64::INFINITY, f64::min);
     let (_, fastest) = model::limit(model::SYNTH_LIMITS, "lfo_hz");
     let bpm = project.tempo_map.iter().map(|p| p.bpm);
     let bpm = bpm.fold(project.bpm, f64::max);
@@ -405,6 +478,9 @@ fn lfo_sync(project: &Project, l: &Layer) -> Option<String> {
 }
 
 fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
+    if param == "lfo_hz" && timed(l) {
+        return Some("lfo_sync_beats times this LFO; change or remove that lane");
+    }
     if base && lane(l, param).is_some() {
         return Some("a lane overrides the fixed value; edit or remove the lane");
     }

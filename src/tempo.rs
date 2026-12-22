@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 const MINUTE: f64 = 60. * 48_000.;
+/// Frames in the fastest turn of an LFO: thirty a second.
+const SHORTEST: f64 = 1600.;
 pub(crate) const MAX_POINTS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -118,6 +120,7 @@ impl<'a> Clock<'a> {
     /// A layer's `lfo_sync_beats` on the uniform time axis. A cycle keeps its
     /// length in written beats, so over each slice it is as many frames longer
     /// or shorter as the slice is: exact at every edge, however long the song.
+    /// Where the length slopes, a slice gets the one that turns as often.
     fn synced_lfo(self, layer: &Layer, beats: f64) -> Option<Lane> {
         let mut value = control::follow(layer, Param::LfoSyncBeats)?;
         let mut edges: Vec<f64> = (0..=(beats * 8.) as usize).map(|i| i as f64 / 8.).collect();
@@ -138,10 +141,21 @@ impl<'a> Clock<'a> {
             .windows(2)
             .filter_map(|edge| {
                 let [from, to] = [edge[0], edge[1]].map(|b| self.frame(b) as f64);
+                let length = edge[1] - edge[0];
+                let stretch = (to - from) / (unit * length);
+                let inside: [f64; 16] =
+                    std::array::from_fn(|i| value(edge[0] + length * (i as f64 + 0.5) / 16.));
+                let steady = inside.iter().all(|&v| v == inside[0]);
+                let turn = if steady || inside.contains(&0.) {
+                    inside[8]
+                } else {
+                    // No shorter than the turns the LFO itself is held to.
+                    let least = SHORTEST / (unit * stretch);
+                    16. / inside.iter().map(|v| 1. / v.max(least)).sum::<f64>()
+                };
                 (to > from).then(|| Point {
                     beat: from / unit,
-                    value: value((edge[0] + edge[1]) / 2.) * (to - from)
-                        / (unit * (edge[1] - edge[0])),
+                    value: turn * stretch,
                     curve: control::Curve::Hold,
                     c1: None,
                     c2: None,

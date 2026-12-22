@@ -428,3 +428,109 @@ fn a_vowel_lane_speaks_and_without_a_mix_says_so() {
     assert!(near(3., 2290.) > near(3., 1210.) + 6.);
     assert!(near(0.5, 770.) > near(0.5, 1650.) + 10.);
 }
+
+#[test]
+fn a_sloping_sync_keeps_the_same_place_under_a_tempo_map() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    steady(dir, 120., &json!([[0, 16, 81, 100]]));
+    let dry = stem(dir, "tone");
+    edit(
+        dir,
+        json!([{"op":"set","layer":"tone","param":"lfo_depth","value":0.8},
+        {"op":"lane","layer":"tone","lane":{"param":"lfo_sync_beats","points":[
+            {"beat":0,"value":1},{"beat":4,"value":0.0625},{"beat":4.001,"value":0.5}]}}]),
+    );
+    let plain = stem(dir, "tone");
+    edit(
+        dir,
+        json!({"op":"tempo","bpm":120,"tempo_map":[{"beat":15.9,"bpm":121}]}),
+    );
+    let mapped = stem(dir, "tone");
+    let at: Vec<f64> = (0..100).map(|i| 0.1 + f64::from(i) * 0.05).collect();
+    let [a, b] = [&plain, &mapped].map(|wet| values(&dry, wet, 0.8, &at));
+    for ((t, a), b) in at.iter().zip(a).zip(b) {
+        // Inside the slope a slice holds one rate; after it nothing is left.
+        let within = if *t < 2.1 { 0.35 } else { 0.03 };
+        assert!((a - b).abs() < within, "{t}: {a} and {b}");
+    }
+}
+
+#[test]
+fn a_tempo_a_slope_an_idle_rate_and_a_bed_that_never_strikes_are_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    bed(dir, 100.);
+    let said = |ops: Value| edit(dir, ops)["warnings"].clone();
+    let set = json!({"op":"set","layer":"pad","values":{"lfo_depth":0.8,"lfo_sync_beats":0.1}});
+    assert_eq!(said(set), Value::Null);
+    assert_eq!(
+        said(json!({"op":"tempo","bpm":200})),
+        json!([
+            "op 0 (pad): lfo_sync_beats 0.1 is 33.33 Hz at 200 BPM; an LFO turns at most 30 times a second"
+        ])
+    );
+    assert_eq!(said(json!({"op":"tempo","bpm":120})), Value::Null);
+    assert_eq!(
+        said(json!({"op":"set","layer":"pad","param":"lfo_hz","value":9})),
+        json!([
+            "op 0 (pad): lfo_hz has no effect here; lfo_sync_beats times this LFO; change or remove that lane"
+        ])
+    );
+    let slope = |curve: &str| {
+        json!({"op":"lane","layer":"pad","lane":{"param":"lfo_sync_beats","points":[
+            {"beat":0,"value":0,"curve":curve},{"beat":4,"value":1}]}})
+    };
+    assert!(
+        said(slope("linear"))[0]
+            .as_str()
+            .unwrap()
+            .contains("use the hold curve there")
+    );
+    assert_eq!(said(slope("hold")), Value::Null);
+    edit(
+        dir,
+        json!([{"op":"add_layer","id":"wind","voice":"poly"},
+               {"op":"continuous","layer":"wind","settings":{"color":"pink","seed":7}}]),
+    );
+    let duck = |also: Value| {
+        json!({"op":"duck","layer":"pad","settings":{"layer":"wind","also":also,"drop_db":12,
+               "attack_ms":1,"release_ms":20,"length_ms":50}})
+    };
+    assert!(
+        said(duck(json!([])))[0]
+            .as_str()
+            .unwrap()
+            .contains("no trigger has any")
+    );
+    assert_eq!(said(duck(json!(["kick"]))), Value::Null);
+}
+
+#[test]
+fn a_clip_strikes_where_it_starts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    bed(dir, 100.);
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + 96_000_u32).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data");
+    wav.extend(96_000_u32.to_le_bytes());
+    wav.resize(44 + 96_000, 0);
+    fs::write(dir.join("in.wav"), wav).unwrap();
+    let asset = cli(dir, &["audio", "import", "p", "in.wav"], true);
+    edit(
+        dir,
+        json!([{"op":"add_layer","id":"tape","voice":"audio"},
+        {"op":"clip","layer":"tape","change":{"action":"add","clip":{
+            "source":asset["source"],"converted":asset["converted"],"start":1.5,"to":1}}}]),
+    );
+    let dry = stem(dir, "pad");
+    edit(
+        dir,
+        json!({"op":"duck","layer":"pad","settings":{"layer":"tape","drop_db":24,
+               "attack_ms":1,"release_ms":20,"length_ms":60}}),
+    );
+    let wet = stem(dir, "pad");
+    assert!((66. ..=84.).contains(&down(&dry, &wet, 1.5)));
+    assert_eq!(down(&dry, &wet, 2.), 0.);
+}
