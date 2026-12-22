@@ -298,12 +298,12 @@ fn native_midi_preserves_fractional_knots_and_large_metadata() {
     p.layers[0] = layer;
     assert!(p.validate().unwrap_err().contains("1024"));
     p.layers[0].lanes[0].points.pop();
-    for i in 1..8 {
+    for i in 1..16 {
         let mut l = p.layers[0].clone();
         l.id = format!("chime{i}");
         p.layers.push(l);
     }
-    assert!(p.validate().unwrap_err().contains("8192"));
+    assert!(p.validate().unwrap_err().contains("16384"));
 }
 
 #[test]

@@ -83,7 +83,7 @@ const NOTES: [&str; 28] = [
     "Length: at most 360 seconds on the tempo map (6 × bpm beats at constant tempo). A print writes one stem per layer and the mix, 288000 bytes a second each; more than 3 GiB together is refused. Every note ends by beats (beat + len, on MIDI ticks of 1/480 beat, at least one tick long); automation, lane and gesture points, sections, motifs and lock windows lie within it. Notes on one layer may not overlap on the same key. Summed note lengths are at most 10800 seconds, before and after rounding to ticks.",
     "Voice: a synth patch only on poly, round or velvet (thickness and pwm on velvet only, and then required; pulse_width on poly and velvet only); a drum patch only on thump, rim or tick. Look up (op,id) in `phyzome params` controls for set fields, lane targets (including gesture links) and non-default performance fields. Audio takes no performance settings.",
     "Curves: automation (CC1) points increase on distinct MIDI ticks; lane and gesture points increase on distinct 48 kHz frames, the last point is linear (curve omitted), c1 and c2 come with bezier only and bezier needs both. CC1, lanes and gestures use beat anchors and interpolate in elapsed frames between mapped anchors. One writer (lane or gesture link) per parameter per layer. A link's from and to differ.",
-    "Totals per project: 8192 notes, 8192 automation points, 8192 lane and gesture points, 1024 motif notes.",
+    "Totals per project: 16384 notes, 8192 automation points, 16384 lane and gesture points, 1024 motif notes.",
     "Locks: time locks need start and end and may omit layer; layer locks take no start or end; other kinds take both or neither. A lock blocks tempo, length and seed changes and adding or removing layers.",
     "Preferences: at least one of references, prefer or avoid is nonempty.",
     "new: exactly one of beats or bars; beats_per_bar only with bars; bars × beats_per_bar at most 6 × bpm.",
@@ -646,7 +646,7 @@ fn defs() -> Map<String, Value> {
                     "notes",
                     cross(
                         list(rf("note"), 0, Some(model::MAX_NOTES)),
-                        "8192 notes in the whole project",
+                        "16384 notes in the whole project",
                     ),
                 ),
                 (
@@ -2348,6 +2348,7 @@ fn limits_report() -> Value {
         "automation_points": model::MAX_AUTOMATION,
         "tempo_points": crate::tempo::MAX_POINTS,
         "native_points": control::MAX_POINTS,
+        "recording_bytes": crate::media::PROJECT_AUDIO,
         "points_per_curve": control::MAX_CURVE,
         "held_seconds": model::MAX_HELD_SECONDS,
         "score_seconds": model::MAX_SCORE_SECONDS,

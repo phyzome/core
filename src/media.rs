@@ -6,7 +6,7 @@ use std::{fs, io::Read, path::Path};
 
 const INPUT_LIMIT: usize = 512 << 20;
 /// All of a project's converted recordings, held in memory at once.
-pub(crate) const PROJECT_AUDIO: usize = 512 << 20;
+pub(crate) const PROJECT_AUDIO: usize = 1 << 30;
 
 pub(crate) fn resolve(file: &Path, project: &mut crate::model::Project) -> Result<(), String> {
     resolve_within(file, project, PROJECT_AUDIO)

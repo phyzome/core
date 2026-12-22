@@ -329,3 +329,29 @@ fn a_score_with_every_clip_it_may_hold_is_saved_and_exported() {
     let saved = serde_json::to_vec_pretty(&project).unwrap();
     assert!(saved.len() < 7 << 19, "{}", saved.len());
 }
+
+#[test]
+fn a_score_with_every_note_and_lane_point_is_saved_and_exported() {
+    let layers: Vec<_> = (0..16)
+        .map(|l| {
+            let notes: Vec<_> = (0..1024)
+                .map(|i| json!({"beat":(i * 16 + l) as f64 / 16.384 * 0.7,"len":0.123456789,"key":60,"vel":100}))
+                .collect();
+            let points: Vec<_> = (0..1024)
+                .map(|i| json!({"beat":i as f64 / 1.4567,"value":(i % 97) as f64 / 97.}))
+                .collect();
+            json!({"id":format!("part{l}"),"voice":"poly","gain":0.1,"pan":0,"space":0,"tone":0.5,
+                "synth":{"lfo_hz":1,"lfo_depth":0,"lfo_target":"filter","lfo_wave":"sine",
+                    "detune_cents":0,"drive":0,"attack_ms":5,"release_ms":100},
+                "mute":false,"notes":notes,"automation":[],
+                "lanes":[{"param":"gain","points":points}]})
+        })
+        .collect();
+    let score = json!({"version":1,"title":"Full","bpm":120,"beats":720,"seed":1,"layers":layers});
+    let project: Project = serde_json::from_value(score).unwrap();
+    project.validate().unwrap();
+    let bytes = midi::encode(&project).unwrap();
+    assert_eq!(midi::decode(&bytes).unwrap().layers.len(), 16);
+    let saved = serde_json::to_vec_pretty(&project).unwrap();
+    assert!(saved.len() < 4 << 20, "{}", saved.len());
+}

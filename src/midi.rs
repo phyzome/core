@@ -12,6 +12,8 @@ const PATCH: &[u8] = b"\x7dPHYZOME/1:";
 /// As much as a project file may hold, so every score can be exported.
 const PATCH_LIMIT: usize = crate::store::PROJECT_LIMIT;
 /// The patch, and room for the notes.
+/// Every note of a full score twice, and its CC1 points.
+const MAX_EVENTS: usize = 65536;
 pub(crate) const MAX_BYTES: usize = PATCH_LIMIT + (2 << 20);
 const DEFAULT_TEMPO: u32 = 500_000;
 
@@ -155,8 +157,8 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
         let mut port = 0;
         for event in track.map_err(|e| e.to_string())?.bytemapped() {
             events += 1;
-            if ended || events > 32768 {
-                return Err("events after track end or more than 32768 events".into());
+            if ended || events > MAX_EVENTS {
+                return Err("events after track end or more than 65536 events".into());
             }
             let (raw, event) = event.map_err(|e| e.to_string())?;
             // midly accepts extra bytes on fixed-size metadata even in strict
