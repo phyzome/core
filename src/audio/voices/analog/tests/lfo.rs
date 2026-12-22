@@ -992,9 +992,11 @@ fn l3_it_comes_before_the_effects() {
         let tail = peak(&audio[13_000..23_000]);
         assert!(tail > 2e-4, "{voice}: the echoes were turned down, {tail}");
         assert!(peak(&without[13_000..23_000]) < 5e-5, "{voice}");
+        // A note in the low half is turned down itself.
+        dead.notes = vec![note(1., 0.5, 72)];
+        assert!(peak(&whole(&dead)[13_000..18_000]) < 5e-5, "{voice}: idle");
         patch(&mut dead).lfo_depth = 0.;
-        dead.space = 0.8;
-        assert!(whole(&dead) != audio, "{voice}: idle");
+        assert!(peak(&whole(&dead)[13_000..18_000]) > 0.01, "{voice}");
     }
 }
 
