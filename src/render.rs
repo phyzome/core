@@ -321,6 +321,16 @@ pub(crate) fn publish_fresh(
     out.sync()
 }
 
+fn refuse_working_dir(path: &Path) -> Result<(), String> {
+    if std::env::current_dir()
+        .map_err(|e| e.to_string())?
+        .starts_with(path)
+    {
+        return Err("refusing to replace working directory or ancestor".into());
+    }
+    Ok(())
+}
+
 /// Render to `path`. Returns the meter report, where each layer's audio came
 /// from (`synthesized`, `reused`, `silent`) and whether an earlier export was
 /// replaced; `cli` builds the response from them. The response is assembled
@@ -330,22 +340,23 @@ pub fn render(
     input: &Path,
     path: &Path,
 ) -> Result<(serde_json::Value, serde_json::Value, bool), String> {
-    let out = Output::lock(path)?;
+    // Synthesis takes no lock, so renders into one folder run side by side;
+    // only publication below holds it.
+    let out = Output::open(path)?;
     let source = input.canonicalize().map_err(|e| e.to_string())?;
     if source.starts_with(&out.path) {
         return Err("render destination overlaps project".into());
     }
     let project = store::load(input)?;
-    if std::env::current_dir()
-        .map_err(|e| e.to_string())?
-        .starts_with(&out.path)
-    {
-        return Err("refusing to replace working directory or ancestor".into());
-    }
+    refuse_working_dir(&out.path)?;
     let mut cache = audio::Stems::open(&[&source, &out.path])?;
-    let replace = store::exists(&out.path)?;
-    if replace {
-        verify(&out.path)?;
+    if store::exists(&out.path)? && verify(&out.path).is_err() {
+        // Another render may have been publishing: look again between writers.
+        out.wait()?;
+        if store::exists(&out.path)? {
+            verify(&out.path)?;
+        }
+        out.unlock()?;
     }
     let stage = tempfile::Builder::new()
         .prefix(".phyzome-stage-")
@@ -376,6 +387,9 @@ pub fn render(
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
     }
+    out.wait()?;
+    refuse_working_dir(&out.path)?;
+    let replace = store::exists(&out.path)?;
     if replace {
         // Recheck after synthesis. Linux swaps complete trees without a gap.
         let old = verify(&out.path)?;
