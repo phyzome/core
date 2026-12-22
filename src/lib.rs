@@ -1,4 +1,5 @@
 pub mod audio;
+mod chop;
 pub mod cli;
 pub mod control;
 mod diagnose;

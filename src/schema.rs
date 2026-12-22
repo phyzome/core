@@ -13,6 +13,7 @@
 //! field, where it is and what is allowed. It only describes a refusal; it
 //! never decides one.
 use crate::{
+    chop,
     control::{self, Param},
     edit, memory, model, new, pattern, recipes, timing,
 };
@@ -65,7 +66,7 @@ pub(crate) const KEYWORDS: [&str; 30] = [
 
 /// Constraints beyond the keyword subset, in words. Each also sits as a
 /// `cross-field:` `$comment` on the field it concerns.
-const NOTES: [&str; 27] = [
+const NOTES: [&str; 28] = [
     "Relative set: by changes the current base value after earlier ops. Tone must stay in 0..=1. A gain_db step preserves silence; positive gain must stay representable in (0,2].",
     "Harmony: standalone edit on an unlocked project. Use an unsplit forward clip without motion except optional snap. Require min_midi <= max_midi, 1..=256 usable notes and shifts within ±48 semitones. Skipped notes leave gaps.",
     "Voice processing: only on audio layers. Supply at least one threshold or ceiling. Replacing settings bypasses omitted processors; clear_voice_processing bypasses both.",
@@ -87,6 +88,7 @@ const NOTES: [&str; 27] = [
     "Preferences: at least one of references, prefer or avoid is nonempty.",
     "new: exactly one of beats or bars; beats_per_bar only with bars; bars × beats_per_bar at most 2 × bpm.",
     "pattern: exactly one source (key, chord or held, held naming another layer); key takes octaves 1; range low <= high and at least one source pitch inside it; start < end <= beats, step and both ends on the 480 PPQ grid, at most 8192 slots; gate × step at least one tick; vary < vel <= 127 - vary; with X in rhythm, accent > vel + vary; euclid hits <= steps, steps >= 1; custom order indexes below the number of sounding keys.",
+    "chop: a line holds tokens SLICE/STEPS (one step without /STEPS), - for a rest, then in any order r (reverse), t (tape stop, without r or *), p-3 (semitones), v0.5 (gain, resulting clip gain in 0..=4) and *8 (a roll of 2..=64 hits; ^ or _ bends it an octave up or down, < or > swells or fades it). A slice number counts steps at bpm from from, or indexes at; a name is a key of names. It replaces this recording's clips on the layer that start inside the passage.",
     "velocity, replay: the resulting vel stays in 1..=127 and transposed keys in 0..=127; replay omit indexes are distinct and leave at least one note.",
     "Windows: start < end in velocity, capture, sections, suggest (from < at < beats), audition and preview (end at most the score's beats); fit bpm_min <= bpm_max; marker at and fade_seconds at most seconds; seconds at least one frame (1/48000 s); preview window 0.1..16 s and at most 32 s with loops, edits in frame order inside the capture, live only with paced.",
     "audition: match, aligned and gap_seconds only with compare; omit gap_seconds when aligned. Solo and mute name layers of the score once each and leave one to hear.",
@@ -824,6 +826,7 @@ fn defs() -> Map<String, Value> {
         ),
     );
     def("pattern", pattern_def());
+    def("chop", chop_def());
     def("edit_op", edit_op());
     def(
         "marker",
@@ -1146,6 +1149,78 @@ fn pattern_def() -> Value {
             ("seed", doc(int(0, u64::MAX), "default: the project's seed")),
         ],
         &["layer", "start", "end", "step"],
+    )
+}
+
+fn chop_def() -> Value {
+    use chop::{BPM, LINE_PATTERN, MAX_LINES, MAX_POINTS, MAX_STEPS, NAME_PATTERN, defaults as d};
+    let d = d();
+    let hash = || json!({"type": "string", "pattern": "^[0-9a-f]{64}$"});
+    let seconds = || num(0., 600.);
+    let inside = "a slice in use starts from from up to, not including, to";
+    object(
+        vec![
+            ("layer", id("an existing audio layer")),
+            ("source", hash()),
+            ("converted", hash()),
+            (
+                "beat",
+                cross(
+                    dflt(num(0., model::MAX_BEATS), d["beat"].clone()),
+                    "below the score's beats",
+                ),
+            ),
+            ("step", dflt(num(1. / 64., 16.), d["step"].clone())),
+            (
+                "from",
+                cross(dflt(seconds(), d["from"].clone()), "at most to"),
+            ),
+            (
+                "to",
+                cross(seconds(), "above from; at most the recording's length"),
+            ),
+            (
+                "bpm",
+                cross(num(BPM[0], BPM[1]), "slice numbers need bpm or at"),
+            ),
+            ("at", cross(list(seconds(), 0, Some(MAX_POINTS)), inside)),
+            (
+                "names",
+                cross(
+                    json!({"type": "object", "additionalProperties": seconds(), "maxProperties": MAX_POINTS}),
+                    &format!("names match {NAME_PATTERN}; {inside}"),
+                ),
+            ),
+            (
+                "speed",
+                cross(
+                    num(1. / 16., 16.),
+                    "with p and a bent roll it stays in 1/16..=16",
+                ),
+            ),
+            ("gain", dflt(num(0., 4.), d["gain"].clone())),
+            ("fade_in", dflt(num(0., 1.), d["fade_in"].clone())),
+            ("fade_out", dflt(num(0., 1.), d["fade_out"].clone())),
+            (
+                "bar",
+                cross(
+                    with(above(0.), "maximum", MAX_STEPS),
+                    "every line fills exactly this many steps",
+                ),
+            ),
+            (
+                "pattern",
+                cross(
+                    list(
+                        json!({"type": "string", "pattern": LINE_PATTERN}),
+                        1,
+                        Some(MAX_LINES),
+                    ),
+                    "tokens as in guide chop; the lines together end within the score",
+                ),
+            ),
+        ],
+        &["layer", "source", "converted", "to", "pattern"],
     )
 }
 
@@ -1511,6 +1586,7 @@ fn edit_op() -> Value {
         ),
         op("reset_preferences", vec![], &[]),
         op("pattern", vec![("pattern", rf("pattern"))], &["pattern"]),
+        op("chop", vec![("chop", rf("chop"))], &["chop"]),
         doc(
             op("add_layer", add, &["id", "voice"]),
             "a new, empty layer at the end, set up as new sets up a starting layer; refused under any lock",
@@ -3222,6 +3298,49 @@ const MEANINGS: &[(&str, &str)] = &[
         "The layer to remove, with its notes and settings.",
     ),
     // Patterns.
+    ("chop.layer", "The audio layer that receives the clips."),
+    (
+        "chop.source",
+        "The recording's source hash from audio import.",
+    ),
+    ("chop.converted", "Its converted hash from audio import."),
+    ("chop.beat", "Where the first line starts, in beats."),
+    ("chop.step", "Beats per step; 0.25 is a sixteenth."),
+    (
+        "chop.from",
+        "Start of the used part of the recording, in seconds.",
+    ),
+    (
+        "chop.to",
+        "End of it, in seconds: at most the length_seconds audio import returned.",
+    ),
+    (
+        "chop.bpm",
+        "The recording's own tempo. Slices then follow the score's tempo by tape speed, and without at slice N starts N steps after from.",
+    ),
+    (
+        "chop.at",
+        "Start of each slice in seconds; slice 0 is the first.",
+    ),
+    ("chop.names", "More slice starts in seconds, by name."),
+    (
+        "chop.speed",
+        "Tape speed of every slice, instead of the one from bpm; 1 without bpm.",
+    ),
+    ("chop.gain", "Linear gain of every slice."),
+    (
+        "chop.fade_in",
+        "Fade in, in seconds, at most a third of a slice.",
+    ),
+    (
+        "chop.fade_out",
+        "Fade out, in seconds, at most a third of a slice.",
+    ),
+    (
+        "chop.bar",
+        "Steps in each line; a line of another length is refused.",
+    ),
+    ("chop.pattern", "Lines of tokens, played one after another."),
     ("pattern.layer", "The layer that receives the notes."),
     ("pattern.start", "Start, in beats, on the 1/480-beat grid."),
     ("pattern.end", "End, in beats (exclusive), on the grid."),
@@ -3638,6 +3757,7 @@ mod tests {
         assert_fields::<Preferences>("project", "/$defs/preferences", none.clone());
         assert_fields::<new::LayerSpec>("new", "/$defs/layer_spec", none.clone());
         assert_fields::<pattern::Pattern>("edit", "/$defs/pattern", none.clone());
+        assert_fields::<chop::Chop>("edit", "/$defs/chop", none.clone());
         assert_fields::<timing::Marker>("fit", "/$defs/marker", none.clone());
         // One request type serves fit, fit FILE and deliver; each refuses
         // the fields the others use.
@@ -3814,7 +3934,7 @@ mod tests {
         );
         assert_eq!(
             say("edit", r#"{"op":"sett"}"#),
-            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\", \"harmony\""
+            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"chop\", \"add_layer\", \"remove_layer\", \"harmony\""
         );
         assert_eq!(
             say(

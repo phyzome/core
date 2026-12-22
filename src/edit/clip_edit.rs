@@ -1,7 +1,7 @@
 use crate::model::{Clip, MotionPoint, object, objects, present};
 use serde::{Deserialize, Serialize};
 
-const MAX_CLIPS: usize = 256;
+pub(crate) const MAX_CLIPS: usize = 256;
 
 fn curve<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<MotionPoint>>, D::Error> {
     objects(d).map(Some)
