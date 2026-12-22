@@ -43,7 +43,7 @@ For chords, `order` is `played`, `up`, `down`, `up_down`, `down_up`, or a list o
 
 ## Swing and loose timing
 
-`groove` moves notes already written. Do it last, once per layer: a second pass moves them again.
+`groove` moves notes already written. Do it last and once: a second pass moves them again.
 
 `{"op":"groove","layer":"hat","start":8,"end":16,"swing":0.62,"late_ms":8,"spread_ms":4,"seed":3}`
 

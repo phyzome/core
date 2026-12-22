@@ -534,3 +534,25 @@ fn an_lfo_on_a_bed_without_notes_warns() {
         check(dir, set(AIR, "lfo2_depth", 0.), true, &[]);
     }
 }
+
+#[test]
+fn a_return_level_without_its_send_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    score(dir, KEYS, "poly", true);
+    for (level, send) in [("delay_level", "delay_send"), ("room_level", "room_send")] {
+        let warning = Warning {
+            op: 0,
+            layer: KEYS,
+            param: level,
+            reason: &[send],
+        };
+        check(dir, set(KEYS, level, 2.), true, &[warning]);
+        check(
+            dir,
+            json!([set(KEYS, level, 3.), set(KEYS, send, 0.5)]),
+            true,
+            &[],
+        );
+    }
+}

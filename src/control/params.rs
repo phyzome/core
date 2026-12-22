@@ -126,6 +126,9 @@ params! {
     HighPassHz: "high_pass_hz", 20., 20000., "Hz", "log", "mix", ALL, Fixed(20.);
     PassResonance: "pass_resonance", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
     PulseWidth: "pulse_width", 0.05, 0.95, "fraction", "linear", "held", PULSED, Source("synth.pulse_width");
+    Dry: "dry", 0., 1., "fraction", "linear", "mix", ALL, Fixed(1.);
+    DelayLevel: "delay_level", 0., 4., "factor", "linear", "mix", ALL, Fixed(1.);
+    RoomLevel: "room_level", 0., 4., "factor", "linear", "mix", ALL, Fixed(1.);
 }
 
 impl Param {

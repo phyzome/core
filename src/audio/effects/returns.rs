@@ -66,7 +66,7 @@ impl Sends {
                 c.get(DelayFeedback).unwrap_or(0.32),
                 c.get(DelayHz).unwrap_or(6000.),
             );
-            add(wet, 0.34);
+            add(wet, 0.34 * c.get(DelayLevel).unwrap_or(1.));
         }
         if let Some(room) = &mut self.room {
             let send = c.get(RoomSend).unwrap();
@@ -75,7 +75,7 @@ impl Sends {
                 c.get(RoomDecay).unwrap_or(1.8),
                 c.get(RoomDamping).unwrap_or(0.5),
             );
-            add(wet, 0.27);
+            add(wet, 0.27 * c.get(RoomLevel).unwrap_or(1.));
         }
         if let Some(chorus) = &mut self.chorus {
             let send = c.get(ChorusSend).unwrap();

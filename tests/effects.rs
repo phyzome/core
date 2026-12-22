@@ -871,6 +871,64 @@ fn e3_zero_is_todays_delay() {
 }
 
 #[test]
+fn dry_and_the_return_levels_move_only_their_own_part() {
+    let rig = Rig::new(&hit(0.5, 0.5));
+    let one = |param: &str, value: f64| lane(param, &[(0., value)]);
+    let sends = [
+        ms(130.),
+        feedback(0.),
+        one("delay_send", 1.),
+        one("room_send", 0.5),
+    ];
+    let with = |more: &[Value]| [&sends[..], more].concat();
+    let today = rig.print(&sends, &[]);
+    let ones = [
+        one("dry", 1.),
+        one("delay_level", 1.),
+        one("room_level", 1.),
+    ];
+    assert!(rig.words(&sends, &[]) == rig.words(&with(&ones), &[]));
+    // Without the sound itself, what the sends bring back is left as it was.
+    let far = rig.print(&with(&[one("dry", 0.)]), &[]);
+    let half = rig.print(&with(&[one("dry", 0.5)]), &[]);
+    assert!(today[HIT][0] > 0.2 && far[HIT][0].abs() < 4. * LSB);
+    assert!((half[HIT][0] / today[HIT][0] - 0.5).abs() < 0.01);
+    let after = HIT + 200..today.len();
+    for i in after.clone() {
+        assert!((far[i][0] - today[i][0]).abs() < 0.002, "{i}");
+    }
+    let energy = |out: &[[f64; 2]]| {
+        out[after.clone()]
+            .iter()
+            .flatten()
+            .map(|x| x * x)
+            .sum::<f64>()
+    };
+    let alone = |param: &str, level: &str| {
+        let lanes = |v: f64| {
+            [
+                ms(130.),
+                feedback(0.),
+                one("dry", 0.),
+                one(param, 1.),
+                one(level, v),
+            ]
+        };
+        let (one, three) = (rig.print(&lanes(1.), &[]), rig.print(&lanes(3.), &[]));
+        assert!(energy(&one) > 0., "{param}");
+        let ratio = (energy(&three) / energy(&one)).sqrt();
+        assert!((ratio - 3.).abs() < 0.02, "{level}: {ratio}");
+        assert!(energy(&rig.print(&lanes(0.), &[])) < 1e-9, "{level}");
+    };
+    alone("delay_send", "delay_level");
+    alone("room_send", "room_level");
+    // A level for one leaves the other alone.
+    let room = [one("dry", 0.), one("room_send", 1.)];
+    let both = [&room[..], &[one("delay_level", 4.)]].concat();
+    assert!(rig.words(&room, &[]) == rig.words(&both, &[]));
+}
+
+#[test]
 fn e3_a_mono_hit_echoes_left_right_left_right() {
     let stereo = Rig::new(&hit(0.9, 0.9));
     let mono = Rig::mono(&channel(&hit(0.9, 0.9), 0));

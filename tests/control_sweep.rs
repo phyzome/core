@@ -455,7 +455,7 @@ fn every_control_domain_and_voice_is_enforced_by_edit() {
     let params = cli(tmp.path(), &["params"], true);
     let rows = params["controls"].as_array().unwrap();
     let voices = params["voices"].as_array().unwrap();
-    assert_eq!(rows.len(), 153);
+    assert_eq!(rows.len(), 156);
     assert_eq!(voices.len(), 15);
     for voice in voices {
         let dir = tempfile::tempdir_in(tmp.path()).unwrap();

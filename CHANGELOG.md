@@ -21,7 +21,7 @@ Longer and fuller songs, breaks cut from a line of text, and parts that share th
 ### Fixed
 
 - `limited_frames` counts the frames the limiter turned down. It could report the whole file when only a last constant trim, now told apart as `limiter_trim_db`, had touched the rest. The audio was right.
-- Recordings over the 512 MiB a project can hold are refused as that, not as a broken file.
+- Recordings over the total a project can hold are refused as that, not as a broken file.
 - An LFO on a noise bed without notes, which has no effect, now gives a warning.
 
 ### Good to know

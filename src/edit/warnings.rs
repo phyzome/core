@@ -391,6 +391,12 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
         {
             Some("no low_pass_hz or high_pass_hz lane is there to resonate")
         }
+        "delay_level" if peak(l, "delay_send").is_none_or(|v| v == 0.) => {
+            Some("no delay_send feeds the echo it sets")
+        }
+        "room_level" if peak(l, "room_send").is_none_or(|v| v == 0.) => {
+            Some("no room_send feeds the room it sets")
+        }
         "cutoff_hz" | "resonance" if l.continuous.is_some() && l.notes.is_empty() => {
             Some("the continuous bed has no notes; use noise_lowpass_hz or noise_highpass_hz")
         }
