@@ -17,7 +17,7 @@ use std::{
 /// Every command form, `|`-separated. An installer reads `skill` and
 /// `skill install` from it to learn what a binary can do, so keep each form
 /// starting with its command word.
-pub const USAGE: &str = "phyzome --version | help | skill | skill targets | skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill uninstall AGENT|--dir DIR [--dry-run] | guide [TOPIC] | licences | params | params --voice VOICE | musician | schema [NAME] | schema edit OP | new FILE JSON | recipes [JSON] | diagnose FILE [MIX.wav] | suggest FILE JSON | preview FILE OUT.wav JSON | audition FILE OUT.wav JSON | fit JSON | fit FILE JSON | cues FILE [JSON] | deliver FILE OUT.wav JSON | inspect FILE [--revision] | summary FILE | watch FILE [--since CURSOR] | transport FILE prepare OUT.wav | transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME] | levels FILE | diff FILE JSON | diff FILE JSON --revision | edit FILE JSON [--if-match HASH] | undo FILE [--if-match HASH] | redo FILE [--if-match HASH] | take FILE save NAME [--if-match HASH] | take FILE list | take FILE restore NAME [--if-match HASH] | take FILE mix JSON [--if-match HASH] | render FILE DIR | midi FILE MIDI | import MIDI FILE | cache status|clear | audio probe SOURCE.wav | audio pitch SOURCE.wav | audio slices SOURCE.wav | audio snap SOURCE.wav JSON | audio import PROJECT.json SOURCE.wav";
+pub const USAGE: &str = "phyzome --version | help | skill | skill targets | skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill uninstall AGENT|--dir DIR [--dry-run] | guide [TOPIC] | licences | params | params --voice VOICE | musician | schema [NAME] | schema edit OP | schema edit full | new FILE JSON | recipes [JSON] | diagnose FILE [MIX.wav] | suggest FILE JSON | preview FILE OUT.wav JSON | audition FILE OUT.wav JSON | fit JSON | fit FILE JSON | cues FILE [JSON] | deliver FILE OUT.wav JSON | inspect FILE [--revision] | summary FILE | watch FILE [--since CURSOR] | transport FILE prepare OUT.wav | transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME] | levels FILE | diff FILE JSON | diff FILE JSON --revision | edit FILE JSON [--if-match HASH] | undo FILE [--if-match HASH] | redo FILE [--if-match HASH] | take FILE save NAME [--if-match HASH] | take FILE list | take FILE restore NAME [--if-match HASH] | take FILE mix JSON [--if-match HASH] | render FILE DIR | midi FILE MIDI | import MIDI FILE | cache status|clear | audio probe SOURCE.wav | audio pitch SOURCE.wav | audio slices SOURCE.wav | audio snap SOURCE.wav JSON | audio import PROJECT.json SOURCE.wav";
 
 /// The one line an agent that has never met PHYZOME needs: what it is and
 /// where the instructions are. `help` prints it, and every refusal of the
@@ -437,7 +437,11 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             "cache": crate::audio::cache_catalog()
         }))),
         ("schema", []) => crate::schema::command(None).map(Some),
+        ("schema", [name]) if name == "edit" => Ok(Some(crate::schema::command_edit_index())),
         ("schema", [name]) => crate::schema::command(Some(name)).map(Some),
+        ("schema", [input, full]) if input == "edit" && full == "full" => {
+            crate::schema::command(Some(input)).map(Some)
+        }
         ("schema", [input, op]) if input == "edit" => crate::schema::command_edit_op(op).map(Some),
         ("new", [file, input]) => {
             let input = json_arg(input, || SizeLabel::Bound(crate::new::MAX_REQUEST))?;
@@ -646,4 +650,15 @@ fn take(file: &Path, rest: &[String]) -> Result<Option<Value>, String> {
         _ => return Ok(None),
     }
     .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn schema_edit_full_is_what_schema_name_prints() {
+        let args = ["edit".to_string(), "full".to_string()];
+        let printed = super::dispatch("schema", &args).unwrap().unwrap();
+        let named = crate::schema::command(Some("edit")).unwrap();
+        assert_eq!(printed.to_string(), named.to_string());
+    }
 }

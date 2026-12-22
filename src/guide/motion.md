@@ -56,4 +56,4 @@ On the synths, `lfo_hz` and `lfo_depth` cycle the filter, pitch, level, pan or p
 - Remove a lane or gesture before adding another writer of the same control, and before switching to a voice that lacks it.
 - A changed voice control (`tone`, the patch, CC1) affects notes still sounding and what is sent on from then; echoes already in a delay keep their old sound. The inserts, `gain`, `pan` and `width` act after the echoes, so they change those too.
 
-Deeper: `phyzome guide space`, `phyzome guide recipes`; `phyzome schema edit`; every control and curve: `phyzome params`.
+Deeper: `phyzome guide space`, `phyzome guide recipes`; `phyzome schema edit OP`; every control and curve: `phyzome params`.

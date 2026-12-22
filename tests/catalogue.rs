@@ -352,7 +352,7 @@ fn every_wire_control_has_one_complete_row() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let params = cli(dir, &["params"], true);
-    let schema = cli(dir, &["schema", "edit"], true);
+    let schema = cli(dir, &["schema", "edit", "full"], true);
     let all = voices(&params["voices"]);
     let defs = &schema["schema"]["$defs"];
     let project_schema = cli(dir, &["schema", "project"], true);

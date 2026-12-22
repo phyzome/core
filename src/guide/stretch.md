@@ -2,7 +2,7 @@
 
 Fit a sound to a time slot, transpose without moving its end or bend a recording while it rings.
 
-Use `phyzome guide audio` to import and place a clip, then `phyzome edit FILE JSON` with op clip, its layer and a change object. Use action set and the zero-based clip index. Undo with `phyzome undo FILE`. See `phyzome schema edit` for every field.
+Use `phyzome guide audio` to import and place a clip, then `phyzome edit FILE JSON` with op clip, its layer and a change object. Use action set and the zero-based clip index. Undo with `phyzome undo FILE`. See `phyzome schema edit clip` for every field.
 
 * Speed behaves like tape. Doubling it halves duration and raises pitch an octave. Keep the other settings neutral for the original tape path.
 * Stretch multiplies duration without transposing. Speed and stretch each run from one sixteenth to sixteen, default one.

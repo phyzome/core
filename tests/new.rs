@@ -420,7 +420,7 @@ fn schema_lists_every_input_and_names_the_two_versions() {
     );
     assert_eq!(all["limits"]["layers"], 32);
     assert!(all["notes"].as_array().unwrap().len() > 5);
-    let one = ok(dir, &["schema", "edit"]);
+    let one = ok(dir, &["schema", "edit", "full"]);
     assert_eq!(one["schema"], all["inputs"]["edit"]["schema"]);
     assert_eq!(one["name"], "edit");
     let project = &all["inputs"]["project"]["schema"];
