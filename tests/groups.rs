@@ -204,11 +204,15 @@ fn audition_levels_and_a_cached_print_hear_the_group() {
             assert!(read("a") == read(name), "{name}/{file}");
         }
     }
-    cli(
-        dir,
-        &["audition", "p", "solo.wav", r#"{"solo":["drums"]}"#],
-        true,
-    );
+    // The reply names what is summed: the group, not the layers in it.
+    for (name, request, layers) in [
+        ("solo.wav", r#"{"solo":["drums"]}"#, json!(["drums"])),
+        ("rest.wav", r#"{"mute":["drums"]}"#, json!(["pad"])),
+        ("all.wav", "{}", json!(["pad", "drums"])),
+    ] {
+        let reply = cli(dir, &["audition", "p", name, request], true);
+        assert_eq!(reply["layers"], layers, "{request}");
+    }
     assert_eq!(
         words(&dir.join("solo.wav")),
         words(&dir.join("a/stems/drums.wav"))

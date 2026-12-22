@@ -103,7 +103,7 @@ One JSON object on stdout. stderr stays empty unless `PHYZOME_CACHE_LOG=1`, whic
 - `start_frame` and `end_frame` are frames of the print; the WAV holds `frames` frames.
 - `print_frames` is the length of the full print; `includes_tail` says whether the range reaches past the score into the 4 s tail. A score whose layers are all dry audio layers (voice `audio`, `space` 0, no lanes or gestures) has no tail.
 - `common_trim_db` is the whole score's trim, the same figure `PHYZOME_METERS=1 render` reports.
-- `layers` are the layers summed, in score order.
+- `layers` are the layers summed, in score order: a group, not the layers in it.
 - `layer_peaks_dbfs`, with `solo` or `mute`: each selected layer's sample peak over these frames, in dBFS (null for a layer silent there), so the loudest part of a selection can be named. Null for the whole mix, whose peak is the file's own.
 - `synthesized`, `reused` and `silent` cover **every** layer of the score, selected or not, because the trim needs them all. `reused` layers were read from the cache and checked; `silent` layers had nothing to synthesize (muted in the score, no notes, or zero gain). After a one-layer edit, `synthesized` should name only that layer. With `PHYZOME_CACHE=off`, every audible layer is `synthesized`.
 

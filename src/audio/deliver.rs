@@ -742,7 +742,7 @@ impl Refusal {
                 };
                 format!(
                     "{field} needs a measurable loudness, but no 400 ms block of the \
-                     delivery is above -70 LUFS (silent, or shorter than 400 ms); omit {field}"
+                     delivery is above -70 LUFS (silent, shorter than 400 ms, or held down by a very low ceiling); omit {field}"
                 )
             }
         }
@@ -864,7 +864,7 @@ pub(crate) fn deliver(file: &Path, out: &Path, input: &str) -> Result<Value, Str
         "limiter":req.limiter.unwrap_or(false),
         "gain_reduction_db":-db(built.reduction.minimum_gain),
         "limited_frames":built.reduction.frames,
-        "limiter_trim_db":-db(built.reduction.trim),
+        "limiter_trim_db":-db(built.reduction.trim) + 0.,
         "integrated_lufs": built.after.integrated_lufs,
         "sample_peak_dbfs": built.after.sample_peak_dbfs,
         "ceiling_dbfs": req.ceiling(),
@@ -936,7 +936,7 @@ pub(crate) fn fit_file(file: &Path, input: &str) -> Result<Value, String> {
             loud["gain"] = json!(built.gain);
             loud["gain_reduction_db"] = json!(-db(built.reduction.minimum_gain));
             loud["limited_frames"] = json!(built.reduction.frames);
-            loud["limiter_trim_db"] = json!(-db(built.reduction.trim));
+            loud["limiter_trim_db"] = json!(-db(built.reduction.trim) + 0.);
             loud["gain_db"] = json!(db(built.gain));
             loud["integrated_lufs"] = json!(built.after.integrated_lufs);
             loud["sample_peak_dbfs"] = json!(built.after.sample_peak_dbfs);

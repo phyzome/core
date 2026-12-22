@@ -2215,6 +2215,20 @@
       },
       "stdout": "json"
     },
+    "schema [NAME] | schema edit | #2": {
+      "exit": 0,
+      "keys": {
+        "command": "string",
+        "examples": "array",
+        "more": "string",
+        "name": "string",
+        "ok": "boolean",
+        "ops": "object",
+        "usage": "string",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
     "schema [NAME] | schema new | #1": {
       "exit": 0,
       "keys": {

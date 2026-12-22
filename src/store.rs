@@ -766,7 +766,10 @@ pub fn serialize(project: &Project) -> Result<Vec<u8>, String> {
     let mut data = serde_json::to_vec_pretty(project).map_err(|e| e.to_string())?;
     data.push(b'\n');
     if data.len() > PROJECT_LIMIT {
-        return Err("project exceeds 4 MiB".into());
+        return Err(
+            "project exceeds 4 MiB, which a song near several limits at once can reach; use fewer notes, clips or lane points, or round them to fewer decimals"
+                .into(),
+        );
     }
     Ok(data)
 }

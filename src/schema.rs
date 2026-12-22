@@ -1439,10 +1439,7 @@ fn edit_op() -> Value {
             vec![
                 (
                     "layers",
-                    doc(
-                        list(id("an existing layer"), 1, Some(model::MAX_LAYERS)),
-                        "The ids of the layers.",
-                    ),
+                    list(id("an existing layer"), 1, Some(model::MAX_LAYERS)),
                 ),
                 ("group", id("an existing layer with voice group")),
             ],
@@ -1452,10 +1449,7 @@ fn edit_op() -> Value {
             "clear_group",
             vec![(
                 "layers",
-                doc(
-                    list(id("a layer in a group"), 1, Some(model::MAX_LAYERS)),
-                    "The ids of the layers.",
-                ),
+                list(id("a layer in a group"), 1, Some(model::MAX_LAYERS)),
             )],
             &["layers"],
         ),
@@ -2906,7 +2900,7 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "layers",
-        "The parts of the piece, each one instrument voice with its own notes and mix settings; rendered as one stem each.",
+        "The parts of the piece, each one instrument voice with its own notes and mix settings; rendered as one stem each, or as one per group.",
     ),
     (
         "memory",
@@ -3462,6 +3456,18 @@ const MEANINGS: &[(&str, &str)] = &[
     (
         "set.values",
         "Several settings of this layer at once, applied in the order written; all or nothing with the op.",
+    ),
+    (
+        "group.layers",
+        "The ids of the layers to send through the group.",
+    ),
+    (
+        "group.group",
+        "The id of the group layer they play through.",
+    ),
+    (
+        "clear_group.layers",
+        "The ids of the layers to take out of their group.",
     ),
     ("insert.note", "The note to append to the layer's notes."),
     (

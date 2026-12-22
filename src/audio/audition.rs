@@ -118,6 +118,16 @@ impl Request {
     }
 }
 
+/// The selected layers whose stems are added up: a layer in a group is heard
+/// through the group's stem.
+fn summed<'p>(project: &'p Project, selection: &[bool]) -> Vec<&'p str> {
+    let layers = project.layers.iter().zip(selection);
+    layers
+        .filter(|(l, selected)| **selected && l.group.is_none())
+        .map(|(l, _)| l.id.as_str())
+        .collect()
+}
+
 /// The listed ids, each a layer of the score and listed once.
 fn layers<'p>(ids: &[&'p str], list: &[String], name: &str) -> Result<BTreeSet<&'p str>, String> {
     let mut set = BTreeSet::new();
@@ -211,13 +221,7 @@ fn single(file: &Path, out: &Path, req: &Request, transport: bool) -> Result<Val
         return Ok(position);
     }
     let (_, total) = grid(&project);
-    let layers: Vec<&str> = project
-        .layers
-        .iter()
-        .zip(&plan.selection)
-        .filter(|(_, selected)| **selected)
-        .map(|(l, _)| l.id.as_str())
-        .collect();
+    let layers = summed(&project, &plan.selection);
     let frames = plan.frames.len();
     Ok(json!({
         "ok": true,
@@ -476,14 +480,7 @@ fn level(r: &Reading) -> Value {
 
 fn half_json(h: &Half, after: &Reading, wav_start: usize) -> Value {
     let (_, total) = grid(&h.project);
-    let layers: Vec<&str> = h
-        .project
-        .layers
-        .iter()
-        .zip(&h.plan.selection)
-        .filter(|(_, selected)| **selected)
-        .map(|(l, _)| l.id.as_str())
-        .collect();
+    let layers = summed(&h.project, &h.plan.selection);
     let frames = h.plan.frames.len();
     json!({
         "version": h.name,
