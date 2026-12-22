@@ -567,7 +567,7 @@ fn rendered(
     Ok(json!({
         "dir": dir.display().to_string(), "replaced": replaced,
         "mix": path("mix.wav"), "midi": path("song.mid"),
-        "stems": project.layers.iter().map(|l| json!({
+        "stems": project.layers.iter().filter(|l| l.group.is_none()).map(|l| json!({
             "layer": l.id, "file": path(&format!("stems/{}.wav", l.id)),
             // The stem's sample peak as written (after the common trim).
             "peak_dbfs": meters["stem_peak_dbfs"][&l.id],

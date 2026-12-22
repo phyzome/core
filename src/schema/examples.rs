@@ -114,7 +114,10 @@ fn project() -> Value {
                            "links": [{"param": "tone", "from": 0.3, "to": 0.6}]}],
              "notes": [{"beat": 0, "len": 4, "key": 64, "vel": 80}, {"beat": 4, "len": 4, "key": 67, "vel": 80}],
              "automation": []},
-            {"id": "kick", "voice": "thump", "gain": 0.79, "pan": 0, "tone": 0.39, "space": 0, "mute": false,
+            {"id": "drums", "voice": "group", "gain": 1, "pan": 0, "tone": 0.5, "space": 0, "mute": false,
+             "lanes": [{"param": "comp_mix", "points": [{"beat": 0, "value": 0.6}]}],
+             "notes": [], "automation": []},
+            {"id": "kick", "voice": "thump", "group": "drums", "gain": 0.79, "pan": 0, "tone": 0.39, "space": 0, "mute": false,
              "drum": {"noise": 0.025, "strike": 0.6, "damping": 0.54, "decay_ms": 340, "tune_semitones": 0,
                       "body": 0.9},
              "notes": [{"beat": 0, "len": 0.5, "key": 36, "vel": 100}], "automation": []}
@@ -137,6 +140,10 @@ fn edit_batch() -> Value {
         json!({"op": "duck", "layer": "bass", "settings": {
             "layer": "drums", "drop_db": 6, "attack_ms": 5, "release_ms": 180}}),
         json!({"op": "clear_duck", "layer": "bass"}),
+        json!({"op": "add_layer", "id": "bus", "voice": "group"}),
+        json!({"op": "group", "layers": ["drums", "bass"], "group": "bus"}),
+        json!({"op": "clear_group", "layers": ["drums", "bass"]}),
+        json!({"op": "remove_layer", "layer": "bus"}),
         json!({"op":"resonators","layer":"drums","modes":[{"frequency_hz":440,"amplitude":0.4,"decay_ms":700}],"resonator_key":36}),
         json!({"op":"clear_resonators","layer":"drums"}),
         json!({"op":"continuous","layer":"keys","settings":{"color":"pink","seed":7}}),

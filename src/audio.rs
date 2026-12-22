@@ -57,7 +57,10 @@ fn layer_seed(layer: &Layer, seed: u64) -> u64 {
 /// A layer that makes no sound at all. The stem cache skips these too.
 pub(crate) fn silent(layer: &Layer, beat: f64) -> bool {
     layer.mute
-        || (layer.continuous.is_none() && layer.notes.is_empty() && layer.clips.is_empty())
+        || (layer.voice != "group"
+            && layer.continuous.is_none()
+            && layer.notes.is_empty()
+            && layer.clips.is_empty())
         || (layer.gain == 0. && !Cursor::new(layer, beat).active(Param::Gain))
 }
 
@@ -107,14 +110,7 @@ fn layer_audio(
                 }
             }
         }
-        let mut low = [0.; 2];
-        for (frame, value) in audio.iter_mut().zip(curve) {
-            let tone = (layer.tone as f32 + value - 0.5).clamp(0., 1.) * 2. - 1.;
-            for ch in 0..2 {
-                low[ch] += 0.12 * (frame[ch] - low[ch]);
-                frame[ch] += tone * (frame[ch] - low[ch]);
-            }
-        }
+        tilt(&mut audio, layer, curve);
     // `perform` also serves layers that do not need the scheduler. Asking both
     // keeps a new reason to schedule from being lost on the plain path.
     } else if voices::needs_scheduler(layer)
@@ -150,6 +146,93 @@ fn layer_audio(
     }
     let meters = effects::finish(&mut audio, layer, beat);
     (audio, meters)
+}
+
+/// The `tone` of recordings and groups: 0.5 leaves every sample as it is.
+fn tilt(audio: &mut [Stereo], layer: &Layer, curve: Vec<f32>) {
+    let mut low = [0.; 2];
+    for (frame, value) in audio.iter_mut().zip(curve) {
+        let tone = (layer.tone as f32 + value - 0.5).clamp(0., 1.) * 2. - 1.;
+        for ch in 0..2 {
+            low[ch] += 0.12 * (frame[ch] - low[ch]);
+            frame[ch] += tone * (frame[ch] - low[ch]);
+        }
+    }
+}
+
+/// A group before its own duck: its layers, each finished and ducked as it
+/// would be alone, added up and sent through the group's effects. One layer at
+/// a time, so a group costs one more buffer however many layers it holds.
+fn group_audio(
+    project: &Project,
+    cache: &mut Stems,
+    group: &Layer,
+    frames: usize,
+    beat: f64,
+    pass: usize,
+) -> io::Result<(Vec<Stereo>, effects::Meters)> {
+    let mut sum = vec![[0f32; 2]; frames];
+    if silent(group, beat) {
+        return Ok((sum, effects::Meters::default()));
+    }
+    for layer in &project.layers {
+        if layer.group.as_ref() != Some(&group.id) {
+            continue;
+        }
+        let (audio, _) = ducked(project, cache, layer, frames, beat, pass)?;
+        for (total, x) in sum.iter_mut().zip(&audio) {
+            total[0] += x[0];
+            total[1] += x[1];
+        }
+    }
+    tilt(&mut sum, group, automation(group, frames, beat));
+    let meters = effects::finish(&mut sum, group, beat);
+    Ok((sum, meters))
+}
+
+/// A group's peak per second, for `levels`: before its own duck, like any layer.
+fn group_outline(
+    project: &Project,
+    cache: &mut Stems,
+    group: &Layer,
+    frames: usize,
+    beat: f64,
+) -> io::Result<Vec<Stereo>> {
+    let (audio, _) = group_audio(project, cache, group, frames, beat, 1)?;
+    let peak = |second: &[Stereo]| {
+        second.iter().fold([0f32; 2], |top, x| {
+            [top[0].max(x[0].abs()), top[1].max(x[1].abs())]
+        })
+    };
+    Ok(audio.chunks(RATE).map(peak).collect())
+}
+
+/// One layer as the mix, or its group, hears it.
+fn ducked(
+    project: &Project,
+    cache: &mut Stems,
+    layer: &Layer,
+    frames: usize,
+    beat: f64,
+    pass: usize,
+) -> io::Result<(Vec<Stereo>, effects::Meters)> {
+    // Cache un-ducked audio only: the key of the bed need not depend on the
+    // other layer. Reading a pre-duck key also makes reciprocal sends finite.
+    let mut bed = if layer.voice == "group" {
+        group_audio(project, cache, layer, frames, beat, pass)?
+    } else {
+        cache.layer_audio(layer, frames, beat, project.seed, pass)?
+    };
+    if let Some(d) = &layer.duck {
+        let key = project
+            .layers
+            .iter()
+            .find(|l| l.id == d.layer)
+            .ok_or_else(|| io::Error::other("unknown duck layer"))?;
+        let (side, _) = layer_audio(key, frames, beat, project.seed);
+        duck(&mut bed.0, &side, d);
+    }
+    Ok(bed)
 }
 
 fn wav<T: Copy + Into<f64>>(path: &Path, samples: &[[T; 2]]) -> io::Result<File> {
@@ -446,12 +529,14 @@ fn print_words(
     Err(io::Error::other("mix exceeds safe range"))
 }
 
-/// Hand every layer's pre-trim audio to `add`, in score order. A second thread
+/// Hand the pre-trim audio of every stem (each layer outside a group, and each
+/// group) to `add`, in score order. A second thread
 /// fetches the next layer (from the cache, or by synthesis) while `add` works
 /// on this one, so reading and synthesis overlap quantizing and summing. The
 /// order, and so every sum, peak and sink call, is the same as fetching one by
 /// one. At most two unquantized layers are resident (three in verify mode,
-/// which compares a cached copy with a fresh synthesis). After an error in
+/// which compares a cached copy with a fresh synthesis), and one more while a
+/// group adds up. After an error in
 /// `add`, the fetch thread finishes the layer it is working on (it may be
 /// synthesizing it) before this returns. Without a thread, one by one.
 fn each_layer(
@@ -462,27 +547,16 @@ fn each_layer(
     pass: usize,
     mut add: impl FnMut(&Layer, (Vec<Stereo>, effects::Meters)) -> io::Result<()>,
 ) -> io::Result<()> {
-    // Cache un-ducked audio only: the key of the bed need not depend on the
-    // other layer. Reading a pre-duck key also makes reciprocal sends finite.
-    let fetch = |cache: &mut Stems, layer: &Layer| -> io::Result<_> {
-        let mut bed = cache.layer_audio(layer, frames, beat, project.seed, pass)?;
-        if let Some(d) = &layer.duck {
-            let key = project
-                .layers
-                .iter()
-                .find(|l| l.id == d.layer)
-                .ok_or_else(|| io::Error::other("unknown duck layer"))?;
-            let (side, _) = layer_audio(key, frames, beat, project.seed);
-            duck(&mut bed.0, &side, d);
-        }
-        Ok(bed)
-    };
+    // Layers in a group reach the mix inside it.
+    let layers = || project.layers.iter().filter(|l| l.group.is_none());
+    let fetch =
+        |cache: &mut Stems, layer: &Layer| ducked(project, cache, layer, frames, beat, pass);
     let threaded = std::thread::scope(|scope| {
         // A rendezvous: the fetcher holds at most one layer the sum hasn't taken.
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         let cache = &mut *cache;
         let fetcher = std::thread::Builder::new().spawn_scoped(scope, move || {
-            for layer in &project.layers {
+            for layer in layers() {
                 let audio = fetch(cache, layer);
                 let failed = audio.is_err();
                 // A closed channel means the sum stopped on an error.
@@ -500,7 +574,7 @@ fn each_layer(
         Ok::<_, io::Error>(true)
     })?;
     if !threaded {
-        for layer in &project.layers {
+        for layer in layers() {
             add(layer, fetch(cache, layer)?)?;
         }
     }
@@ -910,7 +984,10 @@ mod tests {
     fn continuous_absent_matches_gated_path_bit_for_bit() {
         let beat = 24000.;
         let frames = RATE;
-        for voice in crate::model::VOICES.into_iter().filter(|v| *v != "audio") {
+        for voice in crate::model::VOICES
+            .into_iter()
+            .filter(|v| !matches!(*v, "audio" | "group"))
+        {
             for perform in [false, true] {
                 let l = onset_layer(voice, perform, &[0.]);
                 let seed = layer_seed(&l, 17);
@@ -951,7 +1028,10 @@ mod tests {
         // envelope is exactly zero there, so the first sample that is not
         // zero is the next frame. Awkward tempos keep the cue off a whole beat.
         // Clips have no note envelope: their first word is on the cue itself.
-        for voice in crate::model::VOICES.into_iter().filter(|v| *v != "audio") {
+        for voice in crate::model::VOICES
+            .into_iter()
+            .filter(|v| !matches!(*v, "audio" | "group"))
+        {
             for perform in [false, true] {
                 for bpm in [113.7, 77.77, 241.3] {
                     let beat = 60. * RATE as f64 / bpm;
@@ -994,7 +1074,10 @@ mod tests {
     #[test]
     fn a_note_after_silence_starts_one_frame_after_its_cue() {
         // Two notes far apart: the second starts in digital silence.
-        for voice in crate::model::VOICES.into_iter().filter(|v| *v != "audio") {
+        for voice in crate::model::VOICES
+            .into_iter()
+            .filter(|v| !matches!(*v, "audio" | "group"))
+        {
             for perform in [false, true] {
                 let bpm = 97.3;
                 let beat = 60. * RATE as f64 / bpm;

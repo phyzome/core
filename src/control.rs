@@ -47,7 +47,7 @@ macro_rules! performance_fields {
         impl Performance {
             pub(crate) fn catalog() -> Value {
                 let mut fields = json!({
-                    "stable": {"default":false,"voices":crate::model::VOICES.iter().filter(|&&v| v != "audio").collect::<Vec<_>>()},
+                    "stable": {"default":false,"voices":crate::model::VOICES.iter().filter(|v| !matches!(**v, "audio" | "group")).collect::<Vec<_>>()},
                     "legato": {"default":false,"voices":ANALOG},
                 });
                 // One insert each: a single literal outgrows the macro recursion limit.
