@@ -1,5 +1,6 @@
 //! Score time. Integrate without rounding at markers; quantize only endpoints.
-use crate::model::{BPM, PPQ, Project, range, tick};
+use crate::control::{self, Lane, Param, Point};
+use crate::model::{BPM, Layer, PPQ, Project, range, tick};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
@@ -47,6 +48,8 @@ impl Project {
         score.tempo_map.clear();
         score.beats = at(self.beats);
         for layer in &mut score.layers {
+            // Before the points move: this one reads them in written beats.
+            let synced = clock.synced_lfo(layer, self.beats);
             for n in &mut layer.notes {
                 let end = at(n.beat + n.len);
                 n.beat = at(n.beat);
@@ -65,6 +68,13 @@ impl Project {
             }
             for c in &mut layer.clips {
                 c.beat = c.beat.map(at);
+            }
+            if let Some(lane) = synced {
+                for gesture in &mut layer.gestures {
+                    gesture.links.retain(|l| l.param != Param::LfoSyncBeats);
+                }
+                layer.lanes.retain(|l| l.param != Param::LfoSyncBeats);
+                layer.lanes.push(lane);
             }
         }
         Cow::Owned(score)
@@ -103,6 +113,45 @@ impl<'a> Clock<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A layer's `lfo_sync_beats` on the uniform time axis. A cycle keeps its
+    /// length in written beats, so over each slice it is as many frames longer
+    /// or shorter as the slice is: exact at every edge, however long the song.
+    fn synced_lfo(self, layer: &Layer, beats: f64) -> Option<Lane> {
+        let mut value = control::follow(layer, Param::LfoSyncBeats)?;
+        let mut edges: Vec<f64> = (0..=(beats * 8.) as usize).map(|i| i as f64 / 8.).collect();
+        edges.extend(self.points.iter().map(|p| p.beat));
+        let lane = layer.lanes.iter().find(|l| l.param == Param::LfoSyncBeats);
+        let gesture = layer
+            .gestures
+            .iter()
+            .find(|g| g.links.iter().any(|l| l.param == Param::LfoSyncBeats));
+        edges.extend(lane.into_iter().flat_map(|l| &l.points).map(|p| p.beat));
+        edges.extend(gesture.into_iter().flat_map(|g| &g.points).map(|p| p.beat));
+        edges.push(beats);
+        edges.retain(|&b| b <= beats);
+        edges.sort_by(f64::total_cmp);
+        edges.dedup();
+        let unit = MINUTE / self.bpm;
+        let points = edges
+            .windows(2)
+            .filter_map(|edge| {
+                let [from, to] = [edge[0], edge[1]].map(|b| self.frame(b) as f64);
+                (to > from).then(|| Point {
+                    beat: from / unit,
+                    value: value((edge[0] + edge[1]) / 2.) * (to - from)
+                        / (unit * (edge[1] - edge[0])),
+                    curve: control::Curve::Hold,
+                    c1: None,
+                    c2: None,
+                })
+            })
+            .collect();
+        Some(Lane {
+            param: Param::LfoSyncBeats,
+            points,
+        })
     }
 
     pub(crate) fn variable(self) -> bool {

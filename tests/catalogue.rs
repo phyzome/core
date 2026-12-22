@@ -55,7 +55,13 @@ fn check_domain(row: &Value) {
     }
     match row["scale"].as_str().unwrap() {
         "reference" => {
-            assert_eq!(default, "required", "{row}");
+            // Only the triggers beside the first may be left out.
+            let expected = if row["id"] == "also" {
+                "none"
+            } else {
+                "required"
+            };
+            assert_eq!(default, expected, "{row}");
             assert!(
                 !row["reference"].as_str().unwrap().trim().is_empty(),
                 "{row}"
@@ -204,6 +210,21 @@ fn check_duck_clip_tempo(
             assert_eq!(field["type"], "number", "{row}");
             check_schema_domain(row, field);
         }
+    }
+    let also = rows.remove(&("duck", "also")).unwrap();
+    assert_eq!(&voices(&also["voices"]), all, "{also}");
+    assert_eq!(also["replaces"], "duck", "{also}");
+    assert_eq!(also["field"], "settings.also", "{also}");
+    let length = rows.remove(&("duck", "length_ms")).unwrap();
+    assert_eq!(&voices(&length["voices"]), all, "{length}");
+    assert_eq!(length["replaces"], "duck", "{length}");
+    assert_eq!(length["default"], "auto", "{length}");
+    check_range(length, 1., 5000., "ms", "log");
+    for defs in [ed, pd] {
+        let field = &defs["duck"]["properties"]["also"];
+        assert_eq!(field["items"]["$ref"], "#/$defs/id");
+        assert_eq!(field["maxItems"], also["max_items"]);
+        check_schema_domain(length, &defs["duck"]["properties"]["length_ms"]);
     }
 
     let clip = branch(ops, "op", "clip");
@@ -386,7 +407,8 @@ fn every_wire_control_has_one_complete_row() {
         delay_ms delay_feedback delay_hz room_decay room_damping eq_db eq_hz eq_q comp_mix threshold_db
         ratio comp_attack_ms comp_release_ms makeup_db color noise_lowpass_hz noise_highpass_hz
         mod_ratio am_depth ring_mix fm_index crush fold hard_clip ping_pong delay_sync_beats noise_resonance
-        low_pass_hz high_pass_hz pass_resonance pulse_width dry delay_level room_level".split_whitespace().collect();
+        low_pass_hz high_pass_hz pass_resonance pulse_width dry delay_level room_level
+        lfo_sync_beats vowel_sound vowel_mix".split_whitespace().collect();
     for id in ["de_ess_db", "ceiling_dbtp"] {
         let row = rows.remove(&("voice_processing", id)).unwrap();
         assert_eq!(row["voices"], json!(["audio"]));
@@ -503,7 +525,7 @@ fn every_wire_control_has_one_complete_row() {
         instruments
     );
     let fields: BTreeSet<_> =
-        "stable legato glide_ms decay_ms sustain filter_attack_ms filter_decay_ms
+        "stable legato lfo_restart lfo_start glide_ms decay_ms sustain filter_attack_ms filter_decay_ms
         filter_sustain filter_release_ms filter_octaves drift scoop stack
         gear_num gear_den gear_phase gear_mix mod_attack_ms mod_decay_ms mod_sustain mod_release_ms
         mod_pitch_semitones mod_cutoff_octaves mod_resonance mod_fm_index mod_level_db fm_index

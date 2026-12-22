@@ -107,6 +107,73 @@ impl Pass {
     }
 }
 
+/// Five spoken vowels, a e i o u, evenly spaced over 0..=1. For each: the
+/// centres of three resonances of the mouth in Hz (averages of adult men:
+/// Peterson and Barney, 1952), and the lift in dB that makes a bright sound
+/// through them about as loud as the next vowel, a little under the dry sound.
+const VOWELS: [([f64; 3], f64); 5] = [
+    ([730., 1090., 2440.], 8.5),
+    ([530., 1840., 2480.], 9.),
+    ([270., 2290., 3010.], 6.2),
+    ([570., 840., 2410.], 6.3),
+    ([300., 870., 2240.], 4.6),
+];
+/// How wide each resonance is, in Hz, and how much it is raised.
+const MOUTH: [(f64, f64); 3] = [(90., 1.), (110., 2.), (170., 2.)];
+
+/// A mouth: three band-passes side by side, sliding from vowel to vowel.
+#[derive(Clone, Default)]
+pub(super) struct Vowel {
+    set: Option<f32>,
+    /// Per resonance: a1, a2, and the level of its band output.
+    coefficients: [[f64; 3]; 3],
+    state: [[[f64; 2]; 2]; 3],
+}
+
+impl Vowel {
+    pub(super) fn process(&mut self, input: Stereo, vowel: f32, mix: f32) -> Stereo {
+        if self.set != Some(vowel) {
+            self.set = Some(vowel);
+            let place = f64::from(vowel.clamp(0., 1.)) * (VOWELS.len() - 1) as f64;
+            let i = (place as usize).min(VOWELS.len() - 2);
+            let u = place - i as f64;
+            let ((from, quiet), (to, loud)) = (VOWELS[i], VOWELS[i + 1]);
+            let lift = 10f64.powf((quiet + (loud - quiet) * u) / 20.);
+            for (n, (width, raise)) in MOUTH.into_iter().enumerate() {
+                let hz = from[n] * (to[n] / from[n]).powf(u);
+                let g = (std::f64::consts::PI * hz / RATE as f64).tan();
+                let damping = width / hz;
+                let a = 1. / (1. + g * (g + damping));
+                self.coefficients[n] = [a, g * a, damping * raise * lift];
+            }
+        }
+        std::array::from_fn(|ch| {
+            let x = f64::from(input[ch]);
+            let mut wet = 0.;
+            for ([a1, a2, level], state) in self.coefficients.iter().zip(&mut self.state) {
+                let [band, low] = &mut state[ch];
+                let v3 = x - *low;
+                let v1 = a1 * *band + a2 * v3;
+                // a3 is g times a2, and a2 is g times a1.
+                let v2 = *low + a2 * *band + a2 * a2 / a1 * v3;
+                *band = 2. * v1 - *band;
+                *low = 2. * v2 - *low;
+                if band.abs() + low.abs() < 1e-20 {
+                    *band = 0.;
+                    *low = 0.;
+                }
+                wet += level * v1;
+            }
+            // Track the input even when dry, ready for the next word.
+            if mix == 0. {
+                input[ch]
+            } else {
+                (x + f64::from(mix) * (wet - x)) as f32
+            }
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Compressor {
     envelope: f64,
@@ -281,5 +348,70 @@ mod tests {
         assert_eq!(run(1., 10., 0., [0.05; 2]).0, [0.05; 2]);
         let parallel = run(0.5, 1., 6., input).0;
         assert!((parallel[1] + 0.5 + 0.5 * 10f32.powf(0.3)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_mouth_rings_at_its_vowel_and_keeps_the_level_of_a_buzz() {
+        let level =
+            |x: &[f32]| 10. * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10();
+        // A sine through the mouth, against the same sine a little to the side.
+        let sine = |vowel: f32, hz: f64| {
+            let mut mouth = Vowel::default();
+            let out: Vec<f32> = (0..RATE)
+                .map(|i| {
+                    let x = (std::f64::consts::TAU * hz * i as f64 / RATE as f64).sin() as f32;
+                    mouth.process([x, 0.], vowel, 1.)[0]
+                })
+                .collect();
+            level(&out[RATE / 2..])
+        };
+        for (i, (centres, _)) in VOWELS.iter().enumerate() {
+            let vowel = i as f32 / 4.;
+            assert!(sine(vowel, centres[0]) > sine(vowel, centres[0] * 0.7) + 4.);
+            assert!(sine(vowel, centres[0]) > sine(vowel, 45.) + 15.);
+        }
+        // Low and middle notes of a saw, over all the places in between.
+        let mut heard = vec![];
+        for place in 0..=16 {
+            let vowel = place as f32 / 16.;
+            let mut sum = 0.;
+            for hz in [55., 73.4, 87.3, 98., 123.5, 146.8, 185.] {
+                let mut mouth = Vowel::default();
+                let saw: Vec<f32> = (0..RATE / 2)
+                    .map(|i| {
+                        let t = i as f64 / RATE as f64;
+                        (1..=(12_000. / hz) as usize)
+                            .map(|n| (std::f64::consts::TAU * hz * n as f64 * t).sin() / n as f64)
+                            .sum::<f64>() as f32
+                            * 0.3
+                    })
+                    .collect();
+                let wet: Vec<f32> = saw
+                    .iter()
+                    .map(|&x| mouth.process([x, 0.], vowel, 1.)[0])
+                    .collect();
+                sum += level(&wet[4800..]) - level(&saw[4800..]);
+            }
+            heard.push(sum / 7.);
+        }
+        let least = heard.iter().copied().fold(f32::INFINITY, f32::min);
+        let most = heard.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(least > -6. && most < 2. && most - least < 4., "{heard:?}");
+    }
+
+    #[test]
+    fn a_closed_mouth_changes_nothing_and_a_fast_one_stays_bounded() {
+        let mut mouth = Vowel::default();
+        for i in 0..RATE {
+            let input = [(i as f32 * 0.03).sin(), -0.2];
+            assert_eq!(mouth.process(input, 0.3, 0.), input);
+        }
+        for i in 0..RATE {
+            let input = [if i % 200 < 100 { 1. } else { -1. }, 0.];
+            let out = mouth.process(input, (i % 97) as f32 / 96., 1.);
+            assert!(out.iter().all(|x| x.abs() < 16.) && out[1].abs() < 1.);
+        }
+        let mut mouth = Vowel::default();
+        assert_eq!(mouth.process([0.; 2], 0.5, 1.), [0.; 2]);
     }
 }

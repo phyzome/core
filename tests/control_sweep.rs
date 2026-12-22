@@ -20,7 +20,7 @@ fn cli(dir: &Path, args: &[&str], ok: bool) -> Value {
 
 fn new_score(dir: &Path, voice: &str, bpm: u32, beats: u32) {
     let score = json!({"title":"Sweep","bpm":bpm,"beats":beats,
-        "layers":[{"id":voice,"voice":voice},{"id":"sidechain","voice":"poly"}]});
+        "layers":[{"id":voice,"voice":voice},{"id":"sidechain","voice":"poly"},{"id":"third","voice":"poly"}]});
     cli(dir, &["new", "p", &score.to_string()], true);
 }
 
@@ -110,6 +110,9 @@ fn edit(op: &str, id: &str, voice: &str, value: &Value, asset: &Value) -> Value 
             if id == "glide_ms" && value.as_f64() != Some(0.) {
                 performance["legato"] = json!(true);
             }
+            if id == "lfo_start" && value.as_f64() != Some(0.) {
+                performance["lfo_restart"] = json!(true);
+            }
             json!({"performance":performance})
         }
         _ => panic!("unhandled operation {op}"),
@@ -141,6 +144,9 @@ fn unavailable(op: &str, id: &str, voice: &str, group: &Value) -> String {
         "performance" if matches!(id, "legato" | "glide_ms") => {
             "performance.legato requires poly, round or velvet".into()
         }
+        "performance" if matches!(id, "lfo_restart" | "lfo_start") => {
+            "performance.lfo_restart requires poly, round or velvet".into()
+        }
         "performance" => format!("performance.{id} unavailable on {voice}"),
         _ => panic!("unexpected exclusion: {op}.{id} on {voice}"),
     }
@@ -164,11 +170,12 @@ fn domain_error(op: &str, id: &str) -> String {
         }
         ("clip", _) => format!("{id} must be in"),
         ("duck", "layer") => "duck.layer must name another layer".into(),
+        ("duck", "also") => "duck.also[0] must name another layer".into(),
         ("duck", _) => format!("duck.{id} must be in"),
         ("tempo", "curve") => "tempo_map[0].curve: unknown variant".into(),
         ("tempo", _) => format!("tempo_map[0].{id} must be in"),
         ("lane", _) => format!("value (the range of {id}) must be in"),
-        ("performance", "legato" | "stable") => format!("{id} must be a boolean"),
+        ("performance", "legato" | "stable" | "lfo_restart") => format!("{id} must be a boolean"),
         ("performance", _) => format!("performance.{id} must be in"),
         ("set", "voice") => "voice: unknown voice".into(),
         ("set", "mute") => "mute expected boolean".into(),
@@ -219,6 +226,11 @@ fn sweep(dir: &Path, voice: &str, asset: &Value, row: &Value, accepted: &mut Vec
         (
             vec![json!("sidechain")],
             vec![json!(voice), json!("absent")],
+        )
+    } else if (op, id) == ("duck", "also") {
+        (
+            vec![json!(["third"])],
+            vec![json!([voice]), json!(["absent"])],
         )
     } else if op == "continuous" && id == "seed" {
         (
@@ -355,7 +367,7 @@ fn apply_and_undo(dir: &Path, batch: &[Value], must_change: bool) {
 }
 
 #[test]
-fn exactly_fourteen_duck_clip_and_tempo_control_pairs_are_added() {
+fn exactly_sixteen_duck_clip_and_tempo_control_pairs_are_added() {
     let tmp = tempfile::tempdir().unwrap();
     let params = cli(tmp.path(), &["params"], true);
     let mut pairs = Vec::new();
@@ -386,9 +398,11 @@ fn exactly_fourteen_duck_clip_and_tempo_control_pairs_are_added() {
             ("clip", "reverse"),
             ("clip", "speed"),
             ("clip", "stretch"),
+            ("duck", "also"),
             ("duck", "attack_ms"),
             ("duck", "drop_db"),
             ("duck", "layer"),
+            ("duck", "length_ms"),
             ("duck", "release_ms"),
             ("tempo", "beat"),
             ("tempo", "bpm"),
@@ -455,7 +469,7 @@ fn every_control_domain_and_voice_is_enforced_by_edit() {
     let params = cli(tmp.path(), &["params"], true);
     let rows = params["controls"].as_array().unwrap();
     let voices = params["voices"].as_array().unwrap();
-    assert_eq!(rows.len(), 156);
+    assert_eq!(rows.len(), 163);
     assert_eq!(voices.len(), 15);
     for voice in voices {
         let dir = tempfile::tempdir_in(tmp.path()).unwrap();

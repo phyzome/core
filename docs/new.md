@@ -25,7 +25,7 @@ and three edit ops, `add_layer`, `remove_layer` and `length`, so that every step
 | `beats` | one of `beats` or `bars` | the score's length in beats (quarter notes), at most `6 × bpm` (360 seconds). `fit JSON` proposes `bpm` and `score_beats`: pass them straight in |
 | `bars`, `beats_per_bar` | one of `beats` or `bars` | `beats = bars × beats_per_bar`; `beats_per_bar` 1–16, default 4, only with `bars` |
 | `seed` | no | any unsigned 64-bit integer; default **0**. Never random |
-| `layers` | yes | 1–16 starting layers: `id` and `voice` required; `gain`, `pan`, `tone`, `space` optional |
+| `layers` | yes | 1–32 starting layers: `id` and `voice` required; `gain`, `pan`, `tone`, `space` optional |
 
 The response is one JSON object:
 

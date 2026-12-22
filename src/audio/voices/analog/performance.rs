@@ -3,7 +3,7 @@ use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, extended, lfo, smooth};
 use crate::control::{Cursor, Param};
 use crate::model::Target;
 
-pub(in crate::audio::voices) const HELD: [Param; 15] = [
+pub(in crate::audio::voices) const HELD: [Param; 16] = [
     Param::ModRatio,
     Param::AmDepth,
     Param::RingMix,
@@ -14,6 +14,7 @@ pub(in crate::audio::voices) const HELD: [Param; 15] = [
     Param::DetuneCents,
     Param::LfoDepth,
     Param::LfoHz,
+    Param::LfoSyncBeats,
     Param::Thickness,
     Param::Pwm,
     Param::CutoffHz,
@@ -162,7 +163,12 @@ pub(in crate::audio) struct Scheduler {
     cycles: f64,
     // Followed only for a layer that is `extended`.
     clocks: [lfo::Clock; 2],
+    /// Frames per beat, for an LFO in time with the song.
+    beat: f64,
 }
+
+/// The fastest an LFO turns, in cycles per frame, however it is asked.
+const FASTEST: f64 = 30. / RATE as f64;
 
 impl Scheduler {
     pub(in crate::audio) fn new(layer: &Layer, beat: f64, seed: u64) -> Self {
@@ -174,6 +180,7 @@ impl Scheduler {
             cycles: c.patch.lfo_hz / RATE as f64,
             phase: None,
             clocks: [lfo::Clock::START; 2],
+            beat,
             c,
             seed,
         }
@@ -235,17 +242,38 @@ impl Scheduler {
         let active = &mut self.active;
         // The rate during frame n advances n -> n+1, even in a rest. For
         // unautomated rates keep the exact original absolute-time formula.
-        let lfo = self
+        let mut lfo = self
             .phase
             .unwrap_or_else(|| (self.cycles * now as f64).fract());
-        if let Some(hz) = cursor.get(Param::LfoHz)
-            && (self.phase.is_some() || hz != c.patch.lfo_hz as f32)
-        {
-            self.phase = Some((lfo + f64::from(hz) / RATE as f64).fract());
+        // Connected notes are one strike, so the LFO runs on through them.
+        let restarted = c.p.lfo_restart
+            && events
+                .peek()
+                .is_some_and(|e| e.at == now && e.off.is_some());
+        if restarted {
+            lfo = c.p.lfo_start.fract();
         }
+        // Beats per cycle, when they are asked for, win over the rate in Hz.
+        let sync = cursor.get(Param::LfoSyncBeats).filter(|&beats| beats > 0.);
+        let step = match (sync, cursor.get(Param::LfoHz)) {
+            (Some(beats), _) => Some((1. / (f64::from(beats) * self.beat)).min(FASTEST)),
+            (None, Some(hz)) if self.phase.is_some() || hz != c.patch.lfo_hz as f32 => {
+                Some(f64::from(hz) / RATE as f64)
+            }
+            _ if self.phase.is_some() || restarted => Some(self.cycles),
+            _ => None,
+        };
+        if let Some(step) = step {
+            self.phase = Some((lfo + step).fract());
+        }
+        c.slip.advance(restarted, !active.is_empty());
         if c.extended {
             let second = (c.patch.lfo2_hz / RATE as f64 * now as f64).fract();
-            self.clocks[0].follow(lfo);
+            if restarted {
+                self.clocks[0].restart(lfo);
+            } else {
+                self.clocks[0].follow(lfo);
+            }
             self.clocks[1].follow(second);
         }
         while events.peek().is_some_and(|e| e.at == now) {

@@ -131,7 +131,7 @@ fn affected(a: &Project, b: &Project) -> BTreeSet<String> {
         if layer
             .duck
             .as_ref()
-            .is_some_and(|d| direct.contains(&d.layer))
+            .is_some_and(|d| d.triggers().any(|id| direct.contains(id)))
         {
             ids.insert(layer.id.clone());
         }
@@ -332,6 +332,8 @@ pub(super) mod tests {
                 drop_db: 6.,
                 attack_ms: 1.,
                 release_ms: 100.,
+                also: vec![],
+                length_ms: None,
             })
         };
         a.layers[0].duck = duck("bass");

@@ -552,6 +552,13 @@ fn every_shape_matches(voice: &str) {
             "vel_fm_index":0.5,"vel_mod_amount":0.5,"filter_octaves":1.5}}),
         serde_json::json!({"performance":{"legato":true,"glide_ms":60,"mod_cutoff_octaves":3},
             "synth":{"osc_wave":"pulse","lfo_wave":"sample_hold","lfo_depth":0.7}}),
+        serde_json::json!({"performance":{"lfo_restart":true,"lfo_start":0.75},
+            "synth":{"lfo_depth":0.8,"lfo_wave":"square"},
+            "lanes":[{"param":"lfo_sync_beats","points":[
+                {"beat":0,"value":0.5,"curve":"hold"},{"beat":2,"value":0.3333}]}]}),
+        serde_json::json!({"synth":{"lfo_depth":0.8,"lfo_target":"filter"},
+            "lanes":[{"param":"vowel_mix","points":[{"beat":0,"value":0.8}]},
+                {"param":"vowel_sound","points":[{"beat":0,"value":0},{"beat":5,"value":1}]}]}),
         lane("crush", 0., 1.),
         lane("fold", 0., 1.),
         lane("hard_clip", 0., 1.),

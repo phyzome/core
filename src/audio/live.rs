@@ -69,7 +69,9 @@ pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String>
     for part in scheduled.layers.iter().filter(inside) {
         loaded(part)?;
         if let Some(d) = &part.duck {
-            loaded(find(&d.layer)?)?;
+            for id in d.triggers() {
+                loaded(find(id)?)?;
+            }
         }
     }
     super::ducked(&scheduled, &mut Stems::off(), layer, frames, beat, 1)

@@ -42,36 +42,34 @@ What a script or an agent may rely on in PHYZOME, and what it may not.
 - **Slices.** `audio slices SOURCE.wav` uses converted frames.
 - **Layers.** A layer may play notes or WAV clips. From 0.6.0, `audio probe` measures WAV input and `audio import` stages immutable bytes and a conversion. The `clip` edit records both hashes in the project. Keep the sibling .audio directory with the project, takes and history. `duck` and `clear_duck` set or remove sidechain attenuation. See `phyzome guide audio`. A dry audio-only score without lanes or gestures prints without the instrument tail.
 
-tests/contract.rs pins the command list, each success object's keys and JSON types at every depth (the catalogs at the top level), the error object and the exit status against a committed snapshot, tests/contract.snapshot.json. An accidental change fails the tests; a deliberate one changes the snapshot.
+tests/contract.rs pins the command list, each success object's keys and JSON types at every depth (the catalogs at the top level), the error object and the exit status against a committed snapshot, tests/contract.snapshot.json. Deliberate changes update it.
 
 ## What 0.6.0 added
 
-Compared with 0.5.1, 0.6.0 added:
+Compared with 0.5.1:
 
 - **Commands and forms:** `summary FILE`, `levels FILE`, `watch FILE`, `watch FILE --since CURSOR`, `transport FILE prepare OUT.wav`, `transport FILE play RENDER_ID TOKEN TICK_US` and the same with `pause`, `position` or `seek` (which adds `FRAME`), `audio probe SOURCE.wav`, `audio pitch SOURCE.wav`, `audio slices SOURCE.wav`, `audio snap SOURCE.wav JSON`, `audio import PROJECT.json SOURCE.wav`.
 - **Edit ops:** `clip`, `duck`, `clear_duck`, `voice_processing`, `clear_voice_processing`, `resonators`, `clear_resonators`, `continuous`, `clear_continuous`, `video`, `clear_video`, `harmony`.
-- **Inputs:** `tempo` takes `tempo_map`; `set` takes `gain_db`; a layer's `voice` may be `audio`; lanes and gesture links take `pitch_semitones`, `am_depth`, `fm_index`, `mod_ratio`, `ring_mix`, `noise_lowpass_hz`, `noise_highpass_hz`; `performance` takes `gear_num`, `gear_den`, `gear_mix`, `gear_phase`; `audition` takes `aligned`; `cues` takes `export`. Clips take optional `pitch`, `stretch`, `pitch_curve`, `speed_curve`, `stretch_curve`, `correction_cents`, `formant_preservation` (added or set; see `phyzome guide stretch`) and `beat_offset_frames`, set by `split` and `repeat` of a beat-placed clip, keeping pieces joined through tempo changes. The project format stays version 1, gaining optional fields only.
+- **Inputs:** `tempo` takes `tempo_map`; `set` takes `gain_db`; a layer's `voice` may be `audio`; lanes and gesture links take `pitch_semitones`, `am_depth`, `fm_index`, `mod_ratio`, `ring_mix`, `noise_lowpass_hz`, `noise_highpass_hz`; `performance` takes `gear_num`, `gear_den`, `gear_mix`, `gear_phase`; `audition` takes `aligned`; `cues` takes `export`. Clips take optional `pitch`, `stretch`, `pitch_curve`, `speed_curve`, `stretch_curve`, `correction_cents`, `formant_preservation` (added or set; see `phyzome guide stretch`) and `beat_offset_frames`, set by `split` and `repeat` of a beat-placed clip, keeping pieces joined through tempo changes.
 - **Keys on existing outputs:** `audition` `render_id`, `revision`, `source_version`; `take list` `active_take`, `takes[].active`; `params` `controls`; `musician` `levels`, `pitch`, `slices`, `snap`, `transport`, `watch`; `schema` `outputs`; the conditional keys above.
 - **Format numbers.** `summary_version`, `levels_version`, `watch_version`, `transport_version`, `pitch_version` (`audio pitch`, `audio snap`), `slices_version`, cue `export`'s `version` are integers, each 1, each naming its output's format under the outputs rule; a break raises it. `phyzome schema` describes each under `outputs` except the cue export, whose keys `cues` prints.
 
 ## What 0.7.0 added
 
-Compared with 0.6.1, 0.7.0 added:
+Added since 0.6.1:
 
 - A dash or an at sign and path, at every JSON argument.
 - `params --voice VOICE`, `schema edit OP` and `diff FILE JSON --revision`; `values` in a `set` op; the `notes` op.
-- Rust 1.100 minimum (may rise in any minor release); no project-format change.
+- Rust 1.100 minimum (may rise in any minor release).
 
 ## What 0.7.1 added
 
-Compared with 0.7.0, 0.7.1 added inputs only, all optional:
+Compared with 0.7.0, all optional; without them projects render identically:
 
-- `set`: `cutoff_hz`, `resonance`, `pulse_width` (each also `auto`), `filter_mode`, `osc_wave`, `lfo2_hz`, `lfo2_depth`, `lfo2_wave`, `lfo2_target`, `sweep_semitones`, `sweep_ms`; more choices for `lfo_wave` and `lfo_target`.
+- `set`: `cutoff_hz`, `resonance`, `pulse_width` (each also `auto`), `filter_mode`, `osc_wave`, `lfo2_hz`, `lfo2_depth`, `lfo2_wave`, `lfo2_target`, `sweep_semitones`, `sweep_ms`; more `lfo_wave` and `lfo_target`.
 - Lanes and gesture links: `crush`, `fold`, `hard_clip`, `ping_pong`, `delay_sync_beats`, `noise_resonance`, `pulse_width`.
 - `performance`: `fm_index`, `cutoff_tracking`, and the `mod_attack_ms`, `vel_mod_amount` and `noise_level` families.
 - `resonators`: `resonator_key`, and up to eight modes.
-
-The project format stays version 1. Projects without these render identically.
 
 ## What 0.7.2 added
 
@@ -84,6 +82,15 @@ Compared with 0.7.1, all optional; without them projects render identically:
 - `deliver` and `fit FILE JSON`: `loudest`; the reply says if the target was met.
 - `limiter_trim_db` beside `limited_frames`.
 - `schema edit` prints an index, `schema edit full` the former output.
+
+## What 0.7.3 added
+
+Compared with 0.7.2, all optional; without them projects render identically:
+
+- Lanes and gesture links: `lfo_sync_beats`, `vowel_sound`, `vowel_mix`.
+- `performance`: `lfo_restart`, `lfo_start`.
+- `duck`: `also`, `length_ms`.
+- Higher limits for `lfo_hz` and `lfo2_hz`.
 
 ## Project files
 

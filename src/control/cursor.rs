@@ -65,8 +65,8 @@ fn interpolate(a: f64, b: f64, u: f64, log: bool) -> f64 {
 }
 
 impl Track {
-    fn sample(&mut self, frame: usize) -> f64 {
-        let time = frame as f64;
+    /// The value at a time in the unit of the points, which must not run back.
+    fn sample(&mut self, time: f64) -> f64 {
         while self.next < self.points.len() && self.points[self.next].beat <= time {
             self.next += 1;
         }
@@ -93,6 +93,34 @@ impl Track {
     }
 }
 
+/// The values of a lane or gesture link at rising beats, before any smoothing.
+pub(crate) fn follow(layer: &Layer, param: Param) -> Option<impl FnMut(f64) -> f64> {
+    let logarithmic = param.spec().scale == "log";
+    let lane = layer.lanes.iter().find(|l| l.param == param);
+    let (points, link) = match lane {
+        Some(lane) => (&lane.points, None),
+        None => layer.gestures.iter().find_map(|g| {
+            let link = g.links.iter().find(|link| link.param == param)?;
+            Some((&g.points, Some((link.from, link.to))))
+        })?,
+    };
+    let mut points = points.clone();
+    if let Some((a, b)) = link {
+        for p in &mut points {
+            p.value = interpolate(a, b, p.value, logarithmic);
+        }
+    }
+    let mut track = Track {
+        param,
+        points,
+        next: 0,
+        logarithmic,
+        smooth: None,
+        noise: None,
+    };
+    Some(move |beat| track.sample(beat))
+}
+
 impl Cursor {
     pub fn new(layer: &Layer, beat: f64) -> Self {
         let mut result = Self {
@@ -116,8 +144,10 @@ impl Cursor {
             result.values[param as usize] = Some(first as f32);
             if points.len() > 1 {
                 // The delay crossfades to a new time by itself. Smoothing a
-                // synced one up from 0 would ask for the shortest time first.
-                let smoothed = spec.scope != "onset" && param != Param::DelaySyncBeats;
+                // synced one up from 0 would ask for the shortest time first,
+                // and a synced LFO would lose its place in the bar.
+                let smoothed = spec.scope != "onset"
+                    && !matches!(param, Param::DelaySyncBeats | Param::LfoSyncBeats);
                 result.tracks.push(Track {
                     param,
                     points,
@@ -171,7 +201,7 @@ impl Cursor {
 
     pub fn advance(&mut self) {
         for track in &mut self.tracks {
-            let mut value = track.sample(self.frame);
+            let mut value = track.sample(self.frame as f64);
             if let Some(window) = &mut track.smooth {
                 // Zero means bypass, not a cutoff. Average only active Hz and
                 // crossfade by their share of the same causal smoothing window.

@@ -192,6 +192,8 @@ struct Controls {
     /// All that moves the whole layer, and whether each note adds to it.
     moves: moves::Moves,
     routed: bool,
+    /// The first LFO's way back after a restart.
+    slip: lfo::Slip,
 }
 
 // Whether a lane or gesture of the layer writes this param.
@@ -272,6 +274,7 @@ impl Controls {
             place: None,
             moves: moves::Moves::NONE,
             routed: moves::routed(&p),
+            slip: lfo::Slip::NONE,
         };
         controls.set_filter(None, None);
         controls.set_width(None, 0.);
@@ -302,7 +305,7 @@ impl Controls {
     // The LFO of a layer that is not `extended`. It writes one ratio and stops:
     // working out both costs every sample an exponential.
     fn lfo(&mut self, p: f32, depth: f32) {
-        let value = lfo::turning(self.patch.lfo_wave, p) * depth;
+        let value = self.slip.lead(lfo::turning(self.patch.lfo_wave, p)) * depth;
         self.pitch_ratio = 1.;
         if self.patch.lfo_target == Target::Pitch {
             self.pitch_ratio = lfo::pitch(value).exp2();
@@ -326,7 +329,10 @@ impl Controls {
         .enumerate()
         {
             if depth != 0. {
-                let value = lfo::value(wave, &clocks[which], seed, which);
+                let mut value = lfo::value(wave, &clocks[which], seed, which);
+                if which == 0 {
+                    value = self.slip.lead(value);
+                }
                 moves.add_lfo(target, value, depth);
             }
         }

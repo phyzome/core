@@ -315,6 +315,11 @@ impl Changes {
                 if t.param == "delay_sync_beats" {
                     return delay_sync(after, l).map(|why| format!("{at}: {why}"));
                 }
+                if t.param == "lfo_sync_beats"
+                    && let Some(why) = lfo_sync(after, l)
+                {
+                    return Some(format!("{at}: {why}"));
+                }
                 if t.source == Source::Width {
                     return Some(format!(
                         "{at}: pulse_width has no effect here; this osc_wave has no pulse edge; choose default or pulse"
@@ -373,6 +378,32 @@ fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
     (!why.is_empty()).then(|| why.join("; "))
 }
 
+// An LFO turns at most as fast as `lfo_hz` allows.
+fn lfo_sync(project: &Project, l: &Layer) -> Option<String> {
+    const PARAM: &str = "lfo_sync_beats";
+    let least = |values: &mut dyn Iterator<Item = f64>| {
+        values.filter(|&v| v > 0.).fold(f64::INFINITY, f64::min)
+    };
+    let beats = if let Some(a) = lane(l, PARAM) {
+        least(&mut a.points.iter().map(|p| p.value))
+    } else {
+        let (g, a) = link(l, PARAM)?;
+        least(&mut g.points.iter().map(|p| a.from + (a.to - a.from) * p.value))
+    };
+    let (_, fastest) = model::limit(model::SYNTH_LIMITS, "lfo_hz");
+    let bpm = project.tempo_map.iter().map(|p| p.bpm);
+    let bpm = bpm.fold(project.bpm, f64::max);
+    let hz = bpm / (60. * beats);
+    (hz > fastest + 1e-9).then(|| {
+        format!(
+            "{PARAM} {} is {} Hz at {} BPM; an LFO turns at most {fastest} times a second",
+            short(beats),
+            short(hz),
+            short(bpm)
+        )
+    })
+}
+
 fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
     if base && lane(l, param).is_some() {
         return Some("a lane overrides the fixed value; edit or remove the lane");
@@ -390,6 +421,12 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
                 .all(|p| lane(l, p).is_none() && link(l, p).is_none()) =>
         {
             Some("no low_pass_hz or high_pass_hz lane is there to resonate")
+        }
+        "lfo_sync_beats" if peak(l, "lfo_depth").or(fixed(l, "lfo_depth")) == Some(0.) => {
+            Some("lfo_depth is 0, so the LFO it times moves nothing")
+        }
+        "vowel_sound" if peak(l, "vowel_mix").is_none_or(|v| v == 0.) => {
+            Some("no vowel_mix lets it be heard")
         }
         "delay_level" if peak(l, "delay_send").is_none_or(|v| v == 0.) => {
             Some("no delay_send feeds the echo it sets")

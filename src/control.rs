@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 mod cursor;
 mod params;
 pub use cursor::Cursor;
+pub(crate) use cursor::follow;
 pub(crate) use params::ANALOG;
 pub use params::{Param, catalog};
 
@@ -23,12 +24,13 @@ macro_rules! performance_fields {
         pub struct Performance {
             pub stable: bool,
             pub legato: bool,
+            pub lfo_restart: bool,
             $(pub $name: $ty,)+
         }
 
         impl Default for Performance {
             fn default() -> Self {
-                Self { stable: false, legato: false, $($name: $default,)+ }
+                Self { stable: false, legato: false, lfo_restart: false, $($name: $default,)+ }
             }
         }
 
@@ -37,6 +39,7 @@ macro_rules! performance_fields {
                 let mut map = s.serialize_map(None)?;
                 if self.stable { map.serialize_entry("stable", &true)?; }
                 if self.legato { map.serialize_entry("legato", &true)?; }
+                if self.lfo_restart { map.serialize_entry("lfo_restart", &true)?; }
                 $(if self.$name != $default {
                     map.serialize_entry(stringify!($name), &self.$name)?;
                 })+
@@ -49,6 +52,7 @@ macro_rules! performance_fields {
                 let mut fields = json!({
                     "stable": {"default":false,"voices":crate::model::VOICES.iter().filter(|v| !matches!(**v, "audio" | "group")).collect::<Vec<_>>()},
                     "legato": {"default":false,"voices":ANALOG},
+                    "lfo_restart": {"default":false,"voices":ANALOG},
                 });
                 // One insert each: a single literal outgrows the macro recursion limit.
                 $(fields[stringify!($name)] = json!({
@@ -61,6 +65,14 @@ macro_rules! performance_fields {
                     return Err(format!(
                         "performance.legato requires poly, round or velvet; this layer's voice is {voice}"
                     ));
+                }
+                if self.lfo_restart && !ANALOG.contains(&voice) {
+                    return Err(format!(
+                        "performance.lfo_restart requires poly, round or velvet; this layer's voice is {voice}"
+                    ));
+                }
+                if self.lfo_start != 0. && !self.lfo_restart {
+                    return Err("performance.lfo_start requires lfo_restart: set lfo_restart true, or lfo_start 0".into());
                 }
                 if self.glide_ms != 0. && !self.legato {
                     return Err("performance.glide_ms requires legato: set legato true, or glide_ms 0".into());
@@ -117,6 +129,7 @@ performance_fields! {
     noise_level: f64, 0., 1., 0., "fraction", "linear", ANALOG;
     noise_attack_ms: f64, 1., 2500., 10., "ms", "log", ANALOG;
     noise_decay_ms: f64, 1., 5000., 300., "ms", "log", ANALOG;
+    lfo_start: f64, 0., 1., 0., "cycles", "linear", ANALOG;
 }
 
 pub(crate) fn default_performance(p: &Option<Performance>) -> bool {

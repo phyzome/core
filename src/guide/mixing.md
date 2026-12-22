@@ -7,7 +7,7 @@ The mix sums all stems; limiting is for delivery only.
 ## The signal path of one layer
 
 1. The voice plays the notes. With `space` above zero, echoes and a room are added (`phyzome guide space`), and the sends add their returns.
-2. The inserts, all off by default: `high_pass_hz` and `low_pass_hz` (`phyzome guide filter`), EQ (`eq_db`, `eq_hz`, `eq_q`), then a compressor (`comp_mix`, `threshold_db`, `ratio`, `comp_attack_ms`, `comp_release_ms`, `makeup_db`), then saturation (`color`), `crush`, `fold` and `hard_clip`.
+2. The inserts, all off by default: `high_pass_hz` and `low_pass_hz` (`phyzome guide filter`), EQ (`eq_db`, `eq_hz`, `eq_q`), vowels (`phyzome guide wobble`), then a compressor (`comp_mix`, `threshold_db`, `ratio`, `comp_attack_ms`, `comp_release_ms`, `makeup_db`), then saturation (`color`), `crush`, `fold` and `hard_clip`.
 3. `width` and `bass_mono_hz`, `pan`, `gain`, then the end fade.
 
 `gain`, `pan`, `width`, `bass_mono_hz`, `tone` and `space` are layer fields you `set`. So are the inserts and sends, kept as a lane with one point: `{"op":"set","layer":"pad","param":"eq_db","value":-3}`.
@@ -21,7 +21,7 @@ The mix sums all stems; limiting is for delivery only.
 `{"op":"set","layer":"bass","param":"tone","by":0.05}` takes `tone 0.40` to `tone 0.45`; stay within `tone 0–1`. Out-of-range results are refused, not clamped. Preview with `phyzome diff FILE JSON`, check `before`, use `--if-match`.
 
 - `gain` is linear: `gain 1` is the voice's own level, `gain 0.5` about six decibels lower. It scales the whole stem, echoes included.
-- Turn parts down: one loud stem or mix can trigger common trim across every stem. Check `render`'s `common_trim_db`, `stems[].peak_dbfs` and, when trimmed, `loudest_before_trim`.
+- One loud stem or mix can trigger common trim across every stem. Check `render`'s `common_trim_db`, `stems[].peak_dbfs` and, when trimmed, `loudest_before_trim`.
 
 ## Placement
 

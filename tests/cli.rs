@@ -203,7 +203,7 @@ fn synth_edits_defaults_bounds_and_undo() {
     let before = read();
     for (param, value) in [
         ("lfo_hz", json!(0.009)),
-        ("lfo_hz", json!(12.1)),
+        ("lfo_hz", json!(30.1)),
         ("lfo_depth", json!(1.1)),
         ("lfo_wave", json!("saw")),
         ("lfo_wave", json!({"sine": null})),
