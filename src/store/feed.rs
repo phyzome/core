@@ -136,6 +136,15 @@ fn affected(a: &Project, b: &Project) -> BTreeSet<String> {
             ids.insert(layer.id.clone());
         }
     }
+    // A group's stem holds its layers, ducked. No duck listens to a group.
+    let inner = ids.clone();
+    for layer in a.layers.iter().chain(&b.layers) {
+        if let Some(group) = &layer.group
+            && inner.contains(&layer.id)
+        {
+            ids.insert(group.clone());
+        }
+    }
     ids
 }
 
@@ -336,5 +345,24 @@ pub(super) mod tests {
         let mut b = a.clone();
         b.layers[1].duck.as_mut().unwrap().drop_db += 1.;
         check(&a, &b, &["kick", "bass"]);
+    }
+
+    #[test]
+    fn a_layer_in_a_group_changes_the_group_s_stem() {
+        let mut a = crate::testing::ensemble();
+        let mut bus = a.layers[0].clone();
+        bus.id = "bus".into();
+        a.layers.push(bus);
+        a.layers[0].group = Some("bus".into());
+        let mut b = a.clone();
+        b.layers[0].gain *= 0.5;
+        assert!(affected(&a, &b).contains("bus"));
+        // Leaving a group changes it too, and a stranger to it does not.
+        b.clone_from(&a);
+        b.layers[0].group = None;
+        assert!(affected(&a, &b).contains("bus"));
+        b.clone_from(&a);
+        b.layers[1].gain *= 0.5;
+        assert!(!affected(&a, &b).contains("bus"));
     }
 }

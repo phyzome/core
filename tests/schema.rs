@@ -1132,7 +1132,7 @@ fn standalone_harmony_example_matches_the_edit_schema() {
         cache: dir.join("cache"),
     };
     fs::create_dir(&b.cache).unwrap();
-    let edit = b.ok(dir, &["schema", "edit"]);
+    let edit = b.ok(dir, &["schema", "edit", "full"]);
     let doc = &edit["schema"];
     let schema = Schema { doc };
     // A real media binding cannot appear in the generic edit batch.
@@ -1168,7 +1168,7 @@ fn set_schema_accepts_exactly_one_amount() {
         cache: dir.join("cache"),
     };
     fs::create_dir(&b.cache).unwrap();
-    let edit = b.ok(dir, &["schema", "edit"]);
+    let edit = b.ok(dir, &["schema", "edit", "full"]);
     let doc = &edit["schema"];
     let s = Schema { doc };
     for param in ["gain_db", "tone", "gain"] {
@@ -1205,7 +1205,7 @@ fn set_values_schema_covers_every_eligible_param_and_excludes_voice() {
         .collect();
     assert_eq!(names.len(), 35, "{names:?}");
 
-    let edit = b.ok(dir, &["schema", "edit"]);
+    let edit = b.ok(dir, &["schema", "edit", "full"]);
     let doc = &edit["schema"];
     let s = Schema { doc };
     let base = json!({"op": "set", "layer": "pad"});
@@ -1322,7 +1322,7 @@ fn harmony_index_is_described_as_a_clip_index() {
         cache: dir.join("cache"),
     };
     fs::create_dir(&b.cache).unwrap();
-    let edit = b.ok(dir, &["schema", "edit"]);
+    let edit = b.ok(dir, &["schema", "edit", "full"]);
     let ops = edit["schema"]["$defs"]["edit_op"]["oneOf"]
         .as_array()
         .unwrap();
@@ -1767,7 +1767,7 @@ fn schema_edit_op_matches_the_full_schema() {
     let cache = temp.path().join("cache");
     fs::create_dir(&cache).unwrap();
     let b = Bin { cache };
-    let full = b.ok(temp.path(), &["schema", "edit"]);
+    let full = b.ok(temp.path(), &["schema", "edit", "full"]);
     let full_doc = &full["schema"];
     let branches = full_doc["$defs"]["edit_op"]["oneOf"].as_array().unwrap();
     let op_names: Vec<&str> = branches
@@ -1915,17 +1915,17 @@ fn schema_edit_op_matches_the_full_schema() {
 }
 
 /// Prints the stdout size of `schema edit OP` for every op and of
-/// `schema edit` (run with `-- --nocapture` to see the table).
+/// `schema edit full` (run with `-- --nocapture` to see the table).
 #[test]
 fn schema_edit_op_shrinks_the_reply() {
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("cache");
     fs::create_dir(&cache).unwrap();
     let b = Bin { cache };
-    let (ok, full_text) = b.run(temp.path(), &["schema", "edit"]);
+    let (ok, full_text) = b.run(temp.path(), &["schema", "edit", "full"]);
     assert!(ok, "{full_text}");
     let full_len = full_text.len();
-    println!("schema edit: {full_len} bytes");
+    println!("schema edit full: {full_len} bytes");
     let full: Value = serde_json::from_str(&full_text).unwrap();
     let op_names: Vec<String> = full["schema"]["$defs"]["edit_op"]["oneOf"]
         .as_array()
@@ -1989,4 +1989,109 @@ fn schema_notes_state_the_at_path_link_restriction() {
             .any(|n| n.as_str().is_some_and(|s| s.contains("symbolic link"))),
         "no schema note mentions the symbolic link restriction: {notes:?}"
     );
+}
+
+#[test]
+fn schema_edit_prints_a_short_index_of_every_op() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let b = Bin { cache };
+    let (ok, text) = b.run(temp.path(), &["schema", "edit"]);
+    assert!(ok, "{text}");
+    assert!(text.len() <= 6000, "{} bytes", text.len());
+    assert_eq!(text.lines().count(), 1);
+    let index: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        index.as_object().unwrap().keys().collect::<Vec<_>>(),
+        [
+            "command", "examples", "more", "name", "ok", "ops", "usage", "version"
+        ]
+    );
+    assert_eq!(index["name"], "edit");
+
+    let full = b.ok(temp.path(), &["schema", "edit", "full"]);
+    assert_eq!(index["usage"], full["usage"]);
+    let branches = full["schema"]["$defs"]["edit_op"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let ops = index["ops"].as_object().unwrap();
+    assert_eq!(ops.len(), branches.len());
+    for branch in branches {
+        let name = branch["properties"]["op"]["const"].as_str().unwrap();
+        assert_ne!(name, "full", "an op would hide `schema edit full`");
+        let row = &ops[name];
+        assert!(!row["does"].as_str().unwrap().is_empty(), "{name}");
+        // `set` is the one op with several forms.
+        let forms: Vec<&Value> = match branch["oneOf"].as_array() {
+            Some(forms) => forms.iter().collect(),
+            None => vec![branch],
+        };
+        let fields: BTreeSet<&str> = forms
+            .iter()
+            .flat_map(|f| f["properties"].as_object().unwrap().keys())
+            .map(String::as_str)
+            .filter(|k| *k != "op")
+            .collect();
+        let required: BTreeSet<&str> = fields
+            .iter()
+            .copied()
+            .filter(|field| {
+                forms
+                    .iter()
+                    .all(|f| f["required"].as_array().unwrap().contains(&json!(field)))
+            })
+            .collect();
+        let listed = |key: &str| -> BTreeSet<&str> {
+            row[key]
+                .as_array()
+                .map(|a| a.iter().map(|v| v.as_str().unwrap()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(listed("required"), required, "{name}");
+        assert_eq!(
+            listed("optional"),
+            fields.difference(&required).copied().collect(),
+            "{name}"
+        );
+    }
+    assert_eq!(ops["set"]["required"], json!(["layer"]));
+
+    // The examples are taken from the worked batch, and work as one edit.
+    let examples = index["examples"].as_array().unwrap();
+    assert!((2..=3).contains(&examples.len()), "{examples:?}");
+    let batch = full["schema"]["examples"][0].as_array().unwrap();
+    for example in examples {
+        assert!(batch.contains(example), "{example}");
+    }
+    assert!(
+        examples
+            .iter()
+            .any(|e| e["op"] == "set" && !e["by"].is_null())
+    );
+    assert!(examples.iter().any(|e| e["op"] == "notes"));
+    let all = b.ok(temp.path(), &["schema"]);
+    let new = all["inputs"]["new"]["schema"]["examples"][0].to_string();
+    b.ok(temp.path(), &["new", "song.json", &new]);
+    b.ok(
+        temp.path(),
+        &["edit", "song.json", &index["examples"].to_string()],
+    );
+
+    let more = index["more"].as_str().unwrap();
+    assert!(more.contains("schema edit OP") && more.contains("schema edit full"));
+}
+
+#[test]
+fn schema_edit_full_is_the_document_bare_schema_holds() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let b = Bin { cache };
+    let full = b.ok(temp.path(), &["schema", "edit", "full"]);
+    let all = b.ok(temp.path(), &["schema"]);
+    assert_eq!(full["schema"], all["inputs"]["edit"]["schema"]);
+    assert_eq!(full["usage"], all["inputs"]["edit"]["usage"]);
+    assert_eq!(full["notes"], all["notes"]);
+    assert_eq!(full["keywords"], all["keywords"]);
 }

@@ -205,7 +205,9 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
         ("musician", v(&["musician"])),
         ("schema [NAME]", v(&["schema"])),
         ("schema [NAME]", v(&["schema", "new"])),
+        ("schema [NAME]", v(&["schema", "edit"])),
         ("schema edit OP", v(&["schema", "edit", "set"])),
+        ("schema edit full", v(&["schema", "edit", "full"])),
         ("new FILE JSON", vec![s("new"), s("song.json"), s(piece)]),
         (
             "edit FILE JSON [--if-match HASH]",
@@ -423,6 +425,16 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
                 "loud.json",
                 "marked.wav",
                 r#"{"seconds":2,"limiter":true,"markers":[{"id":"x","at":0,"land":"note"}]}"#,
+            ]),
+        ),
+        // `loudest` adds `target_met`.
+        (
+            "deliver FILE OUT.wav JSON",
+            v(&[
+                "deliver",
+                "loud.json",
+                "loudest.wav",
+                r#"{"seconds":2,"target_lufs":-30,"loudest":true}"#,
             ]),
         ),
         ("diff FILE JSON", v(&["diff", "song.json", masked])),

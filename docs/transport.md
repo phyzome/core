@@ -54,7 +54,7 @@ Every call, `prepare` included, takes the same exclusive, non-blocking
 lock as a writer, on the project's folder, not the file. So transport
 calls, `watch` polls and writers on any project in that folder can refuse
 each other: the one that arrives second exits 1 with `cannot lock output
-parent` and writes nothing. Retry with the same token. Watch's sidecar and
+parent` and writes nothing (`render` first waits up to sixty seconds). Retry with the same token. Watch's sidecar and
 external writer limitations apply. A response describes its snapshot, not
 a guarantee against later edits. Transport never creates undo entries,
 edits the score or emits project change events.

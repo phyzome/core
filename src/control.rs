@@ -10,7 +10,7 @@ pub use cursor::Cursor;
 pub(crate) use params::ANALOG;
 pub use params::{Param, catalog};
 
-pub(crate) const MAX_POINTS: usize = 8192;
+pub(crate) const MAX_POINTS: usize = 16384;
 pub(crate) const MAX_CURVE: usize = 1024;
 /// The wire names of `Curve`, for `schema`.
 pub(crate) const CURVES: [&str; 6] = ["linear", "hold", "smooth", "exponential", "log", "bezier"];
@@ -47,7 +47,7 @@ macro_rules! performance_fields {
         impl Performance {
             pub(crate) fn catalog() -> Value {
                 let mut fields = json!({
-                    "stable": {"default":false,"voices":crate::model::VOICES.iter().filter(|&&v| v != "audio").collect::<Vec<_>>()},
+                    "stable": {"default":false,"voices":crate::model::VOICES.iter().filter(|v| !matches!(**v, "audio" | "group")).collect::<Vec<_>>()},
                     "legato": {"default":false,"voices":ANALOG},
                 });
                 // One insert each: a single literal outgrows the macro recursion limit.

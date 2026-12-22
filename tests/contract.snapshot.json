@@ -598,6 +598,7 @@
         "integrated_lufs": "number",
         "limited_frames": "number",
         "limiter": "boolean",
+        "limiter_trim_db": "number",
         "markers": {
           "[]": "empty"
         },
@@ -617,6 +618,65 @@
           "[]": "empty"
         },
         "target_lufs": "null",
+        "true_peak_dbtp": "number",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
+    "deliver FILE OUT.wav JSON | deliver loudest.wav | #2": {
+      "exit": 0,
+      "keys": {
+        "before_gain": {
+          "integrated_lufs": "number",
+          "sample_peak_dbfs": "number",
+          "true_peak_dbtp": "number"
+        },
+        "ceiling_dbfs": "number",
+        "ceiling_dbtp": "number",
+        "command": "string",
+        "common_trim_db": "number",
+        "dither": "boolean",
+        "ending": {
+          "cut_frames": "number",
+          "ends_at_zero": "boolean",
+          "fade_frames": "number",
+          "fade_seconds": "number",
+          "kind": "string",
+          "last_100ms_peak_dbfs": "null",
+          "last_second_peak_dbfs": "number",
+          "padded_frames": "number",
+          "print_tail_audible": "boolean",
+          "print_tail_in_file": "boolean"
+        },
+        "file_seconds": "number",
+        "frames": "number",
+        "gain": "number",
+        "gain_db": "number",
+        "gain_reduction_db": "number",
+        "integrated_lufs": "number",
+        "limited_frames": "number",
+        "limiter": "boolean",
+        "limiter_trim_db": "number",
+        "markers": {
+          "[]": "empty"
+        },
+        "ok": "boolean",
+        "print_frames": "number",
+        "requantized": "boolean",
+        "reused": {
+          "[]": "string"
+        },
+        "sample_peak_dbfs": "number",
+        "score_frames": "number",
+        "seconds": "number",
+        "silent": {
+          "[]": "empty"
+        },
+        "synthesized": {
+          "[]": "empty"
+        },
+        "target_lufs": "number",
+        "target_met": "boolean",
         "true_peak_dbtp": "number",
         "version": "string"
       },
@@ -655,6 +715,7 @@
         "integrated_lufs": "number",
         "limited_frames": "number",
         "limiter": "boolean",
+        "limiter_trim_db": "number",
         "markers": {
           "[]": {
             "at": "number",
@@ -1291,6 +1352,7 @@
             },
             "limited_frames?": "number",
             "limiter?": "boolean",
+            "limiter_trim_db?": "number",
             "loudest_layers?": {
               "[]": {
                 "layer": "string",
@@ -2153,6 +2215,20 @@
       },
       "stdout": "json"
     },
+    "schema [NAME] | schema edit | #2": {
+      "exit": 0,
+      "keys": {
+        "command": "string",
+        "examples": "array",
+        "more": "string",
+        "name": "string",
+        "ok": "boolean",
+        "ops": "object",
+        "usage": "string",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
     "schema [NAME] | schema new | #1": {
       "exit": 0,
       "keys": {
@@ -2194,6 +2270,21 @@
         "name": "string",
         "ok": "boolean",
         "op": "string",
+        "schema": "object",
+        "usage": "string",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
+    "schema edit full | schema edit full | #0": {
+      "exit": 0,
+      "keys": {
+        "command": "string",
+        "dialect": "string",
+        "keywords": "array",
+        "name": "string",
+        "notes": "array",
+        "ok": "boolean",
         "schema": "object",
         "usage": "string",
         "version": "string"
@@ -2542,6 +2633,7 @@
     "musician",
     "schema [NAME]",
     "schema edit OP",
+    "schema edit full",
     "new FILE JSON",
     "recipes [JSON]",
     "diagnose FILE [MIX.wav]",

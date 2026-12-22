@@ -232,7 +232,7 @@ fn check_duck_clip_tempo(
                     "gain" => (0., 4., "amplitude", "linear", 1),
                     "speed" | "stretch" => (1. / 16., 16., "factor", "log", 1),
                     "pitch" => (-48., 48., "semitones", "linear", 0),
-                    "fade_in" | "fade_out" => (0., 120., "seconds", "linear", 0),
+                    "fade_in" | "fade_out" => (0., 360., "seconds", "linear", 0),
                     _ => unreachable!(),
                 };
                 check_range(row, min, max, unit, scale);
@@ -288,14 +288,14 @@ fn check_duck_clip_tempo(
         assert_eq!(row["replaces"], "tempo_map", "{row}");
         let (kind, constraint) = match id {
             "beat" => {
-                check_range(row, 0., 600., "beats", "linear");
+                check_range(row, 0., 1800., "beats", "linear");
                 ("number", "strictly increasing within the score")
             }
             "bpm" => {
                 check_range(row, 30., 300., "BPM", "linear");
                 (
                     "number",
-                    "match base bpm at beat zero; score at most 120 seconds",
+                    "match base bpm at beat zero; score at most 360 seconds",
                 )
             }
             "curve" => {
@@ -352,7 +352,7 @@ fn every_wire_control_has_one_complete_row() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let params = cli(dir, &["params"], true);
-    let schema = cli(dir, &["schema", "edit"], true);
+    let schema = cli(dir, &["schema", "edit", "full"], true);
     let all = voices(&params["voices"]);
     let defs = &schema["schema"]["$defs"];
     let project_schema = cli(dir, &["schema", "project"], true);
@@ -386,7 +386,7 @@ fn every_wire_control_has_one_complete_row() {
         delay_ms delay_feedback delay_hz room_decay room_damping eq_db eq_hz eq_q comp_mix threshold_db
         ratio comp_attack_ms comp_release_ms makeup_db color noise_lowpass_hz noise_highpass_hz
         mod_ratio am_depth ring_mix fm_index crush fold hard_clip ping_pong delay_sync_beats noise_resonance
-        pulse_width".split_whitespace().collect();
+        low_pass_hz high_pass_hz pass_resonance pulse_width dry delay_level room_level".split_whitespace().collect();
     for id in ["de_ess_db", "ceiling_dbtp"] {
         let row = rows.remove(&("voice_processing", id)).unwrap();
         assert_eq!(row["voices"], json!(["audio"]));
@@ -497,6 +497,7 @@ fn every_wire_control_has_one_complete_row() {
     assert_eq!(correction["default"], "bypass");
     let mut instruments = all.clone();
     assert!(instruments.remove("audio"));
+    assert!(instruments.remove("group"));
     assert_eq!(
         voices(&params["performance"]["stable"]["voices"]),
         instruments
@@ -640,6 +641,12 @@ fn every_wire_control_has_one_complete_row() {
         // single `param` const; every param it covers is already walked
         // through its own single-param branch below.
         if fields.get("param").is_none() {
+            continue;
+        }
+        // Lane targets without a field share one branch and keep their
+        // `lane` row, checked above.
+        if let Some(names) = fields["param"].get("enum") {
+            assert_eq!(names, &params["set"]["lane"]);
             continue;
         }
         let id = fields["param"]["const"].as_str().unwrap();

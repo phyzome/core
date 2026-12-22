@@ -159,23 +159,23 @@ fn gate_budget_applies_before_and_after_midi_quantization() {
     let mut project = common::project("ensemble");
     project.layers.truncate(1);
     project.bpm = 120.;
-    project.beats = 240.;
-    project.layers[0].notes = (0..16)
+    project.beats = 720.;
+    project.layers[0].notes = (0..32)
         .map(|key| Note {
             beat: 0.,
             key,
             vel: 80,
-            len: if key < 12 { 224.999 } else { 225.0029 },
+            len: if key < 24 { 674.999 } else { 675.0029 },
         })
         .collect();
-    // Below 3600 beats in JSON, four ticks over the limit on export.
+    // Below 21600 beats in JSON, eight ticks over the limit on export.
     assert!(
         midi::encode(&project)
             .unwrap_err()
             .contains("after MIDI quantization")
     );
     for n in &mut project.layers[0].notes {
-        n.len = 225.;
+        n.len = 675.;
     }
     assert_eq!(
         midi::decode(&midi::encode(&project).unwrap()).unwrap(),
@@ -270,4 +270,88 @@ fn validates_model_before_export() {
         assert!(midi::encode(&project).is_err());
         project = original.clone();
     }
+}
+
+#[test]
+fn layers_past_sixteen_keep_their_own_notes() {
+    let mut project = common::project("ensemble");
+    project.layers.truncate(1);
+    let first = project.layers[0].clone();
+    for i in 1..32 {
+        let mut layer = first.clone();
+        layer.id = format!("part{i}");
+        for note in &mut layer.notes {
+            note.key = 30 + i;
+        }
+        project.layers.push(layer);
+    }
+    let bytes = midi::encode(&project).unwrap();
+    assert_eq!(midi::decode(&bytes).unwrap(), project);
+    let parsed = Smf::parse(&bytes).unwrap();
+    let port = |track: usize| {
+        parsed.tracks[track].iter().find_map(|e| match e.kind {
+            midly::TrackEventKind::Meta(midly::MetaMessage::MidiPort(p)) => Some(p.as_int()),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        (port(1), port(16), port(17), port(32)),
+        (None, None, Some(1), Some(1))
+    );
+}
+
+#[test]
+fn a_score_with_every_clip_it_may_hold_is_saved_and_exported() {
+    let clip = |i: usize| {
+        json!({"source":"a".repeat(64),"converted":"b".repeat(64),"beat":i as f64 / 7.,
+            "from":0.123456789,"to":0.223456789,"speed":1.123456789,"gain":0.987654321,
+            "fade_in":0.012345678,"fade_out":0.012345678,"reverse":true})
+    };
+    let mut layers: Vec<_> = (0..2)
+        .map(|l| {
+            json!({"id":format!("tape{l}"),"voice":"audio","gain":0.3,"pan":0,"space":0,"tone":0.5,
+                "mute":false,"notes":[],"automation":[],
+                "clips":(0..2048).map(clip).collect::<Vec<_>>()})
+        })
+        .collect();
+    let notes: Vec<_> = (0..8192)
+        .map(|i| json!({"beat":i as f64 / 24. + 0.123456789,"len":0.0123456789,"key":60,"vel":100}))
+        .collect();
+    layers.push(
+        json!({"id":"keys","voice":"round","gain":0.3,"pan":0,"space":0,"tone":0.5,
+        "mute":false,"notes":notes,"automation":[]}),
+    );
+    let score = json!({"version":1,"title":"Full","bpm":120,"beats":400,"seed":1,"layers":layers});
+    let project: Project = serde_json::from_value(score).unwrap();
+    let bytes = midi::encode(&project).unwrap();
+    assert_eq!(midi::decode(&bytes).unwrap().layers[0], project.layers[0]);
+    // Projects are saved indented, and hold at most 4 MiB.
+    let saved = serde_json::to_vec_pretty(&project).unwrap();
+    assert!(saved.len() < 7 << 19, "{}", saved.len());
+}
+
+#[test]
+fn a_score_with_every_note_and_lane_point_is_saved_and_exported() {
+    let layers: Vec<_> = (0..16)
+        .map(|l| {
+            let notes: Vec<_> = (0..1024)
+                .map(|i| json!({"beat":(i * 16 + l) as f64 / 16.384 * 0.7,"len":0.123456789,"key":60,"vel":100}))
+                .collect();
+            let points: Vec<_> = (0..1024)
+                .map(|i| json!({"beat":i as f64 / 1.4567,"value":(i % 97) as f64 / 97.}))
+                .collect();
+            json!({"id":format!("part{l}"),"voice":"poly","gain":0.1,"pan":0,"space":0,"tone":0.5,
+                "synth":{"lfo_hz":1,"lfo_depth":0,"lfo_target":"filter","lfo_wave":"sine",
+                    "detune_cents":0,"drive":0,"attack_ms":5,"release_ms":100},
+                "mute":false,"notes":notes,"automation":[],
+                "lanes":[{"param":"gain","points":points}]})
+        })
+        .collect();
+    let score = json!({"version":1,"title":"Full","bpm":120,"beats":720,"seed":1,"layers":layers});
+    let project: Project = serde_json::from_value(score).unwrap();
+    project.validate().unwrap();
+    let bytes = midi::encode(&project).unwrap();
+    assert_eq!(midi::decode(&bytes).unwrap().layers.len(), 16);
+    let saved = serde_json::to_vec_pretty(&project).unwrap();
+    assert!(saved.len() < 4 << 20, "{}", saved.len());
 }

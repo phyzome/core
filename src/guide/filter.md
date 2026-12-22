@@ -42,6 +42,12 @@ It needs a cutoff that is set or on a lane: the voice's own already follows the 
 
 The movements add up in octaves, and the result stays within `cutoff_hz 35–16000`.
 
+## A whole layer, recordings too
+
+The lanes `low_pass_hz` and `high_pass_hz` filter any layer with its echoes, twelve decibels per octave. `low_pass_hz 20000` and `high_pass_hz 20` are open and change nothing. `pass_resonance` adds a peak: start near `pass_resonance 0.3`. An opening sweep:
+
+`{"op":"lane","layer":"kick","lane":{"param":"low_pass_hz","points":[{"beat":0,"value":300,"curve":"smooth"},{"beat":16,"value":20000}]}}`
+
 ## What goes around it
 
 The tones of `fm_index`, `am_depth` and `ring_mix` pass beside the filter unless `mod_filter` sends them through. The noise of a `continuous` bed has filters of its own (`phyzome guide voices`).

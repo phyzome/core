@@ -40,11 +40,8 @@ const TAG: &str = "CACHEDIR.TAG";
 const TAG_TEXT: &str =
     "Signature: 8a477f597d28d172789f06886806bc55\n# PHYZOME stem cache. Safe to delete.\n";
 /// Free space a store must leave on the cache's filesystem, so the cache never
-/// takes room an export needs. The longest score is 120 s plus the 4 s tail,
-/// 5,952,000 frames: 35,712,044 bytes per 24-bit stereo WAV, and an export of
-/// 16 stems plus the mix is 607,104,748 bytes. 1 GiB covers that with room.
+/// takes room an export needs. A larger print raises it (`leave_room`).
 const RESERVE: u64 = 1 << 30;
-const _: () = assert!(RESERVE >= (crate::model::MAX_LAYERS as u64 + 1) * (44 + 6 * 124 * 48_000));
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -192,17 +189,14 @@ fn key(engine: &[u8; 32], layer: &Layer, frames: usize, beat: f64, seed: u64) ->
     // tells `None` from `Some(default)` and -0.0 from 0.0. It prints floats with
     // the shortest digits that read back to the same bits. Its format may change
     // with the compiler, whose version is part of the engine.
-    let layer = if layer.clips.is_empty() {
-        format!("{layer:?}")
-    } else {
-        // The verified conversion hash already identifies every sample.
-        // Never expand the shared PCM buffers as decimal text.
-        let mut key_layer = layer.clone();
-        for clip in &mut key_layer.clips {
-            clip.samples = Default::default();
-        }
-        format!("{key_layer:?}")
-    };
+    // The verified conversion hash already identifies every sample. Never
+    // expand the shared PCM buffers as decimal text. The group comes after this.
+    let mut key_layer = layer.clone();
+    key_layer.group = None;
+    for clip in &mut key_layer.clips {
+        clip.samples = Default::default();
+    }
+    let layer = format!("{key_layer:?}");
     let mut hash = blake3::Hasher::new();
     hash.update(b"phyzome stem key\0");
     hash.update(&FORMAT.to_le_bytes());
@@ -844,6 +838,13 @@ impl Stems {
             engine_ms: 0.,
             reserve: RESERVE,
             sources: vec![],
+        }
+    }
+
+    /// Before a print of this many bytes.
+    pub(super) fn leave_room(&mut self, bytes: u64) {
+        if bytes > RESERVE {
+            self.reserve = self.reserve.max(bytes);
         }
     }
 

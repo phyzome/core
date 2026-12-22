@@ -22,7 +22,7 @@ and three edit ops, `add_layer`, `remove_layer` and `length`, so that every step
 | --- | --- | --- |
 | `title` | yes | 1–256 UTF-8 bytes, not only whitespace, no control characters |
 | `bpm` | yes | 30–300; initial constant tempo. Add a [tempo map](delivery.md) with `edit` after creation. |
-| `beats` | one of `beats` or `bars` | the score's length in beats (quarter notes), at most `2 × bpm` (120 seconds). `fit JSON` proposes `bpm` and `score_beats`: pass them straight in |
+| `beats` | one of `beats` or `bars` | the score's length in beats (quarter notes), at most `6 × bpm` (360 seconds). `fit JSON` proposes `bpm` and `score_beats`: pass them straight in |
 | `bars`, `beats_per_bar` | one of `beats` or `bars` | `beats = bars × beats_per_bar`; `beats_per_bar` 1–16, default 4, only with `bars` |
 | `seed` | no | any unsigned 64-bit integer; default **0**. Never random |
 | `layers` | yes | 1–16 starting layers: `id` and `voice` required; `gain`, `pan`, `tone`, `space` optional |
@@ -72,10 +72,10 @@ An omitted `gain`, `tone` or `space` takes the voice's starting value below; `pa
 
 ### At least one layer
 
-A project has 1 to 16 layers in every version of the format, so `new` refuses an empty `layers` list rather than write a file that `render` and `undo` could not open:
+A project needs at least one layer in every version of the format, so `new` refuses an empty `layers` list rather than write a file that `render` and `undo` could not open:
 
 ```
-invalid new request: layers: expected 1..=16 layers, got 0. A project needs at least one layer: start with one (for example {"id":"pad","voice":"pad"}) and add the rest with the add_layer edit
+invalid new request: layers: expected 1..=32 layers, got 0. A project needs at least one layer: start with one (for example {"id":"pad","voice":"pad"}) and add the rest with the add_layer edit
 ```
 
 Start with the first part you know you need. To change your mind about it, `add_layer` the replacement and `remove_layer` the first in one edit.
@@ -86,7 +86,7 @@ Start with the first part you know you need. To change your mind about it, `add_
 | --- | --- | --- |
 | `add_layer` | `{"op":"add_layer","id":"bass","voice":"round","gain":0.4}` | Takes the same fields as a starting layer of `new`, with the same defaults; appends an empty layer at the end. |
 | `remove_layer` | `{"op":"remove_layer","layer":"drums"}` | Removes the layer and its notes. Refused for the only layer. |
-| `length` | `{"op":"length","beats":96}` | The score's length; every note, curve point, section and motif must still fit, and it is at most `2 × bpm`. |
+| `length` | `{"op":"length","beats":96}` | The score's length; every note, curve point, section and motif must still fit, and it is at most `6 × bpm`. |
 | `tempo` | `{"op":"tempo","bpm":104}` | (existing) |
 
 They are ordinary edits: one undo step per changed batch, checked by `diff`, guarded by `--if-match`, and refused under any lock (a lock protects tempo, length, seed and the set of layers). The refusal names the lock and the remedy: unlock it first, which can be an earlier op of the same batch, for example `[{"op":"unlock","id":"keep"},{"op":"remove_layer","layer":"bass"}]`, and lock again if it should stay protected. Sections and motifs name no layer, so `remove_layer` leaves them as they are; locks are the only memory entries that name a layer, and any lock refuses the removal. `set` with `param` `voice` (existing) changes a layer's voice and resets its patch.
@@ -110,13 +110,15 @@ Every field carries a one-line `description` with its unit and musical meaning (
 
 `schema NAME` prints the same for one input, with `name`, `usage`, `schema`, `keywords` and `notes`. An unknown name is refused with the list of names.
 
+`edit` is the large one, so `schema edit` prints an index of at most 6 KB instead: `ok`, `command`, `version`, `name`, `usage`, `ops` (for each op its `required` and `optional` fields and what it `does`), three `examples` and `more`. `schema edit OP` gives one op's schema; `schema edit full` gives the whole document in the `schema NAME` form.
+
 **Keyword subset.** `$schema`, `$defs`, `$ref`, `type`, `const`, `enum`, `properties`, `required`, `additionalProperties` (`false` or a schema), `items`, `minItems`, `maxItems`, `minProperties`, `maxProperties`, `minimum`, `maximum`, `exclusiveMinimum`, `minLength`, `maxLength`, `pattern` (only `^`, `$`, character classes and `{m,n}`), `oneOf`, `allOf`, and the annotations `$comment`, `title`, `description`, `default`, `examples`. `oneOf` either picks a branch by a property every branch fixes with `const` (`op` for edits, `param` for `set` and lanes) or by type.
 
 **Generated from the code.** Voices, set params, lane and link params with each param's range, performance fields with their ranges, defaults and voices, curve names, lock kinds, LFO targets and waves, every layer, synth and drum limit, the tempo and length limits (and the outer bound of every beat position, 600 = 2 × 300 BPM), pattern orders, phases and limits, fit and delivery limits, recipe ids and spans, list limits, and the request sizes of `new`, `recipes`, `fit`, `deliver` and `cues` come from the constants the validators use.
 
 **Typed, and tested against the code.** The field list of each object is typed in `src/schema.rs`; a test compares every one with the list serde itself accepts. `suggest`, `preview`, `audition` and `take mix` keep their request types inside their own modules: their request sizes and bounds (preview loops, block sizes, join and edit limits, the 32 s capture; the audition gap; the suggest span; the take-mix layer count) are typed in `src/schema.rs`, and each module's own tests compare them with its constants. The meanings in `description` are typed.
 
-**Beyond the subset.** Rules that tie one field to another, or to the rest of the project, carry a `$comment` beginning `cross-field:` on the field and are summarised in `notes`: the length is at most `2 × bpm`; notes fit the length on 1/480-beat ticks and do not overlap on one key; patches, lanes, gestures and performance fields suit the voice; ids are unique and references exist; curve order and bezier controls; locks; pattern sources and velocity room; request windows. **Integers must be written as integer literals**: a standard validator accepts `1.0` as an integer, PHYZOME does not.
+**Beyond the subset.** Rules that tie one field to another, or to the rest of the project, carry a `$comment` beginning `cross-field:` on the field and are summarised in `notes`: the length is at most `6 × bpm`; notes fit the length on 1/480-beat ticks and do not overlap on one key; patches, lanes, gestures and performance fields suit the voice; ids are unique and references exist; curve order and bezier controls; locks; pattern sources and velocity room; request windows. **Integers must be written as integer literals**: a standard validator accepts `1.0` as an integer, PHYZOME does not.
 
 **Truth.** `cargo test` (`tests/schema.rs`) checks the schema against the binary with nothing but Rust and data the binary makes itself: the test scores in `tests/scores` (written by the binary) and every `examples` entry validate, and for every field a generated wrong value (wrong type, null, below and above its range, an unknown enum value, a pattern or length violation, an unknown field, a missing field) is refused by both, each boundary value is accepted by both, and a value far outside any open bound (±10⁹) is accepted by the binary unless the field's note says why not. A disagreement passes only where the field carries a `cross-field:` comment and the schema accepts a boundary value or a missing field that another field rules out; a type, enum or stated-range disagreement always fails. The same test checks that every refused wrong value names the field, where it is and what is allowed, and writes nothing.
 

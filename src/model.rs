@@ -3,10 +3,10 @@ use crate::memory::{self, Memory};
 use serde::{Deserialize, Serialize};
 
 pub const PPQ: u16 = 480;
-pub const MAX_LAYERS: usize = 16;
-pub(crate) const VOICES: [&str; 14] = [
+pub const MAX_LAYERS: usize = 32;
+pub(crate) const VOICES: [&str; 15] = [
     "kick", "bass", "hat", "snare", "pad", "lead", "pluck", "poly", "round", "velvet", "thump",
-    "rim", "tick", "audio",
+    "rim", "tick", "audio", "group",
 ];
 
 /// Inclusive limits of the plain numeric fields, by wire name. Validation,
@@ -65,15 +65,37 @@ pub(crate) const DRUM_LIMITS: &Limits = &[
 ];
 pub(crate) const TITLE_BYTES: usize = 256;
 /// Per project, across all layers.
-pub(crate) const MAX_NOTES: usize = 8192;
+pub(crate) const MAX_NOTES: usize = 16384;
 pub(crate) const MAX_AUTOMATION: usize = 8192;
 /// Summed note gates, in seconds.
-pub(crate) const MAX_HELD_SECONDS: f64 = 1800.;
-/// A score lasts at most this long before the tail: `beats <= bpm * 2`.
-pub(crate) const MAX_SCORE_SECONDS: f64 = 120.;
-/// So no beat position is ever past this: 2 × the fastest tempo.
-pub(crate) const MAX_BEATS: f64 = 2. * BPM[1];
+pub(crate) const MAX_HELD_SECONDS: f64 = 10800.;
+/// A score lasts at most this long before the tail: `beats <= bpm * 6`.
+pub(crate) const MAX_SCORE_SECONDS: f64 = 360.;
+const MAX_SCORE_MINUTES: f64 = MAX_SCORE_SECONDS / 60.;
+/// So no beat position is ever past this: the longest score at the fastest tempo.
+pub(crate) const MAX_BEATS: f64 = MAX_SCORE_MINUTES * BPM[1];
+/// The last frame a clip can start at.
+pub(crate) const MAX_FRAME: u64 = MAX_SCORE_SECONDS as u64 * 48_000 - 1;
+/// What one print may write, stems and mix together. Layers times length:
+/// each is at its limit in a sensible score, but not both.
+pub(crate) const MAX_PRINT_BYTES: u64 = 3 << 30;
+pub(crate) const MAX_LAYER_CLIPS: usize = 2048;
+pub(crate) const MAX_CLIPS: usize = 4096;
+/// Summed clip playback per layer, in seconds.
+pub(crate) const MAX_CLIP_SECONDS: usize = 1800;
+
+/// The longest score at this tempo.
+pub(crate) fn most_beats(bpm: f64) -> f64 {
+    bpm * MAX_SCORE_MINUTES
+}
 pub(crate) const ID_PATTERN: &str = "^[a-z][a-z0-9_]{0,31}$";
+
+/// The 24-bit stereo WAV files of a print: its stems and the mix. A layer in a
+/// group has no stem of its own.
+pub(crate) fn print_bytes(layers: &[Layer], frames: f64) -> u64 {
+    let stems = layers.iter().filter(|l| l.group.is_none()).count();
+    (stems as u64 + 1) * (44 + 6 * (frames.ceil() as u64 + 4 * 48_000))
+}
 
 /// The limits of `name` in `table`. Panics on a name that is not there: the
 /// tables and their readers are both in this crate.
@@ -156,6 +178,14 @@ pub struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     pub duck: Option<Duck>,
+    /// The layer with voice `group` this one plays through. Its sound then
+    /// reaches the mix, and the print's stems, only as part of that layer.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub group: Option<String>,
     #[serde(
         default,
         deserialize_with = "objects",
@@ -403,7 +433,7 @@ impl Clip {
             }
         }
         if let Some(s) = self.start {
-            range("start", s, 0., 120.)?;
+            range("start", s, 0., MAX_SCORE_SECONDS)?;
         }
         if let Some(b) = self.beat {
             range("beat", b, 0., MAX_BEATS)?;
@@ -415,7 +445,7 @@ impl Clip {
             if self.beat.is_none() {
                 return Err("beat_offset_frames requires beat, not start".into());
             }
-            range("beat_offset_frames", n as f64, 0., 5759999.)?;
+            range("beat_offset_frames", n as f64, 0., MAX_FRAME as f64)?;
         }
         range("from", self.from, 0., 600.)?;
         range("to", self.to, self.from, 600.)?;
@@ -423,10 +453,10 @@ impl Clip {
         self.validate_motion()?;
         range("gain", self.gain, 0., 4.)?;
         if let Some(n) = self.split_frames {
-            range("split_frames", n as f64, 1., 5760000.)?;
+            range("split_frames", n as f64, 1., (MAX_FRAME + 1) as f64)?;
         }
         if let Some(n) = self.tape_offset {
-            range("tape_offset", n as f64, 0., 5759999.)?;
+            range("tape_offset", n as f64, 0., MAX_FRAME as f64)?;
         }
         let (start, a, b, len) = self.timed_bounds(clock);
         if !self.correction_cents.is_empty() {
@@ -462,7 +492,7 @@ impl Clip {
         if let Some(offset) = self.tape_offset
             && (self.split_frames.is_none()
                 || self.transformed()
-                || offset > (120usize * 48000).saturating_sub(len))
+                || offset > (MAX_FRAME as usize + 1).saturating_sub(len))
         {
             return Err("invalid tape_offset for split".into());
         }
@@ -937,6 +967,17 @@ pub(crate) fn at(items: &str, index: usize, id: &str) -> String {
 }
 
 impl Project {
+    /// The group a layer plays through.
+    pub(crate) fn group_of(&self, layer: &Layer) -> Option<&Layer> {
+        let id = layer.group.as_ref()?;
+        self.layers.iter().find(|l| l.id == *id)
+    }
+
+    /// Muted itself or with its group.
+    pub(crate) fn muted(&self, layer: &Layer) -> bool {
+        layer.mute || self.group_of(layer).is_some_and(|g| g.mute)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!(
@@ -960,23 +1001,42 @@ impl Project {
         let clock = self.clock();
         if clock.variable() {
             range("beats", self.beats, 1. / f64::from(PPQ), MAX_BEATS)?;
-        } else if !(1. / f64::from(PPQ)..=self.bpm * 2.).contains(&self.beats) {
+        } else if !(1. / f64::from(PPQ)..=most_beats(self.bpm)).contains(&self.beats) {
             return Err(format!(
-                "beats must be in {}..={} (one MIDI tick up to 2 × bpm: {MAX_SCORE_SECONDS} seconds at {} BPM), got {}",
+                "beats must be in {}..={} (one MIDI tick up to {MAX_SCORE_MINUTES} × bpm: {MAX_SCORE_SECONDS} seconds at {} BPM), got {}",
                 1. / f64::from(PPQ),
-                self.bpm * 2.,
+                most_beats(self.bpm),
                 self.bpm,
                 self.beats
             ));
         }
         clock.validate(self.beats)?;
         if clock.variable() && clock.frames(self.beats) > MAX_SCORE_SECONDS * 48000. + 1e-6 {
-            return Err("tempo_map: score exceeds 120 seconds".into());
+            return Err(format!(
+                "tempo_map: score exceeds {MAX_SCORE_SECONDS} seconds"
+            ));
         }
         if !(1..=MAX_LAYERS).contains(&self.layers.len()) {
             return Err(format!(
                 "layers: expected 1..={MAX_LAYERS} layers, got {}",
                 self.layers.len()
+            ));
+        }
+        let print = print_bytes(&self.layers, clock.frames(self.beats));
+        if print > MAX_PRINT_BYTES {
+            let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+            return Err(format!(
+                "layers: {} stems of {:.0} seconds and the mix would print {:.2} GiB of audio, and a print holds at most {} GiB: shorten the score or use fewer layers",
+                self.layers.iter().filter(|l| l.group.is_none()).count(),
+                clock.frames(self.beats) / 48000.,
+                gb(print),
+                gb(MAX_PRINT_BYTES)
+            ));
+        }
+        let clips: usize = self.layers.iter().map(|l| l.clips.len()).sum();
+        if clips > MAX_CLIPS {
+            return Err(format!(
+                "layers: at most {MAX_CLIPS} clips per project, got {clips}"
             ));
         }
         let mut notes = 0;
@@ -1029,10 +1089,10 @@ impl Project {
                     || l.performance.is_some()
                     || l.synth.is_some()
                     || l.drum.is_some()
-                    || l.clips.len() > 256
+                    || l.clips.len() > MAX_LAYER_CLIPS
                 {
                     return Err(format!(
-                        "{here}: audio accepts up to 256 clips, no notes, instrument patch or performance"
+                        "{here}: audio accepts up to {MAX_LAYER_CLIPS} clips, no notes, instrument patch or performance"
                     ));
                 }
                 let frames = clock.frame(self.beats);
@@ -1042,11 +1102,15 @@ impl Project {
                         .map_err(|e| format!("{here}.clips[{j}]: {e}"))?;
                     total += c.bounds(0.).3;
                 }
-                if total > 48000 * 600 {
+                if total > 48000 * MAX_CLIP_SECONDS {
                     return Err(format!(
-                        "{here}: combined clip duration exceeds 600 seconds"
+                        "{here}: combined clip duration exceeds {MAX_CLIP_SECONDS} seconds"
                     ));
                 }
+            } else if l.voice == "group" && (!l.notes.is_empty() || l.performance.is_some()) {
+                return Err(format!(
+                    "{here}: a group has no notes or performance of its own; it plays the layers whose group names it"
+                ));
             } else if !l.clips.is_empty() {
                 return Err(format!("{here}: clips require voice audio"));
             }
@@ -1077,8 +1141,31 @@ impl Project {
             {
                 return Err(format!("layers[{i}]: duck.layer must name another layer"));
             }
+            let group = |id: &str| self.layers.iter().any(|o| o.id == id && o.voice == "group");
+            if let Some(d) = &l.duck
+                && group(&d.layer)
+            {
+                return Err(format!(
+                    "layers[{i}]: duck.layer cannot be a group; name one of the layers in {}",
+                    d.layer
+                ));
+            }
+            if let Some(id) = &l.group {
+                if l.voice == "group" {
+                    return Err(format!(
+                        "layers[{i}]: group: {} is a group itself, and a group cannot be inside another",
+                        l.id
+                    ));
+                }
+                if !group(id) {
+                    return Err(format!(
+                        "layers[{i}]: group must name a layer with voice group, got {:?}; add_layer it first, or use clear_group before you remove or change it",
+                        clip(id)
+                    ));
+                }
+            }
         }
-        // Exactly `bpm * 30.`, as before: 1800 / 60 is exact.
+        // 10800 / 60 is exact.
         let limit = self.bpm * (MAX_HELD_SECONDS / 60.);
         // Summing many fractional gates can add a few ulps at the limit.
         let streams = self
@@ -1090,7 +1177,9 @@ impl Project {
         if clock.variable() {
             let max = MAX_HELD_SECONDS * 48000.;
             if mapped.0.max(mapped.1) > max + (notes + streams + 1) as f64 * f64::EPSILON * max {
-                return Err("tempo_map: combined note duration exceeds 1800 seconds before or after MIDI quantization".into());
+                return Err(format!(
+                    "tempo_map: combined note duration exceeds {MAX_HELD_SECONDS} seconds before or after MIDI quantization"
+                ));
             }
         } else if held > limit + sum_error {
             return Err(format!(

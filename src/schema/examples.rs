@@ -65,14 +65,16 @@ pub(crate) fn all() -> Map<String, Value> {
         json!([{"seconds": 19.2, "markers": [{"id": "top", "at": 0, "land": "note"}], "tolerance_ms": 10,
                 "subdivision": 1, "beats_per_bar": 4, "land": "grid", "fade_seconds": 1,
                 "target_lufs": -24, "ceiling_dbfs": -1, "ceiling_dbtp": -1, "limiter": false},
-                {"seconds": 2, "gain": 0.5}]),
+                {"seconds": 2, "gain": 0.5},
+                {"seconds": 2, "loudest": true}]),
     );
     m.insert(
         "deliver".into(),
         json!([{"seconds": 19.2, "markers": [{"id": "top", "at": 0}], "tolerance_ms": 10, "subdivision": 1,
                 "beats_per_bar": 4, "land": "grid", "fade_seconds": 1, "target_lufs": -30, "ceiling_dbfs": -1,
                 "ceiling_dbtp": -1, "limiter": true, "overwrite": false},
-                {"seconds": 2, "gain": 0.5}]),
+                {"seconds": 2, "gain": 0.5},
+                {"seconds": 2, "target_lufs": -14, "loudest": true}]),
     );
     m.insert(
         "cues".into(),
@@ -114,7 +116,10 @@ fn project() -> Value {
                            "links": [{"param": "tone", "from": 0.3, "to": 0.6}]}],
              "notes": [{"beat": 0, "len": 4, "key": 64, "vel": 80}, {"beat": 4, "len": 4, "key": 67, "vel": 80}],
              "automation": []},
-            {"id": "kick", "voice": "thump", "gain": 0.79, "pan": 0, "tone": 0.39, "space": 0, "mute": false,
+            {"id": "drums", "voice": "group", "gain": 1, "pan": 0, "tone": 0.5, "space": 0, "mute": false,
+             "lanes": [{"param": "comp_mix", "points": [{"beat": 0, "value": 0.6}]}],
+             "notes": [], "automation": []},
+            {"id": "kick", "voice": "thump", "group": "drums", "gain": 0.79, "pan": 0, "tone": 0.39, "space": 0, "mute": false,
              "drum": {"noise": 0.025, "strike": 0.6, "damping": 0.54, "decay_ms": 340, "tune_semitones": 0,
                       "body": 0.9},
              "notes": [{"beat": 0, "len": 0.5, "key": 36, "vel": 100}], "automation": []}
@@ -137,6 +142,10 @@ fn edit_batch() -> Value {
         json!({"op": "duck", "layer": "bass", "settings": {
             "layer": "drums", "drop_db": 6, "attack_ms": 5, "release_ms": 180}}),
         json!({"op": "clear_duck", "layer": "bass"}),
+        json!({"op": "add_layer", "id": "bus", "voice": "group"}),
+        json!({"op": "group", "layers": ["drums", "bass"], "group": "bus"}),
+        json!({"op": "clear_group", "layers": ["drums", "bass"]}),
+        json!({"op": "remove_layer", "layer": "bus"}),
         json!({"op":"resonators","layer":"drums","modes":[{"frequency_hz":440,"amplitude":0.4,"decay_ms":700}],"resonator_key":36}),
         json!({"op":"clear_resonators","layer":"drums"}),
         json!({"op":"continuous","layer":"keys","settings":{"color":"pink","seed":7}}),
@@ -159,6 +168,8 @@ fn edit_batch() -> Value {
             "speed_curve": [{"at": 0, "value": 0.75}, {"at": 1, "value": 1}],
             "pitch_curve": [{"at": 0, "value": 3}, {"at": 0.5, "value": 7}, {"at": 1, "value": 0}],
             "stretch_curve": [{"at": 0, "value": 1.25}, {"at": 1, "value": 1}]}}),
+        json!({"op": "chop", "chop": {"layer": "audio_demo", "source": "c".repeat(64), "converted": "d".repeat(64),
+               "to": 3.4, "bpm": 140, "bar": 16, "pattern": ["0/4 4/4r 8/2*4^ 10/2 12/4t"]}}),
         json!({"op": "remove_layer", "layer": "audio_demo"}),
     ];
     let set = |layer: &str, param: &str, value: Value| json!({"op": "set", "layer": layer, "param": param, "value": value});
@@ -214,9 +225,11 @@ fn edit_batch() -> Value {
         json!({"op": "set", "layer": "pad", "param": "tone", "by": -0.05}),
         json!({"op": "set", "layer": "pad", "values": {
             "pan": -0.1, "space": 0.3, "tone": {"by": 0.1}}}),
+        json!({"op": "set", "layer": "keys", "param": "room_send", "value": 0.4}),
         json!({"op": "insert", "layer": "keys", "note": {"beat": 0, "len": 4, "key": 60, "vel": 80}}),
         json!({"op": "notes", "layer": "keys", "rows": [
             [5, 1, 64, 70], [6, 1, [67, 71, 74], 75]]}),
+        json!({"op": "notes", "layer": "keys", "cut": true, "rows": [[6.5, 1, 67, 70]]}),
         json!({"op": "insert", "layer": "bass", "note": {"beat": 0, "len": 1.5, "key": 36, "vel": 90}}),
         json!({"op": "modify", "layer": "bass", "index": 0, "note": {"beat": 0, "len": 1.75, "key": 36, "vel": 96}}),
         json!({"op": "insert", "layer": "bass", "note": {"beat": 2, "len": 1.5, "key": 43, "vel": 80}}),
@@ -229,6 +242,8 @@ fn edit_batch() -> Value {
         json!({"op": "lane", "layer": "keys", "lane": {"param": "delay_sync_beats", "points": [{"beat": 0, "value": 0.75}]}}),
         json!({"op": "lane", "layer": "keys", "lane": {"param": "ping_pong", "points": [{"beat": 0, "value": 1}]}}),
         json!({"op": "lane", "layer": "keys", "lane": {"param": "crush", "points": [{"beat": 0, "value": 0.3}]}}),
+        json!({"op": "lane", "layer": "keys", "lane": {"param": "low_pass_hz",
+               "points": [{"beat": 0, "value": 400}, {"beat": 16, "value": 20000}]}}),
         json!({"op": "gesture", "layer": "keys", "gesture": {"id": "swell",
                "points": [{"beat": 0, "value": 0, "curve": "bezier", "c1": 0.2, "c2": 0.8}, {"beat": 8, "value": 1}],
                "links": [{"param": "tone", "from": 0.3, "to": 0.6}]}}),
@@ -254,6 +269,9 @@ fn edit_batch() -> Value {
         json!({"op": "pattern", "pattern": {"layer": "bass", "start": 8, "end": 16, "step": 2, "held": "pad",
                "gate": 0.75, "vel": 85}}),
         json!({"op": "velocity", "layer": "bass", "start": 0, "end": 4, "delta": -6}),
+        json!({"op": "velocity", "layer": "bass", "start": 0, "end": 4, "delta": -12, "delta_to": 6}),
+        json!({"op": "groove", "layer": "bass", "start": 0, "end": 16, "swing": 0.62, "step": 0.5,
+               "late_ms": 9, "spread_ms": 4, "seed": 3}),
         json!({"op": "tempo", "bpm": 100, "tempo_map": [
             {"beat": 0, "bpm": 100, "curve": "ramp"},
             {"beat": 4, "bpm": 120}, {"beat": 8, "bpm": 100, "curve": "step"}]}),

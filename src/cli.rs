@@ -17,7 +17,7 @@ use std::{
 /// Every command form, `|`-separated. An installer reads `skill` and
 /// `skill install` from it to learn what a binary can do, so keep each form
 /// starting with its command word.
-pub const USAGE: &str = "phyzome --version | help | skill | skill targets | skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill uninstall AGENT|--dir DIR [--dry-run] | guide [TOPIC] | licences | params | params --voice VOICE | musician | schema [NAME] | schema edit OP | new FILE JSON | recipes [JSON] | diagnose FILE [MIX.wav] | suggest FILE JSON | preview FILE OUT.wav JSON | audition FILE OUT.wav JSON | fit JSON | fit FILE JSON | cues FILE [JSON] | deliver FILE OUT.wav JSON | inspect FILE [--revision] | summary FILE | watch FILE [--since CURSOR] | transport FILE prepare OUT.wav | transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME] | levels FILE | diff FILE JSON | diff FILE JSON --revision | edit FILE JSON [--if-match HASH] | undo FILE [--if-match HASH] | redo FILE [--if-match HASH] | take FILE save NAME [--if-match HASH] | take FILE list | take FILE restore NAME [--if-match HASH] | take FILE mix JSON [--if-match HASH] | render FILE DIR | midi FILE MIDI | import MIDI FILE | cache status|clear | audio probe SOURCE.wav | audio pitch SOURCE.wav | audio slices SOURCE.wav | audio snap SOURCE.wav JSON | audio import PROJECT.json SOURCE.wav";
+pub const USAGE: &str = "phyzome --version | help | skill | skill targets | skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill uninstall AGENT|--dir DIR [--dry-run] | guide [TOPIC] | licences | params | params --voice VOICE | musician | schema [NAME] | schema edit OP | schema edit full | new FILE JSON | recipes [JSON] | diagnose FILE [MIX.wav] | suggest FILE JSON | preview FILE OUT.wav JSON | audition FILE OUT.wav JSON | fit JSON | fit FILE JSON | cues FILE [JSON] | deliver FILE OUT.wav JSON | inspect FILE [--revision] | summary FILE | watch FILE [--since CURSOR] | transport FILE prepare OUT.wav | transport FILE play|pause|position|seek RENDER_ID TOKEN TICK_US [FRAME] | levels FILE | diff FILE JSON | diff FILE JSON --revision | edit FILE JSON [--if-match HASH] | undo FILE [--if-match HASH] | redo FILE [--if-match HASH] | take FILE save NAME [--if-match HASH] | take FILE list | take FILE restore NAME [--if-match HASH] | take FILE mix JSON [--if-match HASH] | render FILE DIR | midi FILE MIDI | import MIDI FILE | cache status|clear | audio probe SOURCE.wav | audio pitch SOURCE.wav | audio slices SOURCE.wav | audio snap SOURCE.wav JSON | audio import PROJECT.json SOURCE.wav";
 
 /// The one line an agent that has never met PHYZOME needs: what it is and
 /// where the instructions are. `help` prints it, and every refusal of the
@@ -437,7 +437,11 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             "cache": crate::audio::cache_catalog()
         }))),
         ("schema", []) => crate::schema::command(None).map(Some),
+        ("schema", [name]) if name == "edit" => Ok(Some(crate::schema::command_edit_index())),
         ("schema", [name]) => crate::schema::command(Some(name)).map(Some),
+        ("schema", [input, full]) if input == "edit" && full == "full" => {
+            crate::schema::command(Some(input)).map(Some)
+        }
         ("schema", [input, op]) if input == "edit" => crate::schema::command_edit_op(op).map(Some),
         ("new", [file, input]) => {
             let input = json_arg(input, || SizeLabel::Bound(crate::new::MAX_REQUEST))?;
@@ -524,8 +528,15 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         }
         ("take", [file, rest @ ..]) => take(Path::new(file), rest),
         ("render", [file, dir]) => {
-            let (meters, sources, replaced) = render::render(Path::new(file), Path::new(dir))?;
-            rendered(Path::new(file), Path::new(dir), meters, sources, replaced).map(Some)
+            let (meters, sources, replaced, project) =
+                render::render(Path::new(file), Path::new(dir))?;
+            Ok(Some(rendered(
+                &project,
+                Path::new(dir),
+                meters,
+                sources,
+                replaced,
+            )))
         }
         ("cache", [action]) if action == "status" || action == "clear" => {
             crate::audio::cache_command(action).map(Some)
@@ -541,7 +552,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             })))
         }
         ("import", [input, file]) => {
-            let project = midi::decode(&store::read(Path::new(input), 2 << 20)?)?;
+            let project = midi::decode(&store::read(Path::new(input), midi::MAX_BYTES)?)?;
             wrote(Path::new(file), &project).map(Some)
         }
         _ => Ok(None),
@@ -551,31 +562,30 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
 /// `render`'s response: every file written, the length and the trim, so
 /// nobody has to guess a path or re-read the export.
 fn rendered(
-    file: &Path,
+    project: &model::Project,
     dir: &Path,
     meters: Value,
     sources: Value,
     replaced: bool,
-) -> Result<Value, String> {
-    let project = store::load(file)?;
-    let (_, frames) = crate::audio::grid(&project);
+) -> Value {
+    let (_, frames) = crate::audio::grid(project);
     let path = |name: &str| dir.join(name).display().to_string();
-    Ok(json!({
+    json!({
         "dir": dir.display().to_string(), "replaced": replaced,
         "mix": path("mix.wav"), "midi": path("song.mid"),
-        "stems": project.layers.iter().map(|l| json!({
+        "stems": project.layers.iter().filter(|l| l.group.is_none()).map(|l| json!({
             "layer": l.id, "file": path(&format!("stems/{}.wav", l.id)),
             // The stem's sample peak as written (after the common trim).
             "peak_dbfs": meters["stem_peak_dbfs"][&l.id],
         })).collect::<Vec<_>>(),
         "format": "WAV, 48000 Hz, stereo, 24-bit PCM; every file the same length",
-        "frames": frames, "seconds": frames as f64 / 48_000., "tail_seconds": crate::audio::tail_seconds(&project),
+        "frames": frames, "seconds": frames as f64 / 48_000., "tail_seconds": crate::audio::tail_seconds(project),
         "common_trim_db": meters["common_trim_db"], "tail_risk": meters["tail_risk"],
         // With a common trim: which stems (and how high the mix) set it.
         "loudest_before_trim": meters["loudest_before_trim"],
         "mix_peak_before_trim_dbfs": meters["mix_peak_before_trim_dbfs"],
         "synthesized": sources["synthesized"], "reused": sources["reused"], "silent": sources["silent"],
-    }))
+    })
 }
 
 /// `params` filtered to one voice: `controls`, `params` and
@@ -646,4 +656,15 @@ fn take(file: &Path, rest: &[String]) -> Result<Option<Value>, String> {
         _ => return Ok(None),
     }
     .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn schema_edit_full_is_what_schema_name_prints() {
+        let args = ["edit".to_string(), "full".to_string()];
+        let printed = super::dispatch("schema", &args).unwrap().unwrap();
+        let named = crate::schema::command(Some("edit")).unwrap();
+        assert_eq!(printed.to_string(), named.to_string());
+    }
 }

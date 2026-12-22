@@ -59,6 +59,8 @@ pub(crate) struct Pattern {
     vary: u8,
     #[serde(default, deserialize_with = "present")]
     seed: Option<u64>,
+    #[serde(default)]
+    cut: bool,
 }
 
 fn one() -> u8 {
@@ -519,10 +521,13 @@ pub(crate) fn apply(project: &mut Project, pattern: Pattern) -> Result<(), Strin
             });
         }
     }
+    let mono = layer.performance.is_some_and(|p| p.legato);
+    if pattern.cut {
+        crate::edit::cut_earlier(&mut layer.notes, notes.iter_mut(), mono);
+    }
     // Don't inadvertently turn a pre-existing mono attack into a joined note
     // (or steal the end of a hold). Polyphonic MIDI conflicts are validated
     // centrally for every edit; also check actual, unquantized overlaps here.
-    let mono = layer.performance.is_some_and(|p| p.legato);
     for old in &layer.notes {
         let start = notes.partition_point(|n| tick(n.beat + n.len) < tick(old.beat));
         for n in notes[start..]
@@ -564,6 +569,7 @@ pub(crate) fn catalog() -> Value {
         "vary":{"default":0,"min":0,"max":12,"unit":"± velocity on x"},
         "omit":{"default":0,"min":0,"max":1,"unit":"probability on x; pitch still advances"},
         "seed":{"default":"project seed","type":"u64"},
+        "cut":{"default":false,"unit":"end an earlier note on the key where a new one starts, instead of refusing"},
         "examples":[
             {"op":"pattern","pattern":{"layer":"lead","start":0,"end":8,"step":0.5,"key":57,"euclid":[3,8],"rhythm":"Xxxxxxxx","vel":66,"vary":3,"seed":7}},
             {"op":"pattern","pattern":{"layer":"lead","start":0,"end":8,"step":0.5,"chord":[64,57,61],"order":[0,1,0,2],"rhythm":"X..x.x..","gate":0.5}},

@@ -122,7 +122,26 @@ params! {
     PingPong: "ping_pong", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
     DelaySyncBeats: "delay_sync_beats", 0., 4., "beats", "linear", "mix", ALL, Fixed(0.);
     NoiseResonance: "noise_resonance", 0., 1., "fraction", "linear", "continuous", ANALOG, Fixed(0.);
+    LowPassHz: "low_pass_hz", 20., 20000., "Hz", "log", "mix", ALL, Fixed(20000.);
+    HighPassHz: "high_pass_hz", 20., 20000., "Hz", "log", "mix", ALL, Fixed(20.);
+    PassResonance: "pass_resonance", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
     PulseWidth: "pulse_width", 0.05, 0.95, "fraction", "linear", "held", PULSED, Source("synth.pulse_width");
+    Dry: "dry", 0., 1., "fraction", "linear", "mix", ALL, Fixed(1.);
+    DelayLevel: "delay_level", 0., 4., "factor", "linear", "mix", ALL, Fixed(1.);
+    RoomLevel: "room_level", 0., 4., "factor", "linear", "mix", ALL, Fixed(1.);
+}
+
+impl Param {
+    /// The controls with no field in the score: `set` keeps such a value as a
+    /// lane with one point.
+    pub(crate) fn all_lane_only() -> impl Iterator<Item = Param> {
+        let fixed = |p: &Param| matches!(p.spec().default, Fixed(_));
+        Self::ALL.iter().copied().filter(fixed)
+    }
+
+    pub(crate) fn lane_only(id: &str) -> Option<Param> {
+        Self::all_lane_only().find(|p| p.id() == id)
+    }
 }
 
 // The same wire name may have different defaults and applicability for
@@ -137,7 +156,7 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
             "constraint":"strictly increasing within the score"}),
         json!({"op":"tempo","id":"bpm","scope":"score","voices":[],"replaces":"tempo_map",
             "unit":"BPM","scale":"linear","min":model::BPM[0],"max":model::BPM[1],"default":"required",
-            "constraint":"match base bpm at beat zero; score at most 120 seconds"}),
+            "constraint":"match base bpm at beat zero; score at most 360 seconds"}),
         json!({"op":"tempo","id":"curve","scope":"score","voices":[],"replaces":"tempo_map",
             "unit":"curve","scale":"choice","choices":["step","ramp"],"default":"step",
             "constraint":"ramp requires a following point"}),
@@ -347,9 +366,9 @@ pub fn catalog() -> Value {
         "controls": controls(&patches, &performance, &fixed, &defaults),
         "version": env!("CARGO_PKG_VERSION"), "time": "beats", "voices": VOICES,
         "about": {
-            "controls": "Key by (op,id). Inclusive min/max, choices or a reference; off is an extra value. Defaults are constants, per-voice maps or fallback sources; required means no default. Voices permit non-default settings; score-scoped tempo_map points have no layer. See schema edit for request forms and cross-field rules.",
+            "controls": "Key by (op,id). Inclusive min/max, choices or a reference; off is an extra value. Defaults are constants, per-voice maps or fallback sources; required means no default. Voices permit non-default settings; score-scoped tempo_map points have no layer. See schema edit OP and schema edit full for request forms and cross-field rules.",
             "params": "lane targets: each control a lane or gesture can move over time, and the voices a lane can move it on. It is not the list of what `set` accepts.",
-            "set": "what the `set` op accepts: `layer` fields (tone among them) on any layer of any voice; `synth` fields on poly, round and velvet; `drum` fields on thump, rim and tick. `static_only` fields are set, never laned. Use absolute `value` or, for gain_db and tone only, numeric `by` (not both). Limits describe absolute values. Several params of one layer can instead be set in one op with `values` (an object of param to value, or to {\"by\": number} where a relative change exists), applied all or nothing; `voice` is not allowed there.",
+            "set": "what the `set` op accepts: `layer` fields (tone among them) on any layer of any voice; `synth` fields on poly, round and velvet; `drum` fields on thump, rim and tick. `static_only` fields are set, never laned. `lane` names are kept as a lane with one point, on the voices and within the limits `params` gives them; one that already moves is refused. Use absolute `value` or, for gain_db and tone only, numeric `by` (not both). Limits describe absolute values. Several params of one layer can instead be set in one op with `values` (an object of param to value, or to {\"by\": number} where a relative change exists), applied all or nothing; `voice` is not allowed there.",
             "fixed_per_layer": "a layer's fixed controls are its `set` fields: the layer fields plus its voice's patch, whose defaults are in `patch_defaults`. `performance` lists the performance options and the voices each applies to."
         },
         "params": Param::ALL.iter().map(|p| p.spec()).collect::<Vec<_>>(),
@@ -361,6 +380,7 @@ pub fn catalog() -> Value {
             "layer": ["gain","gain_db","pan","width","tone","space","bass_mono_hz","mute","voice"],
             "synth": ["drive","detune_cents","lfo_depth","lfo_hz","lfo_target","lfo_wave","attack_ms","release_ms","thickness","pwm","cutoff_hz","resonance","pulse_width","filter_mode","osc_wave","lfo2_hz","lfo2_depth","lfo2_wave","lfo2_target"],
             "drum": ["noise","strike","damping","body","decay_ms","tune_semitones","sweep_semitones","sweep_ms"],
+            "lane": Param::all_lane_only().collect::<Vec<_>>(),
             "static_only": fixed
         }
     })

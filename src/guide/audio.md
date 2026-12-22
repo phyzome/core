@@ -6,7 +6,7 @@ Run `phyzome audio probe SOURCE.wav` first. Read the duration, sample rate, chan
 
 Input is mono or stereo RIFF WAV: signed PCM at 16, 24 or 32 bits, or finite float32 (clipped to full scale). Convert MP3, M4A or FLAC to WAV first. Limit: ten minutes, 512 MiB and 60 million input frames per file. Import converts to 48 kHz. A project can load 2 GiB of distinct originals and 512 MiB of converted samples.
 
-Cuts: `phyzome guide slices`. Singing: `phyzome guide pitch`.
+Cuts: `phyzome guide slices`. Breaks: `phyzome guide chop`. Singing: `phyzome guide pitch`.
 
 ## First clip
 
@@ -16,7 +16,7 @@ Use `phyzome edit FILE JSON` with this single argument, replacing HASH and PCM w
 
     {"op":"clip","layer":"speech","change":{"action":"add","clip":{"source":"HASH","converted":"PCM","start":0,"from":0,"to":END}}}
 
-Placement is start in seconds or beat, never both. Source seconds run from inclusive to exclusive. Each clip must fit the score. At most 256 clips and ten minutes of summed playback per layer. A dry recording alone with no lanes or gestures has no extra tail. Default layer controls give unity. Common overload trim still applies.
+Placement is start in seconds or beat, never both. Source seconds run from inclusive to exclusive. Each clip must fit the score. At most 2048 clips and thirty minutes of summed playback per layer. A dry recording alone with no lanes or gestures has no extra tail. Default layer controls give unity. Common overload trim still applies.
 
 Replace the change object with any of these. Indexes start at zero, in list order. Split uses absolute score seconds outside fades. Repeat adds copies. Split or repeated pieces of a beat-placed clip stay joined when tempo changes. Each edit has one `phyzome undo FILE` step.
 
@@ -38,7 +38,7 @@ After layer gain and before sidechain ducking, optionally tame sibilance and the
 
 ## Under speech
 
-For independent pitch, stretch and curves see `phyzome guide stretch`. For printed synth experiments see `phyzome guide metal`.
+For pitch, stretch and curves see `phyzome guide stretch`, for filters `phyzome guide filter`. For printed synth experiments see `phyzome guide metal`.
 
 Add speech to the skill's song. `duck` replaces the pad's ducking settings; `settings.layer` names another layer:
 
@@ -49,4 +49,4 @@ phyzome edit song.json '{"op":"duck","layer":"pad","settings":{"layer":"speech",
 
 Add the speech clip as above. The key is the other layer before ducking. It triggers at −30 dBFS with a ten-millisecond hold. Drop is 0–60 dB. Attack and recovery are time constants in milliseconds, from 0.1 up to 5000 and 10000 respectively. Remove with {"op":"clear_duck","layer":"pad"}. Measure with `phyzome fit FILE JSON` before `phyzome deliver FILE OUT.wav JSON`. For example, pass {"seconds":10,"target_lufs":-18,"ceiling_dbfs":-1} to both. If it fails, rebalance or lower the target rather than clip. See `phyzome guide delivery`.
 
-If the key is quieter than the trigger, raise clip gain before balancing the bed. Compare the same passage of the music stem with and without ducking. The whole-file peak can stay the same when the loudest hit falls in a pause.
+If the key is quieter than the trigger, raise clip gain before balancing the bed. Compare the same passage with and without ducking. The whole-file peak can stay the same when the loudest hit falls in a pause.

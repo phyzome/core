@@ -14,8 +14,8 @@ pub(crate) use cues::{MAX_REQUEST as MAX_CUES_REQUEST, catalog as cues_catalog, 
 
 pub(crate) const RATE: f64 = 48_000.;
 pub(crate) const MAX_REQUEST: usize = 64 << 10;
-/// The longest delivery: 2.4 times the longest print (120 s score + 4 s tail).
-pub(crate) const MAX_SECONDS: f64 = 300.;
+/// The longest delivery: 1.6 times the longest print (360 s score + 4 s tail).
+pub(crate) const MAX_SECONDS: f64 = 600.;
 pub(crate) const MAX_MARKERS: usize = 256;
 const MAX_ID: usize = 64;
 pub(crate) const MARKER_PATTERN: &str = "^[A-Za-z0-9_.-]{1,64}$";
@@ -121,6 +121,8 @@ pub(crate) struct Request {
     ceiling_dbtp: Option<f64>,
     #[serde(default, deserialize_with = "present")]
     pub limiter: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    loudest: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pub overwrite: Option<bool>,
 }
@@ -244,6 +246,9 @@ impl Request {
             || self.target_lufs.is_some()
             || self.ceiling_dbfs.is_some();
         match usage {
+            Use::Fit if self.loudest.is_some() => {
+                return Err("loudest needs a score: use fit FILE JSON or deliver".into());
+            }
             Use::Fit if finish => {
                 return Err("fade_seconds, gain, limiter, target_lufs, ceiling_dbtp and ceiling_dbfs need a score: \
                      use fit FILE JSON or deliver"
@@ -291,6 +296,16 @@ impl Request {
                     ));
                 }
                 let [low, high] = TARGET_LUFS;
+                if self.loudest() {
+                    if self.gain.is_some() {
+                        return Err("loudest sets the gain itself: choose loudest or gain".into());
+                    }
+                    if self.limiter == Some(true) && self.target_lufs.is_none() {
+                        return Err("loudest with limiter needs a loudness to stop at: \
+                             add target_lufs or remove limiter"
+                            .into());
+                    }
+                }
                 if let Some(gain) = self.gain {
                     if !(gain.is_finite() && gain > 0.) {
                         return Err("gain must be a finite positive linear factor".into());
@@ -343,10 +358,14 @@ impl Request {
     pub(crate) fn true_ceiling(&self) -> f64 {
         self.ceiling_dbtp.unwrap_or(DEFAULT_CEILING)
     }
-    /// The independent sample-peak ceiling, defaulting only with a target.
+    pub(crate) fn loudest(&self) -> bool {
+        self.loudest == Some(true)
+    }
+    /// The independent sample-peak ceiling, defaulting only when delivery
+    /// chooses the gain: with a target or `loudest`.
     pub(crate) fn ceiling(&self) -> Option<f64> {
         self.ceiling_dbfs
-            .or(self.target_lufs.map(|_| DEFAULT_CEILING))
+            .or((self.target_lufs.is_some() || self.loudest()).then_some(DEFAULT_CEILING))
     }
     fn land(&self, m: &Marker) -> Land {
         m.land.unwrap_or(self.land)
@@ -487,11 +506,11 @@ impl<'a> Grid<'a> {
     }
 
     /// Whole bars whose last barline is at or before `target` frames, at least
-    /// one, and within the longest score PHYZOME accepts (`2 × bpm` beats).
+    /// one, and within the longest score PHYZOME accepts (`6 × bpm` beats).
     fn bars(&self, target: usize) -> u64 {
         let per = f64::from(self.beats_per_bar);
         let barline = |n: u64| frame(n as f64 * per, self.fpb);
-        let limit = (2. * self.bpm / per).floor() as u64;
+        let limit = (crate::model::most_beats(self.bpm) / per).floor() as u64;
         let mut n = (target as f64 / (per * self.fpb)).floor() as u64;
         while n > 0 && barline(n) > target {
             n -= 1;
@@ -668,9 +687,9 @@ fn unreachable(frame: usize, score: usize, target: usize) -> Option<&'static str
     }
 }
 
-/// Whether the layer makes any sound: the renderer's own test.
-fn audible(layer: &Layer, fpb: f64) -> bool {
-    !crate::audio::silent(layer, fpb)
+/// Whether the layer is heard: the renderer's own test.
+fn audible(project: &Project, layer: &Layer, fpb: f64) -> bool {
+    !crate::audio::unheard(project, layer, fpb)
 }
 
 /// Note starts of the audible layers, sorted by frame, then score order.
@@ -681,7 +700,7 @@ fn starts(project: &Project, grid: &Grid<'_>) -> Vec<Start> {
     let mut all = vec![];
     for (l, layer) in project.layers.iter().enumerate() {
         // `silent` only needs a positive rate to see whether a gain lane is active.
-        if audible(layer, grid.fpb) {
+        if audible(project, layer, grid.fpb) {
             for (i, note) in layer.notes.iter().enumerate() {
                 all.push((grid.frame(note.beat), l, i));
             }
@@ -780,7 +799,7 @@ pub(crate) fn catalog() -> Value {
             "usage": ["fit JSON", "fit FILE JSON"],
             "request": "seconds (target length); markers [{id, at (seconds), land?}]; tolerance_ms (default 10; errors are whole frames, within when |frames| <= tolerance_ms x 48); subdivision 1|2|3|4 grid lines per beat (default 1); beats_per_bar 1..16 (default 4); land grid|note (default grid)",
             "fit_json": "proposes tempos; also bpm_min, bpm_max (default 60..180), bpm_step 1|0.5|0.1|0.01 (default 1), count 1..20 (default 5). A marker lands when within the tolerance and before the final barline; others are named in misses with a reason. Reads no project",
-            "fit_file": "checks a score: length, every marker (grid or note start, before the final barline and inside the file) and the loudness of the delivery deliver would write; also fade_seconds, target_lufs or gain, limiter, ceiling_dbtp and ceiling_dbfs as for deliver. A failed check is exit 0 with pass:false",
+            "fit_file": "checks a score: length, every marker (grid or note start, before the final barline and inside the file) and the loudness of the delivery deliver would write; also fade_seconds, target_lufs or gain, loudest, limiter, ceiling_dbtp and ceiling_dbfs as for deliver. A failed check is exit 0 with pass:false",
             "ranking": "fewest misses, smallest worst error, smallest total error, plainer tempo, final barline nearest the end, slower; one candidate per distinct grid",
             "example": {"seconds": 30, "markers": [{"id": "a", "at": 4.2}, {"id": "b", "at": 9.5}], "tolerance_ms": 10, "subdivision": 2}
         },
@@ -838,8 +857,8 @@ mod tests {
         assert_eq!(g.bars(1_440_000), 15); // 30 s exactly
         assert_eq!(g.bars(1_439_999), 14);
         assert_eq!(g.bars(1), 1); // never zero bars
-        // Never more than the 120 s a score may last.
-        assert_eq!(g.bars(300 * 48_000), 60);
+        // Never more than the 360 s a score may last.
+        assert_eq!(g.bars(600 * 48_000), 180);
         let g = Grid::new(113.7, 1, 3);
         let n = g.bars(1_440_000);
         assert!(frame(n as f64 * 3., g.fpb) <= 1_440_000);
@@ -852,7 +871,7 @@ mod tests {
             (r#"{}"#, Use::Fit, "missing field `seconds`"),
             (r#"{"seconds":0}"#, Use::Fit, "above 0"),
             (r#"{"seconds":-1}"#, Use::Deliver, "above 0"),
-            (r#"{"seconds":300.1}"#, Use::Deliver, "at most 300"),
+            (r#"{"seconds":600.1}"#, Use::Deliver, "at most 600"),
             (
                 r#"{"seconds":1e-6}"#,
                 Use::Deliver,
@@ -1153,8 +1172,8 @@ mod tests {
 
     #[test]
     fn a_marker_no_note_can_reach_is_a_miss() {
-        // The longest score is 120 s; 250 s is in padded silence.
-        let r = fit_json(json!({"seconds": 300, "markers": [{"id": "late", "at": 250}]}));
+        // The longest score is 360 s; 550 s is in padded silence.
+        let r = fit_json(json!({"seconds": 600, "markers": [{"id": "late", "at": 550}]}));
         assert_eq!(r["all_land"], false);
         for c in r["candidates"].as_array().unwrap() {
             assert_eq!(c["misses"], json!(["late"]));

@@ -172,6 +172,8 @@ struct Built {
     /// The written words (or, on a refusal, the words before gain).
     after: Reading,
     gain: f64,
+    /// False when `loudest` took the place of the target.
+    target_met: bool,
     /// Measured: the loudness of these words at the largest gain the ceiling
     /// allows (the default ceiling if none applies). Only needed on fit or refusal.
     max_target_lufs: Option<f64>,
@@ -279,6 +281,13 @@ struct Level {
     dbtp: f64,
 }
 
+/// The largest gain that keeps a true peak under `dbtp`. Each FIR has absolute
+/// tap sum < 4: reserve two PCM words for rounding after the predicted gain,
+/// then meter the actual result.
+fn true_peak_gain(before_peak: f64, dbtp: f64) -> f64 {
+    (gain_of(dbtp) - 2. / FULL_SCALE) / before_peak
+}
+
 /// Apply the ending, then a gain that brings the measured loudness of the
 /// final words to `target`, never past `ceiling_dbfs`. Every figure returned
 /// is measured on the words it describes. Measure the loudest possible target
@@ -296,9 +305,7 @@ fn finish_with(words: Vec<[i32; 2]>, frames: usize, ending: Ending, level: Level
     let before = measure_words(&shaped);
     let before_peak = true_peak(&shaped);
     let ceiling = gain_of(dbtp);
-    // Each FIR has absolute tap sum < 4. Reserve two PCM words for
-    // rounding after the predicted gain, then meter the actual result.
-    let tp_gain = (ceiling - 2. / FULL_SCALE) / before_peak;
+    let tp_gain = true_peak_gain(before_peak, dbtp);
     let limits = Limits::of(ceiling_dbfs);
     let measure_max = |words: &[[i32; 2]], needed: bool| {
         if !needed || before.integrated_lufs.is_none() {
@@ -518,8 +525,7 @@ fn try_limit(f: &mut Finished, req: &Request) -> Reduction {
                 break;
             }
             trim = (gain_of(req.true_ceiling()) - 4. / FULL_SCALE) / peak;
-            reduction.minimum_gain *= trim;
-            reduction.frames = audio.len();
+            reduction.trim(trim);
         }
         let Some((words, peak)) = candidate else {
             break;
@@ -558,6 +564,40 @@ fn try_limit(f: &mut Finished, req: &Request) -> Reduction {
     Reduction::NONE
 }
 
+/// `loudest`: without a target, or with one that does not fit, the largest
+/// constant gain both ceilings allow, the one `max_target_lufs` is measured
+/// at. True when the words are now that gain's.
+fn fall_back_to_loudest(f: &mut Finished, req: &Request) -> bool {
+    if !req.loudest() || (req.target_lufs.is_some() && f.refusal.is_none()) {
+        return false;
+    }
+    if f.before.integrated_lufs.is_none() {
+        f.refusal = Some(Refusal::NoLoudness);
+        return false;
+    }
+    // No gain has been applied: these are still the words after the ending.
+    let limits = Limits::of(req.ceiling());
+    let gain =
+        largest_gain(&f.words, limits).min(true_peak_gain(f.before_peak, req.true_ceiling()));
+    let (words, after) = measure_at(&f.words, gain, limits).expect("gain within the ceiling");
+    let Some(reached) = after.integrated_lufs else {
+        f.refusal = Some(Refusal::NoLoudness);
+        return false;
+    };
+    // Where the gate makes loudness jump, a target below the loudest can be
+    // unreachable. Never answer it with something louder.
+    if req.target_lufs.is_some_and(|target| reached >= target) {
+        return false;
+    }
+    f.after_peak = true_peak(&words);
+    f.words = words;
+    f.after = after;
+    f.gain = gain;
+    f.max_target_lufs = Some(reached);
+    f.refusal = None;
+    true
+}
+
 fn build(
     project: &Project,
     cache: &mut Stems,
@@ -585,6 +625,7 @@ fn build(
         },
     );
     let reduction = try_limit(&mut f, req);
+    let target_met = !fall_back_to_loudest(&mut f, req);
     if f.refusal.is_none() && f.after_peak > gain_of(req.true_ceiling()) {
         return Err("final true peak exceeds ceiling_dbtp; nothing written".into());
     }
@@ -597,6 +638,7 @@ fn build(
         before: f.before,
         after: f.after,
         gain: f.gain,
+        target_met,
         max_target_lufs: f.max_target_lufs,
         max_target_ceiling: report_ceiling,
         common_trim_db: excerpt.common_trim_db,
@@ -635,6 +677,8 @@ fn retry(input: &str, max: Option<f64>) -> Option<Value> {
     let props = req.as_object_mut()?;
     props.remove("gain");
     props.remove("overwrite");
+    // A retry asks for a target that fits, so it has no use for this.
+    props.remove("loudest");
     props.insert("target_lufs".into(), json!(target));
     Some(req)
 }
@@ -690,9 +734,16 @@ impl Refusal {
                 )
             }
             Refusal::NoLoudness => {
-                "target_lufs needs a measurable loudness, but no 400 ms block of the \
-                 delivery is above -70 LUFS (silent, or shorter than 400 ms); omit target_lufs"
-                    .into()
+                // Only `loudest` can be refused for this without a target.
+                let field = if req.target_lufs.is_some() {
+                    "target_lufs"
+                } else {
+                    "loudest"
+                };
+                format!(
+                    "{field} needs a measurable loudness, but no 400 ms block of the \
+                     delivery is above -70 LUFS (silent, shorter than 400 ms, or held down by a very low ceiling); omit {field}"
+                )
             }
         }
     }
@@ -762,7 +813,7 @@ fn ending_json(b: &Built) -> Value {
 
 /// Whether any word was multiplied and rounded: a fade or a gain.
 fn requantized(b: &Built) -> bool {
-    b.gain != 1. || b.reduction.frames != 0 || matches!(b.ending, Ending::Fade(_))
+    b.gain != 1. || b.reduction.minimum_gain != 1. || matches!(b.ending, Ending::Fade(_))
 }
 
 fn level_json(r: &Reading, dbtp: Option<f64>) -> Value {
@@ -798,7 +849,7 @@ pub(crate) fn deliver(file: &Path, out: &Path, input: &str) -> Result<Value, Str
         let _ = writeln!(std::io::stderr().lock(), "{line}");
     }
     let frames = built.words.len();
-    Ok(json!({
+    let mut report = json!({
         "ok": true,
         "command": "deliver",
         "seconds": req.seconds,
@@ -813,6 +864,7 @@ pub(crate) fn deliver(file: &Path, out: &Path, input: &str) -> Result<Value, Str
         "limiter":req.limiter.unwrap_or(false),
         "gain_reduction_db":-db(built.reduction.minimum_gain),
         "limited_frames":built.reduction.frames,
+        "limiter_trim_db":-db(built.reduction.trim) + 0.,
         "integrated_lufs": built.after.integrated_lufs,
         "sample_peak_dbfs": built.after.sample_peak_dbfs,
         "ceiling_dbfs": req.ceiling(),
@@ -828,7 +880,16 @@ pub(crate) fn deliver(file: &Path, out: &Path, input: &str) -> Result<Value, Str
         "synthesized": sources["synthesized"],
         "reused": sources["reused"],
         "silent": sources["silent"],
-    }))
+    });
+    if req.loudest() {
+        report["target_met"] = target_met(&req, &built);
+    }
+    Ok(report)
+}
+
+/// Whether the target was reached; null when `loudest` came without one.
+fn target_met(req: &Request, built: &Built) -> Value {
+    json!(req.target_lufs.map(|_| built.target_met))
 }
 
 /// `fit FILE JSON`: the score against the request. A failed check is a
@@ -875,10 +936,14 @@ pub(crate) fn fit_file(file: &Path, input: &str) -> Result<Value, String> {
             loud["gain"] = json!(built.gain);
             loud["gain_reduction_db"] = json!(-db(built.reduction.minimum_gain));
             loud["limited_frames"] = json!(built.reduction.frames);
+            loud["limiter_trim_db"] = json!(-db(built.reduction.trim) + 0.);
             loud["gain_db"] = json!(db(built.gain));
             loud["integrated_lufs"] = json!(built.after.integrated_lufs);
             loud["sample_peak_dbfs"] = json!(built.after.sample_peak_dbfs);
             loud["requantized"] = json!(requantized(&built));
+            if req.loudest() {
+                loud["target_met"] = target_met(&req, &built);
+            }
         }
         Some(refusal) => {
             if let Some(r) = retry(input, built.max_target_lufs) {
@@ -922,10 +987,10 @@ pub(crate) fn catalog() -> Value {
     json!({
         "usage": "deliver FILE OUT.wav JSON",
         "writes": "48 kHz stereo 24-bit WAV, round(seconds × 48000) frames from the print, plus a hidden receipt. Replaces verified unchanged delivery; other regular files require overwrite:true",
-        "request": "fit FILE JSON fields: seconds (at most 300), fade_seconds (default 1 or the whole file if shorter; 0 cuts), target_lufs or gain, ceiling_dbfs (default -1 with a target), ceiling_dbtp (default -1 always), limiter (default false); markers are checked but never stop delivery",
+        "request": "fit FILE JSON fields: seconds (at most 600), fade_seconds (default 1 or the whole file if shorter; 0 cuts), target_lufs or gain, loudest (default false: constant gain as loud as both ceilings allow, without a target or instead of refusing one that does not fit; target_met says which), ceiling_dbfs (default -1 with a target or loudest), ceiling_dbtp (default -1 always), limiter (default false); markers are checked but never stop delivery",
         "ending": "shorter than the print: a linear fade to exactly zero over fade_seconds; equal: the print with its own 250 ms fade; longer: the print, then digital silence. print_tail_audible repeats the print's tail_risk for every ending; it concerns the file only when print_tail_in_file is true (print, padded), since a fade or cut replaces the print's end",
         "gain": "exact positive linear factor or target_lufs measured after the ending (aim 0.05 LU, at most 0.5 LU for gate jumps). Neither means unity. Optional linked limiting before requantization; no dither",
-        "refuses": "levels that cannot fit both ceilings; offers a measured retry request when available. Never clips or wraps",
+        "refuses": "levels that cannot fit both ceilings; offers a measured retry request when available, or delivers the loudest that fits with loudest:true. Never clips or wraps",
         "meter": "ITU-R BS.1770-4 integrated loudness, sample peak in dBFS and 32× estimated true peak in dBTP",
         "example": {"seconds": 30, "fade_seconds": 1.5, "target_lufs": -16, "ceiling_dbfs": -1}
     })
@@ -1307,5 +1372,62 @@ mod tests {
         assert_eq!((a.as_str(), b.as_str()), ("-1.998", "-2.000"));
         assert_eq!(apart(-0.23, -1.), ("-0.23".into(), "-1.00".into()));
         assert_eq!(floor_hundredth(-17.2351), -17.24);
+    }
+
+    fn request(json: &str) -> Request {
+        Request::parse(json, Use::Deliver).unwrap()
+    }
+
+    /// A refusal at a target below the loudest that fits (a jump over the
+    /// −70 LUFS gate) must stay a refusal: loudest never goes past the target.
+    #[test]
+    fn loudest_never_goes_past_the_target() {
+        let words = tone(1., 0.1);
+        let mut f = finish(
+            words.clone(),
+            words.len(),
+            Ending::Print,
+            None,
+            Some(-1.),
+            -1.,
+            false,
+        );
+        let refusal = Refusal::Unreachable {
+            reached: None,
+            gain_db: 0.,
+        };
+        f.refusal = Some(refusal);
+        let req = request(r#"{"seconds":1,"target_lufs":-40,"loudest":true}"#);
+        assert!(!fall_back_to_loudest(&mut f, &req));
+        assert!(f.refusal.is_some());
+        assert_eq!((f.words, f.gain), (words, 1.));
+    }
+
+    #[test]
+    fn loudest_holds_the_true_peak_between_samples() {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+        let words: Vec<_> = (0..48_000)
+            .map(|i| {
+                let wave = (FRAC_PI_2 * f64::from(i) + FRAC_PI_4).sin();
+                [(0.1 * wave * FULL_SCALE).round() as i32; 2]
+            })
+            .collect();
+        let mut f = finish(
+            words.clone(),
+            words.len(),
+            Ending::Print,
+            None,
+            Some(-1.),
+            -1.,
+            false,
+        );
+        let req = request(r#"{"seconds":1,"loudest":true}"#);
+        assert!(fall_back_to_loudest(&mut f, &req));
+        assert_eq!(f.refusal, None);
+        let peak = true_peak(&f.words);
+        assert!(peak <= gain_of(-1.) && db(peak) > -1.001, "{}", db(peak));
+        // The true peak bound it, well under the sample ceiling.
+        assert!(db(f64::from(super::peak(&f.words)) / FULL_SCALE) < -3.);
+        assert_eq!(f.after, loudness::measure_words(&f.words));
     }
 }

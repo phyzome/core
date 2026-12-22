@@ -42,6 +42,13 @@ fn set_target(layer: &str, param: &str) -> Option<Target> {
             ..target(Source::Base, "gain")
         });
     }
+    if let Some(p) = Param::lane_only(param) {
+        return Some(target(Source::Lane, p.id()));
+    }
+    // The second LFO has no lane, and so no `Param`.
+    if param == "lfo2_depth" {
+        return Some(target(Source::Base, "lfo2_depth"));
+    }
     Param::ALL
         .iter()
         .find(|p| p.id() == param)
@@ -74,7 +81,8 @@ pub(super) fn targets(edit: &Edit) -> Vec<Target> {
         });
     }
     // Removing the low-pass leaves its resonance idle as well.
-    if let Edit::Lane { layer, .. }
+    if let Edit::Set(super::SetOp { layer, .. })
+    | Edit::Lane { layer, .. }
     | Edit::RemoveLane { layer, .. }
     | Edit::Gesture { layer, .. }
     | Edit::RemoveGesture { layer, .. } = edit
@@ -144,6 +152,7 @@ fn fixed(l: &Layer, param: &str) -> Option<f64> {
         "drive" => l.synth?.drive,
         "detune_cents" => l.synth?.detune_cents,
         "lfo_depth" => l.synth?.lfo_depth,
+        "lfo2_depth" => l.synth?.lfo2_depth,
         "thickness" => l.synth?.thickness?,
         "pwm" => l.synth?.pwm?,
         "cutoff_hz" => l.synth?.cutoff_hz?,
@@ -375,8 +384,28 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
         "noise_resonance" => {
             Some("noise_lowpass_hz is 0 or absent, so there is nothing to resonate")
         }
+        "pass_resonance"
+            if ["low_pass_hz", "high_pass_hz"]
+                .iter()
+                .all(|p| lane(l, p).is_none() && link(l, p).is_none()) =>
+        {
+            Some("no low_pass_hz or high_pass_hz lane is there to resonate")
+        }
+        "delay_level" if peak(l, "delay_send").is_none_or(|v| v == 0.) => {
+            Some("no delay_send feeds the echo it sets")
+        }
+        "room_level" if peak(l, "room_send").is_none_or(|v| v == 0.) => {
+            Some("no room_send feeds the room it sets")
+        }
         "cutoff_hz" | "resonance" if l.continuous.is_some() && l.notes.is_empty() => {
             Some("the continuous bed has no notes; use noise_lowpass_hz or noise_highpass_hz")
+        }
+        "lfo_depth" | "lfo2_depth"
+            if l.continuous.is_some()
+                && l.notes.is_empty()
+                && peak(l, param).or(fixed(l, param)) != Some(0.) =>
+        {
+            Some("LFOs move notes, and the continuous bed has none; move it with lanes")
         }
         "body" | "strike" if l.resonators.is_some() => {
             Some("custom resonators replace the pitched bank; edit the modes instead")

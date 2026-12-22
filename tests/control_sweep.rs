@@ -136,6 +136,7 @@ fn unavailable(op: &str, id: &str, voice: &str, group: &Value) -> String {
         "set" if group == "synth" => format!("{id} expected a poly, round or velvet voice"),
         "set" if group == "drum" => format!("{id} expected a thump, rim or tick voice"),
         "performance" if voice == "audio" => "no notes, instrument patch or performance".into(),
+        "performance" if voice == "group" => "a group has no notes or performance".into(),
         // Nonzero glide needs legato, which is validated first.
         "performance" if matches!(id, "legato" | "glide_ms") => {
             "performance.legato requires poly, round or velvet".into()
@@ -428,22 +429,22 @@ fn clip_set_persists_each_scalar_and_undo_restores_the_clip() {
 fn tempo_beat_and_clip_fades_accept_absolute_maxima() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    // A 120-second score and a 7.5-second source at 1/16x speed let
+    // A 360-second score and a 22.5-second source at 1/16x speed let
     // both fades reach the advertised absolute limit, not just 100 ms.
-    new_score(dir, "audio", 300, 600);
-    let asset = import_silence(dir, 360_000);
-    let mut tempo = json!({"op":"tempo","bpm":300,"tempo_map":[{"beat":600,"bpm":300}]});
+    new_score(dir, "audio", 300, 1800);
+    let asset = import_silence(dir, 1_080_000);
+    let mut tempo = json!({"op":"tempo","bpm":300,"tempo_map":[{"beat":1800,"bpm":300}]});
     apply_and_undo(dir, &[tempo.clone()], true);
-    tempo["tempo_map"][0]["beat"] = json!(600.01);
+    tempo["tempo_map"][0]["beat"] = json!(1800.01);
     reject(dir, &tempo, "tempo_map[0].beat must be in");
-    tempo["tempo_map"][0] = json!({"beat":599,"bpm":30});
-    reject(dir, &tempo, "tempo_map: score exceeds 120 seconds");
+    tempo["tempo_map"][0] = json!({"beat":1799,"bpm":30});
+    reject(dir, &tempo, "tempo_map: score exceeds 360 seconds");
     for id in ["fade_in", "fade_out"] {
-        let mut request = edit("clip", id, "audio", &json!(120), &asset);
-        request["change"]["clip"]["to"] = json!(7.5);
+        let mut request = edit("clip", id, "audio", &json!(360), &asset);
+        request["change"]["clip"]["to"] = json!(22.5);
         request["change"]["clip"]["speed"] = json!(0.0625);
         apply_and_undo(dir, &[request.clone()], true);
-        request["change"]["clip"][id] = json!(120.01);
+        request["change"]["clip"][id] = json!(360.01);
         reject(dir, &request, &domain_error("clip", id));
     }
 }
@@ -454,8 +455,8 @@ fn every_control_domain_and_voice_is_enforced_by_edit() {
     let params = cli(tmp.path(), &["params"], true);
     let rows = params["controls"].as_array().unwrap();
     let voices = params["voices"].as_array().unwrap();
-    assert_eq!(rows.len(), 150);
-    assert_eq!(voices.len(), 14);
+    assert_eq!(rows.len(), 156);
+    assert_eq!(voices.len(), 15);
     for voice in voices {
         let dir = tempfile::tempdir_in(tmp.path()).unwrap();
         let voice = voice.as_str().unwrap();

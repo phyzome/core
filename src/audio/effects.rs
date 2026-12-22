@@ -46,11 +46,18 @@ fn filter(state: &mut f32, input: f32, coefficient: f32) {
     }
 }
 
+/// The level, from 0 to 1 over 10 ms, of what is opened under a sounding note.
+pub(super) fn open_gently(open: &mut f32) -> f32 {
+    *open = (*open + 1. / 480.).min(1.);
+    *open * *open * (3. - 2. * *open)
+}
+
 #[derive(Clone)]
 struct Space {
     echo: [Line; 2],
     room: [Line; 8],
     low: f32,
+    open: f32,
 }
 
 impl Space {
@@ -62,10 +69,18 @@ impl Space {
             ],
             room: [1301, 1553, 1759, 1987, 2203, 2557, 2917, 3301].map(Line::new),
             low: 0.,
+            open: 1.,
         }
     }
 
     fn wet(&mut self, mono: f32, amount: f32) -> Stereo {
+        // Opened in the middle of a note, it takes the sound in over 10 ms, or
+        // the first echo would begin with an edge.
+        let mono = if self.open < 1. {
+            mono * open_gently(&mut self.open)
+        } else {
+            mono
+        };
         filter(&mut self.low, mono, 0.02);
         let send = mono - self.low; // no deep bass into the echoes
         let a = self.echo[0].tap();
@@ -164,11 +179,17 @@ pub(super) fn finish(audio: &mut [Stereo], layer: &Layer, beat: f64) -> Meters {
 #[derive(Clone)]
 pub(super) struct Finish {
     len: usize,
+    /// Recordings and groups pass at unity in the centre, with no DC blocker.
+    plain: bool,
+    /// Only recordings end without the synth tail fade.
+    fades: bool,
     sends: returns::Sends,
+    pass: Option<inserts::Pass>,
     eq: Option<inserts::Bell>,
     comp: Option<inserts::Compressor>,
     crush: Option<inserts::Crush>,
     space: Option<Space>,
+    spare: Option<Space>,
     static_pan: Stereo,
     dc: Stereo,
     low: f32,
@@ -180,11 +201,18 @@ impl Finish {
     pub(super) fn new(layer: &Layer, beat: f64, controls: &Cursor, len: usize) -> Self {
         Self {
             len,
+            plain: matches!(layer.voice.as_str(), "audio" | "group"),
+            fades: layer.voice != "audio" && !(layer.voice == "group" && super::dry(layer)),
             sends: returns::Sends::new(controls).at_tempo(beat),
+            pass: [HighPassHz, LowPassHz]
+                .into_iter()
+                .any(|p| controls.get(p).is_some())
+                .then(inserts::Pass::default),
             eq: controls.active(EqDb).then(inserts::Bell::default),
             comp: controls.active(CompMix).then(inserts::Compressor::default),
             crush: controls.active(Crush).then(inserts::Crush::default),
             space: (layer.space != 0.).then(|| Space::new(beat)),
+            spare: None,
             static_pan: pan_gains(layer.pan),
             dc: [0.; 2],
             low: 0.,
@@ -194,15 +222,43 @@ impl Finish {
         }
     }
 
+    /// Has echoes and a room ready for a layer without `space`, so that it can
+    /// be raised while the layer plays. They cost nothing until then.
+    pub(super) fn spare_space(&mut self, beat: f64) {
+        self.spare = self.space.is_none().then(|| Space::new(beat));
+    }
+
+    /// Puts them to use, gently when the layer is `sounding` already. Allocates
+    /// nothing.
+    pub(super) fn open_space(&mut self, sounding: bool) {
+        if self.space.is_none() {
+            self.space = self.spare.take().map(|s| Space {
+                open: if sounding { 0. } else { 1. },
+                ..s
+            });
+        }
+    }
+
     pub(super) fn tick(&mut self, frame: &mut Stereo, i: usize, layer: &Layer, controls: &Cursor) {
         let len = self.len;
         let amount = layer.space as f32;
-        let mut combined = *frame;
+        let mut combined = match controls.get(Dry) {
+            Some(dry) => frame.map(|x| x * dry),
+            None => *frame,
+        };
         if let Some(space) = &mut self.space {
             let wet = space.wet(0.5 * (frame[0] + frame[1]), amount);
-            combined = [frame[0] + amount * wet[0], frame[1] + amount * wet[1]];
+            combined = [combined[0] + amount * wet[0], combined[1] + amount * wet[1]];
         }
         self.sends.add(*frame, &mut combined, controls, i);
+        if let Some(pass) = &mut self.pass {
+            combined = pass.process(
+                combined,
+                controls.get(HighPassHz).unwrap_or(20.),
+                controls.get(LowPassHz).unwrap_or(20000.),
+                controls.get(PassResonance).unwrap_or(0.),
+            );
+        }
         if let Some(eq) = &mut self.eq {
             combined = eq.process(
                 combined,
@@ -230,7 +286,7 @@ impl Finish {
         let fade = ((len - 1 - i) as f32 / (0.25 * RATE as f32)).min(1.);
         for ch in 0..2 {
             let x = stereo[ch];
-            let sample = if layer.voice == "audio" {
+            let sample = if self.plain {
                 // Unity at centre, with neither a synth DC blocker nor a
                 // synth tail fade: an unedited clip preserves its PCM words.
                 x * (pan[ch] / std::f32::consts::FRAC_1_SQRT_2) * gain
@@ -245,11 +301,7 @@ impl Finish {
                     self.meters.fade_window_peak = self.meters.fade_window_peak.max(sample.abs());
                 }
             }
-            frame[ch] = if layer.voice == "audio" {
-                sample
-            } else {
-                sample * fade
-            };
+            frame[ch] = if self.fades { sample * fade } else { sample };
         }
     }
 }

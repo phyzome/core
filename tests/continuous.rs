@@ -110,22 +110,24 @@ fn strict_atomic_replacement_and_gate_cap() {
     cli(d, &["edit", "p", &bed("brown", u32::MAX).to_string()], true);
     let mut p: Project = serde_json::from_slice(&fs::read(d.join("p")).unwrap()).unwrap();
     p.bpm = 75.;
-    p.beats = 150.;
-    for i in 1..16 {
+    p.beats = 450.;
+    for i in 1..28 {
         let mut layer = p.layers[0].clone();
         layer.id = format!("air{i}");
         p.layers.push(layer);
     }
-    assert!(p.validate().unwrap_err().contains("1800"));
-    p.layers.pop();
-    p.validate().unwrap();
-    p.layers[0].notes.push(phyzome::model::Note {
+    let held = |len| phyzome::model::Note {
         beat: 0.,
-        len: 1.,
+        len,
         key: 50,
         vel: 100,
-    });
-    assert!(p.validate().unwrap_err().contains("1800"));
+    };
+    // 28 streams and two notes of six minutes: exactly the limit.
+    p.layers[0].notes.push(held(450.));
+    p.layers[1].notes.push(held(450.));
+    p.validate().unwrap();
+    p.layers[2].notes.push(held(1.));
+    assert!(p.validate().unwrap_err().contains("10800"));
     let clear = r#"{"op":"clear_continuous","layer":"air"}"#;
     cli(d, &["edit", "p", clear], true);
     assert_eq!(initial, fs::read(d.join("p")).unwrap());

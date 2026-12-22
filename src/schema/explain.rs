@@ -799,7 +799,9 @@ impl Walk<'_> {
     /// `values` form has no `param`), is tried instead by the one property
     /// only it declares; a wrong value for the key is only "unknown
     /// variant" when no such branch even has a place for the key (one that
-    /// does falls through to the plain type-based choice below).
+    /// does falls through to the plain type-based choice below). Beside
+    /// branches that fix the key with `const`, one may list several values
+    /// for it in an `enum`.
     fn one_of(&self, branches: &[Value], v: &Value, path: &mut Vec<Seg>, out: &mut Vec<Finding>) {
         let resolved: Vec<&Value> = branches.iter().map(|b| self.resolve(b)).collect();
         let tag = |b: &Value, key: &str| {
@@ -807,6 +809,16 @@ impl Walk<'_> {
                 .and_then(|p| p.get(key))
                 .and_then(|p| p.get("const"))
                 .cloned()
+        };
+        let tags = |b: &Value, key: &str| -> Vec<Value> {
+            if let Some(c) = tag(b, key) {
+                return vec![c];
+            }
+            let list = b.get("properties").and_then(|p| p.get(key)?.get("enum"));
+            match list.and_then(Value::as_array) {
+                Some(list) if resolved.iter().any(|b| tag(b, key).is_some()) => list.clone(),
+                _ => vec![],
+            }
         };
         if let Some(map) = v.as_object() {
             let keys = resolved[0].get("properties").and_then(Value::as_object);
@@ -820,9 +832,9 @@ impl Walk<'_> {
                 let find = |require_all: bool| {
                     k.keys()
                         .find(|key| {
-                            let tags: Vec<Value> =
-                                resolved.iter().filter_map(|b| tag(b, key)).collect();
-                            (!require_all || tags.len() == resolved.len()) && dedup(tags).len() > 1
+                            let all: Vec<_> = resolved.iter().map(|b| tags(b, key)).collect();
+                            (!require_all || all.iter().all(|t| !t.is_empty()))
+                                && dedup(all.concat()).len() > 1
                         })
                         .cloned()
                 };
@@ -832,7 +844,7 @@ impl Walk<'_> {
                 let tagged: Vec<(usize, Value)> = resolved
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, b)| tag(b, key).map(|c| (i, c)))
+                    .flat_map(|(i, b)| tags(b, key).into_iter().map(move |c| (i, c)))
                     .collect();
                 let untagged: Vec<&Value> = resolved
                     .iter()
@@ -867,7 +879,7 @@ impl Walk<'_> {
                         path.pop();
                         return;
                     }
-                } else if tagged.len() == resolved.len() {
+                } else if untagged.is_empty() {
                     let allowed: Vec<Value> = tagged.into_iter().map(|(_, c)| c).collect();
                     let text = format!(
                         "{}missing field `{key}`; allowed values: {}",
@@ -1097,7 +1109,7 @@ mod tests {
         );
         assert!(
             text.ends_with(
-                "op 0 (set): param: unknown variant \"bogus\"; allowed: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"cutoff_hz\", \"resonance\", \"pulse_width\", \"filter_mode\", \"osc_wave\", \"lfo2_hz\", \"lfo2_depth\", \"lfo2_wave\", \"lfo2_target\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\", \"sweep_semitones\", \"sweep_ms\""
+                "op 0 (set): param: unknown variant \"bogus\"; allowed: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"cutoff_hz\", \"resonance\", \"pulse_width\", \"filter_mode\", \"osc_wave\", \"lfo2_hz\", \"lfo2_depth\", \"lfo2_wave\", \"lfo2_target\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\", \"sweep_semitones\", \"sweep_ms\", \"delay_send\", \"room_send\", \"chorus_send\", \"delay_ms\", \"delay_feedback\", \"delay_hz\", \"room_decay\", \"room_damping\", \"eq_db\", \"eq_hz\", \"eq_q\", \"comp_mix\", \"threshold_db\", \"ratio\", \"comp_attack_ms\", \"comp_release_ms\", \"makeup_db\", \"color\", \"pitch_semitones\", \"noise_lowpass_hz\", \"noise_highpass_hz\", \"mod_ratio\", \"am_depth\", \"ring_mix\", \"fm_index\", \"crush\", \"fold\", \"hard_clip\", \"ping_pong\", \"delay_sync_beats\", \"noise_resonance\", \"low_pass_hz\", \"high_pass_hz\", \"pass_resonance\", \"dry\", \"delay_level\", \"room_level\""
             ),
             "{text}"
         );
@@ -1112,7 +1124,7 @@ mod tests {
         let text = explain("edit", r#"{"op":"set","layer":"pad"}"#, &dummy);
         assert!(
             text.ends_with(
-                "op 0 (set): missing field `param` or `values`; allowed values: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"cutoff_hz\", \"resonance\", \"pulse_width\", \"filter_mode\", \"osc_wave\", \"lfo2_hz\", \"lfo2_depth\", \"lfo2_wave\", \"lfo2_target\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\", \"sweep_semitones\", \"sweep_ms\""
+                "op 0 (set): missing field `param` or `values`; allowed values: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"cutoff_hz\", \"resonance\", \"pulse_width\", \"filter_mode\", \"osc_wave\", \"lfo2_hz\", \"lfo2_depth\", \"lfo2_wave\", \"lfo2_target\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\", \"sweep_semitones\", \"sweep_ms\", \"delay_send\", \"room_send\", \"chorus_send\", \"delay_ms\", \"delay_feedback\", \"delay_hz\", \"room_decay\", \"room_damping\", \"eq_db\", \"eq_hz\", \"eq_q\", \"comp_mix\", \"threshold_db\", \"ratio\", \"comp_attack_ms\", \"comp_release_ms\", \"makeup_db\", \"color\", \"pitch_semitones\", \"noise_lowpass_hz\", \"noise_highpass_hz\", \"mod_ratio\", \"am_depth\", \"ring_mix\", \"fm_index\", \"crush\", \"fold\", \"hard_clip\", \"ping_pong\", \"delay_sync_beats\", \"noise_resonance\", \"low_pass_hz\", \"high_pass_hz\", \"pass_resonance\", \"dry\", \"delay_level\", \"room_level\""
             ),
             "{text}"
         );

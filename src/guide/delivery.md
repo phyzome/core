@@ -42,7 +42,8 @@ Use the same request. Check `markers`: misses never stop delivery. See `phyzome 
 
 - Choose `target_lufs` for integrated loudness or reuse the exact positive linear `gain` to keep level after edits. Omit both for unity.
 - `ceiling_dbtp`: −1 by default even at unity (32× true peak). Separate `ceiling_dbfs`: −1 with a target, otherwise unset.
-- Set `limiter` to true for linked limiting before quantization. Check gain reduction and affected frames. Unattained targets still refuse; use the measured retry JSON when offered.
+- Set `limiter` to true for linked limiting before quantization. Check `gain_reduction_db` and `limited_frames`. Unattained targets still refuse; use the measured retry JSON when offered.
+- `"loudest":true` takes the loudest constant gain both ceilings allow; with a target, only when that does not fit, and the reply then says the target was not met. It excludes `gain`, and `limiter` without a target.
 - Repeat to replace verified unchanged output. Without a matching hidden receipt, replacing a regular file requires explicit `overwrite` on `deliver` only. Avoid concurrent changes.
 
 `phyzome deliver song.json final.wav '{"seconds":40,"target_lufs":-16}'`

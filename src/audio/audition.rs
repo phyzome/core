@@ -96,11 +96,36 @@ impl Request {
             .iter()
             .map(|id| solo.as_ref().is_none_or(|s| s.contains(id)) && !mute.contains(id))
             .collect();
-        if !selection.contains(&true) {
+        // A layer in a group has no stem of its own to add or leave out.
+        let inside = |id: &str| {
+            project
+                .layers
+                .iter()
+                .find(|l| l.id == id && l.group.is_some())
+        };
+        if let Some(l) = solo.iter().flatten().chain(&mute).find_map(|id| inside(id)) {
+            let group = l.group.as_deref().unwrap_or_default();
+            return Err(format!(
+                "layer {} is heard through its group; use {group} in solo or mute, or clear_group first",
+                l.id
+            ));
+        }
+        let heard = |(s, l): (&bool, &crate::model::Layer)| *s && l.group.is_none();
+        if !selection.iter().zip(&project.layers).any(heard) {
             return Err("solo and mute leave no layer to hear".into());
         }
         Ok(Plan { frames, selection })
     }
+}
+
+/// The selected layers whose stems are added up: a layer in a group is heard
+/// through the group's stem.
+fn summed<'p>(project: &'p Project, selection: &[bool]) -> Vec<&'p str> {
+    let layers = project.layers.iter().zip(selection);
+    layers
+        .filter(|(l, selected)| **selected && l.group.is_none())
+        .map(|(l, _)| l.id.as_str())
+        .collect()
 }
 
 /// The listed ids, each a layer of the score and listed once.
@@ -196,13 +221,7 @@ fn single(file: &Path, out: &Path, req: &Request, transport: bool) -> Result<Val
         return Ok(position);
     }
     let (_, total) = grid(&project);
-    let layers: Vec<&str> = project
-        .layers
-        .iter()
-        .zip(&plan.selection)
-        .filter(|(_, selected)| **selected)
-        .map(|(l, _)| l.id.as_str())
-        .collect();
+    let layers = summed(&project, &plan.selection);
     let frames = plan.frames.len();
     Ok(json!({
         "ok": true,
@@ -359,7 +378,7 @@ fn write_pair(path: &Path, halves: &mut [Half], reports: &mut [Value]) -> Result
     let out = store::Output::lock(path)?;
     out.fresh()?;
     let stage = tempfile::Builder::new()
-        .prefix(".phyzome-stage-")
+        .prefix(store::STAGE)
         .tempdir_in(&out.parent)
         .map_err(|e| e.to_string())?;
     let frames = halves[0].plan.frames.len().max(halves[1].plan.frames.len());
@@ -461,14 +480,7 @@ fn level(r: &Reading) -> Value {
 
 fn half_json(h: &Half, after: &Reading, wav_start: usize) -> Value {
     let (_, total) = grid(&h.project);
-    let layers: Vec<&str> = h
-        .project
-        .layers
-        .iter()
-        .zip(&h.plan.selection)
-        .filter(|(_, selected)| **selected)
-        .map(|(l, _)| l.id.as_str())
-        .collect();
+    let layers = summed(&h.project, &h.plan.selection);
     let frames = h.plan.frames.len();
     json!({
         "version": h.name,

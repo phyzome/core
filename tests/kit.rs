@@ -31,6 +31,7 @@ fn layer(voice: &str, key: u8) -> Layer {
         resonators: None,
         resonator_key: None,
         continuous: None,
+        group: None,
         id: "solo".into(),
         voice: voice.into(),
         gain: 0.1,

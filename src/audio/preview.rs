@@ -162,6 +162,12 @@ impl Request {
                 return Err("edit frame outside capture".into());
             }
         }
+        if let Some(group) = &layer.group {
+            return Err(format!(
+                "preview cannot play {} inside its group {group}; clear_group first, or audition the group",
+                layer.id
+            ));
+        }
         if !matches!(layer.voice.as_str(), "velvet" | "round" | "poly" | "audio")
             || layer.mute
             || (layer.gain == 0. && !Cursor::new(layer, beat).active(Param::Gain))
@@ -188,8 +194,8 @@ impl Request {
                         .sum::<f64>()
             })
             .sum();
-        if work > 2400. {
-            return Err("preview preparation exceeds 2400 estimated voice-seconds".into());
+        if work > 14400. {
+            return Err("preview preparation exceeds 14400 estimated voice-seconds".into());
         }
         if layer.voice == "audio" {
             if !layer.clips.iter().any(|c| {
