@@ -10,6 +10,7 @@ pub(crate) const MAX_ROLL: usize = 64;
 pub(crate) const MAX_POINTS: usize = 256;
 pub(crate) const MAX_LINES: usize = 256;
 pub(crate) const MAX_STEPS: f64 = 256.;
+const MAX_LINE: usize = 1024;
 pub(crate) const NAME_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_]{0,15}$";
 pub(crate) const LINE_PATTERN: &str = "^[-A-Za-z0-9_/.*^<> +]{1,1024}$";
 /// A tape stop ends here: the slowest a clip can play.
@@ -207,7 +208,7 @@ impl Chop {
             *self
                 .names
                 .get(name)
-                .ok_or(format!("{name:?} is neither a slice number nor in names"))?
+                .ok_or(format!("{name:?} is neither a slice number nor in names; marks such as r come after a length, as in 0/1r"))?
         };
         if !(self.from..self.to).contains(&at) {
             return Err(format!(
@@ -233,7 +234,7 @@ impl Chop {
             range("speed", speed, STOPPED, 16.)?;
         }
         if let Some(bar) = self.bar {
-            range("bar", bar, f64::MIN_POSITIVE, MAX_STEPS)?;
+            range("bar", bar, 1. / 64., MAX_STEPS)?;
         }
         if self.at.as_ref().is_some_and(|at| at.len() > MAX_POINTS) || self.names.len() > MAX_POINTS
         {
@@ -272,7 +273,10 @@ pub(crate) fn apply(project: &mut Project, chop: Chop) -> Result<(), String> {
     let mut steps = 0.;
     for (i, line) in chop.pattern.iter().enumerate() {
         let start = steps;
-        for (j, text) in line.split_whitespace().enumerate() {
+        if line.len() > MAX_LINE {
+            return Err(format!("pattern[{i}] is longer than {MAX_LINE} characters"));
+        }
+        for (j, text) in line.split(' ').filter(|t| !t.is_empty()).enumerate() {
             let place = |e: String| format!("pattern[{i}] token {j} ({text}): {e}");
             let token = token(text).map_err(place)?;
             let here = chop.beat + steps * chop.step;

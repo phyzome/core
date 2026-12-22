@@ -1153,7 +1153,8 @@ fn pattern_def() -> Value {
 }
 
 fn chop_def() -> Value {
-    use chop::{BPM, LINE_PATTERN, MAX_LINES, MAX_POINTS, MAX_STEPS, NAME_PATTERN, defaults as d};
+    use crate::model::BPM;
+    use chop::{LINE_PATTERN, MAX_LINES, MAX_POINTS, MAX_STEPS, NAME_PATTERN, defaults as d};
     let d = d();
     let hash = || json!({"type": "string", "pattern": "^[0-9a-f]{64}$"});
     let seconds = || num(0., 600.);
@@ -1204,7 +1205,7 @@ fn chop_def() -> Value {
             (
                 "bar",
                 cross(
-                    with(above(0.), "maximum", MAX_STEPS),
+                    num(1. / 64., MAX_STEPS),
                     "every line fills exactly this many steps",
                 ),
             ),
