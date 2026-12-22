@@ -65,14 +65,16 @@ pub(crate) fn all() -> Map<String, Value> {
         json!([{"seconds": 19.2, "markers": [{"id": "top", "at": 0, "land": "note"}], "tolerance_ms": 10,
                 "subdivision": 1, "beats_per_bar": 4, "land": "grid", "fade_seconds": 1,
                 "target_lufs": -24, "ceiling_dbfs": -1, "ceiling_dbtp": -1, "limiter": false},
-                {"seconds": 2, "gain": 0.5}]),
+                {"seconds": 2, "gain": 0.5},
+                {"seconds": 2, "loudest": true}]),
     );
     m.insert(
         "deliver".into(),
         json!([{"seconds": 19.2, "markers": [{"id": "top", "at": 0}], "tolerance_ms": 10, "subdivision": 1,
                 "beats_per_bar": 4, "land": "grid", "fade_seconds": 1, "target_lufs": -30, "ceiling_dbfs": -1,
                 "ceiling_dbtp": -1, "limiter": true, "overwrite": false},
-                {"seconds": 2, "gain": 0.5}]),
+                {"seconds": 2, "gain": 0.5},
+                {"seconds": 2, "target_lufs": -14, "loudest": true}]),
     );
     m.insert(
         "cues".into(),

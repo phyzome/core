@@ -31,8 +31,9 @@ The [30-second recipe in COMMANDS.md](../COMMANDS.md#deliver-30-seconds-that-hit
 | `fade_seconds` | Length of the closing fade when the delivery ends before the print; 0 is a hard cut. Must not exceed `seconds` | 1, or the whole file if it is shorter | `fit FILE JSON`, `deliver` |
 | `target_lufs` | Integrated loudness to reach with one constant gain, −70 to 0 | none: no gain | `fit FILE JSON`, `deliver` |
 | `gain` | Positive linear factor; mutually exclusive with `target_lufs` | 1 (unity) | `fit FILE JSON`, `deliver` |
+| `loudest` | As loud as both ceilings allow by one constant gain, without a target or instead of refusing one; excludes `gain` | `false` | `fit FILE JSON`, `deliver` |
 | `ceiling_dbtp` | True-peak ceiling, −60 to 0 dBTP | −1, including at unity | `fit FILE JSON`, `deliver` |
-| `ceiling_dbfs` | Sample peak ceiling, −60 to 0 dBFS | −1 when `target_lufs` is given; otherwise none | `fit FILE JSON`, `deliver` |
+| `ceiling_dbfs` | Sample peak ceiling, −60 to 0 dBFS | −1 when `target_lufs` is given or `loudest` is true; otherwise none | `fit FILE JSON`, `deliver` |
 | `limiter` | Opt in to linked limiting before PCM conversion | `false` | `fit FILE JSON`, `deliver` |
 | `overwrite` | Allow replacing an unverified regular file | `false` | `deliver` only |
 
@@ -158,9 +159,11 @@ The default fade is 1 s. Every delivery's `ending` carries `print_tail_audible`,
 
 **Loudness and gain.** Metering follows the ending. With neither field, gain is unity. To keep the same multiplier after an edit, copy the exact positive linear `gain` from the first receipt instead of repeating `target_lufs`. To keep integrated loudness instead, repeat the target. The constant-gain search measures quantized candidates, aiming within 0.05 LU. A ceiling shortfall beyond that refuses. If the loudness gate causes jumps, the closest result within 0.5 LU can be used.
 
-**Ceilings.** True peak defaults to −1 dBTP, including at unity. The independent sample-peak ceiling defaults to −1 dBFS with a target, otherwise none. With `"limiter":true`, a peak refusal triggers linked stereo limiting of boosted floating-point samples before conversion to PCM, even at unity. A bounded search must reach the target within 0.05 LU or it still refuses. `gain_reduction_db` gives maximum attenuation and `limited_frames` counts affected frames. Both are zero on exact bypass.
+**Ceilings.** True peak defaults to −1 dBTP, including at unity. The independent sample-peak ceiling defaults to −1 dBFS with a target or `loudest`, otherwise none. With `"limiter":true`, a peak refusal triggers linked stereo limiting of boosted floating-point samples before conversion to PCM, even at unity. A bounded search must reach the target within 0.05 LU or it still refuses. `gain_reduction_db` gives maximum attenuation and `limited_frames` counts affected frames. Both are zero on exact bypass.
 
-No requested level is silently attenuated. Unattained targets and ceiling violations refuse rather than clip.
+**The loudest that fits.** `"loudest":true` applies the largest constant gain both ceilings allow, the one `max_target_lufs` is measured at, and reports the measured result in `integrated_lufs`. With `target_lufs` as well, a target that fits gives the same file as without `loudest`; one that does not is delivered at the loudest instead of being refused. With `"limiter":true` and a target, the limiter is tried first and the constant gain is the fallback; `limiter` with `loudest` and no target is refused. The response and the loudness check of `fit FILE JSON` add `target_met`: true, false, or null without a target. `"loudest":false` is the same as leaving it out. A file with no measurable loudness is still refused, and so is a target that the −70 LUFS gate makes unreachable below the loudest.
+
+No requested level is silently attenuated. Unattained targets and ceiling violations refuse rather than clip, unless `loudest` asks otherwise.
 
 **Output.** Checks precede synthesis. `.NAME.wav.phyzome-delivery` binds the destination, file identity and digest. Repeating the command replaces an unchanged regular single-link output. Foreign files, including legacy deliveries without proof, require `"overwrite":true`. A foreign receipt blocks either mode. Never use the score, its audio directory, a link or a render tree. Use a trusted directory without concurrent modifications: the lock only coordinates PHYZOME writers. A level refusal leaves the prior WAV intact but may populate cache. Publication and receipt are separate writes: if saving the receipt fails after publication, inspect the new WAV; it may require explicit overwrite next time.
 
@@ -208,7 +211,7 @@ Use 1–255 ASCII bytes total. Separate nonempty names with `/`. Each name allow
 ## What it does not do
 
 - **No dither.** Converted words are rounded.
-- **No silent attenuation.** An unattained target is refused.
+- **No silent attenuation.** An unattained target is refused, or reported with `"target_met":false` under `loudest`.
 - **No automatic tempo changes.** `fit` checks a mapped score but never writes a map.
 - **No video processing or playback**, and no brief format. Markers are ids and times.
 - **No composing.** `fit` proves timing and loudness, not that the music suits its purpose. That still needs a person.

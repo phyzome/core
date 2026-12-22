@@ -95,7 +95,7 @@ change cue.json '[{"op":"insert","layer":"hit","note":{"beat":16,"len":1,"key":7
 
 ## 4. Deliver
 
-`deliver` writes the requested seconds with a closing fade. Choose `target_lufs`, reuse exact linear `gain`, or omit both for unity. The true-peak ceiling defaults to −1 dBTP; limiting is opt-in. Review retry JSON when offered. Verified unchanged deliveries can be replaced; keep the hidden receipt.
+`deliver` writes the requested seconds with a closing fade. Choose `target_lufs`, reuse `gain`, or omit both for unity. The true-peak ceiling defaults to −1 dBTP; limiting is opt-in. `"loudest":true` takes what fits. Review retry JSON when offered. Verified unchanged deliveries can be replaced; keep the hidden receipt.
 
 ```sh
 "$p" deliver cue.json cue.wav '{"seconds":30,"target_lufs":-20}'
