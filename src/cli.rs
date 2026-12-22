@@ -528,8 +528,15 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
         }
         ("take", [file, rest @ ..]) => take(Path::new(file), rest),
         ("render", [file, dir]) => {
-            let (meters, sources, replaced) = render::render(Path::new(file), Path::new(dir))?;
-            rendered(Path::new(file), Path::new(dir), meters, sources, replaced).map(Some)
+            let (meters, sources, replaced, project) =
+                render::render(Path::new(file), Path::new(dir))?;
+            Ok(Some(rendered(
+                &project,
+                Path::new(dir),
+                meters,
+                sources,
+                replaced,
+            )))
         }
         ("cache", [action]) if action == "status" || action == "clear" => {
             crate::audio::cache_command(action).map(Some)
@@ -555,16 +562,15 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
 /// `render`'s response: every file written, the length and the trim, so
 /// nobody has to guess a path or re-read the export.
 fn rendered(
-    file: &Path,
+    project: &model::Project,
     dir: &Path,
     meters: Value,
     sources: Value,
     replaced: bool,
-) -> Result<Value, String> {
-    let project = store::load(file)?;
-    let (_, frames) = crate::audio::grid(&project);
+) -> Value {
+    let (_, frames) = crate::audio::grid(project);
     let path = |name: &str| dir.join(name).display().to_string();
-    Ok(json!({
+    json!({
         "dir": dir.display().to_string(), "replaced": replaced,
         "mix": path("mix.wav"), "midi": path("song.mid"),
         "stems": project.layers.iter().filter(|l| l.group.is_none()).map(|l| json!({
@@ -573,13 +579,13 @@ fn rendered(
             "peak_dbfs": meters["stem_peak_dbfs"][&l.id],
         })).collect::<Vec<_>>(),
         "format": "WAV, 48000 Hz, stereo, 24-bit PCM; every file the same length",
-        "frames": frames, "seconds": frames as f64 / 48_000., "tail_seconds": crate::audio::tail_seconds(&project),
+        "frames": frames, "seconds": frames as f64 / 48_000., "tail_seconds": crate::audio::tail_seconds(project),
         "common_trim_db": meters["common_trim_db"], "tail_risk": meters["tail_risk"],
         // With a common trim: which stems (and how high the mix) set it.
         "loudest_before_trim": meters["loudest_before_trim"],
         "mix_peak_before_trim_dbfs": meters["mix_peak_before_trim_dbfs"],
         "synthesized": sources["synthesized"], "reused": sources["reused"], "silent": sources["silent"],
-    }))
+    })
 }
 
 /// `params` filtered to one voice: `controls`, `params` and

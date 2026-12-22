@@ -7,10 +7,11 @@ use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 mod delivery;
@@ -46,6 +47,10 @@ pub const MANIFEST: &str = ".phyzome-export";
 const UNDO: &str = ".phyzome-undo";
 const REDO: &str = ".phyzome-redo";
 const TAKES: &str = ".phyzome-takes";
+
+fn busy(e: TryLockError) -> String {
+    format!("cannot lock output parent: {e}")
+}
 
 pub fn exists(path: &Path) -> Result<bool, String> {
     match path.symlink_metadata() {
@@ -138,6 +143,13 @@ fn snapshot_refuses_size_changes_after_metadata() {
     assert_eq!(read_snapshot(&b"ab"[..], 2).unwrap(), b"ab");
 }
 
+/// How long `render` waits for a busy writer before it gives up publishing.
+/// Long, because giving up throws away a finished synthesis, and a writer
+/// copying a large export to a drive without rename holds the lock for long.
+const LOCK_WAIT: Duration = Duration::from_secs(60);
+/// What a command's private staging folder beside its output is named.
+pub(crate) const STAGE: &str = ".phyzome-stage-";
+
 /// Hold the lock until after sync. Rebuild the path without trailing slashes
 /// so they cannot turn a final symlink into a followed directory.
 pub struct Output {
@@ -148,6 +160,68 @@ pub struct Output {
 
 impl Output {
     pub fn lock(path: &Path) -> Result<Self, String> {
+        let out = Self::pin(path)?;
+        out.dir.try_lock().map_err(busy)?;
+        out.refuse_inside()?;
+        Ok(out)
+    }
+
+    /// Everything `lock` does except the lock, for a command that works long
+    /// before it publishes. It must call `wait` before it writes `path`.
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        let out = Self::pin(path)?;
+        // A replacing command must not swap itself into another one's stage.
+        // Any spelling: some volumes ignore case.
+        let name = out.path.file_name().unwrap().as_encoded_bytes();
+        if name
+            .get(..STAGE.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(STAGE.as_bytes()))
+        {
+            return Err("unsafe or reserved output path".into());
+        }
+        out.refuse_inside()?;
+        Ok(out)
+    }
+
+    /// Lock an opened parent, waiting a short while for a busy writer, then
+    /// repeat the checks that could have changed in the meantime.
+    pub(crate) fn wait(&self) -> Result<(), String> {
+        self.wait_for(LOCK_WAIT)
+    }
+
+    fn wait_for(&self, limit: Duration) -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            match self.dir.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if start.elapsed() < limit => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(busy(e)),
+            }
+        }
+        // The lock is on the folder first opened; it guards nothing if the
+        // path now names another one.
+        let same = |held: fs::Metadata, named: fs::Metadata| {
+            held.dev() == named.dev() && held.ino() == named.ino()
+        };
+        let held = self.dir.metadata().map_err(|e| e.to_string())?;
+        let named = self
+            .parent
+            .symlink_metadata()
+            .map_err(|e| format!("output parent: {e}"))?;
+        if !same(held, named) {
+            return Err("output parent changed during the command".into());
+        }
+        self.refuse_inside()
+    }
+
+    /// Let other writers in again before publication.
+    pub(crate) fn unlock(&self) -> Result<(), String> {
+        self.dir.unlock().map_err(|e| e.to_string())
+    }
+
+    fn pin(path: &Path) -> Result<Self, String> {
         let name = path
             .file_name()
             .ok_or("output needs a file or directory name")?;
@@ -176,25 +250,27 @@ impl Output {
             )
             .map_err(|e| format!("output parent: {e}"))?,
         );
-        dir.try_lock()
-            .map_err(|e| format!("cannot lock output parent: {e}"))?;
-        // A take never changes, so nothing writes beside one, at any depth.
-        if parent.ancestors().any(|a| {
-            a.file_name()
-                .is_some_and(|n| n.as_encoded_bytes().ends_with(TAKES.as_bytes()))
-        }) {
-            return Err("refusing to write inside a takes directory; takes are immutable".into());
-        }
-        for ancestor in parent.ancestors() {
-            if exists(&ancestor.join(MANIFEST))? {
-                return Err("refusing to write inside an export".into());
-            }
-        }
         Ok(Self {
             path: parent.join(name),
             parent,
             dir,
         })
+    }
+
+    fn refuse_inside(&self) -> Result<(), String> {
+        // A take never changes, so nothing writes beside one, at any depth.
+        if self.parent.ancestors().any(|a| {
+            a.file_name()
+                .is_some_and(|n| n.as_encoded_bytes().ends_with(TAKES.as_bytes()))
+        }) {
+            return Err("refusing to write inside a takes directory; takes are immutable".into());
+        }
+        for ancestor in self.parent.ancestors() {
+            if exists(&ancestor.join(MANIFEST))? {
+                return Err("refusing to write inside an export".into());
+            }
+        }
+        Ok(())
     }
 
     fn lock_file(path: &Path) -> Result<Self, String> {
@@ -405,6 +481,21 @@ fn reserve_fresh(
         ));
     }
     Ok(file)
+}
+
+#[test]
+fn a_lock_held_past_the_wait_is_reported_as_busy() {
+    let temp = tempfile::tempdir().unwrap();
+    let held = File::open(temp.path()).unwrap();
+    held.try_lock().unwrap();
+    let out = Output::open(&temp.path().join("out")).unwrap();
+    let limit = Duration::from_millis(50);
+    let start = Instant::now();
+    let error = out.wait_for(limit).unwrap_err();
+    assert!(error.starts_with("cannot lock output parent"), "{error}");
+    assert!(start.elapsed() >= limit);
+    held.unlock().unwrap();
+    out.wait_for(limit).unwrap();
 }
 
 #[cfg(test)]

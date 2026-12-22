@@ -374,7 +374,7 @@ fn write_pair(path: &Path, halves: &mut [Half], reports: &mut [Value]) -> Result
     let out = store::Output::lock(path)?;
     out.fresh()?;
     let stage = tempfile::Builder::new()
-        .prefix(".phyzome-stage-")
+        .prefix(store::STAGE)
         .tempdir_in(&out.parent)
         .map_err(|e| e.to_string())?;
     let frames = halves[0].plan.frames.len().max(halves[1].plan.frames.len());

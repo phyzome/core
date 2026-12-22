@@ -1,6 +1,6 @@
 use crate::{
     audio, midi,
-    model::{MAX_LAYERS, valid_id},
+    model::{MAX_LAYERS, Project, valid_id},
     store::{self, MANIFEST, Output},
 };
 use rustix::{
@@ -321,34 +321,46 @@ pub(crate) fn publish_fresh(
     out.sync()
 }
 
+fn refuse_working_dir(path: &Path) -> Result<(), String> {
+    if std::env::current_dir()
+        .map_err(|e| e.to_string())?
+        .starts_with(path)
+    {
+        return Err("refusing to replace working directory or ancestor".into());
+    }
+    Ok(())
+}
+
 /// Render to `path`. Returns the meter report, where each layer's audio came
-/// from (`synthesized`, `reused`, `silent`) and whether an earlier export was
-/// replaced; `cli` builds the response from them. The response is assembled
+/// from (`synthesized`, `reused`, `silent`), whether an earlier export was
+/// replaced and the project that was rendered; `cli` builds the response from
+/// them, never from the file, which may have changed since. The response is assembled
 /// there on purpose: building it here changed how the compiler laid out the
 /// synthesis code and slowed every render by about a tenth (measured).
 pub fn render(
     input: &Path,
     path: &Path,
-) -> Result<(serde_json::Value, serde_json::Value, bool), String> {
-    let out = Output::lock(path)?;
+) -> Result<(serde_json::Value, serde_json::Value, bool, Project), String> {
+    // Synthesis takes no lock, so renders into one folder run side by side;
+    // only publication below holds it.
+    let out = Output::open(path)?;
     let source = input.canonicalize().map_err(|e| e.to_string())?;
     if source.starts_with(&out.path) {
         return Err("render destination overlaps project".into());
     }
     let project = store::load(input)?;
-    if std::env::current_dir()
-        .map_err(|e| e.to_string())?
-        .starts_with(&out.path)
-    {
-        return Err("refusing to replace working directory or ancestor".into());
-    }
+    refuse_working_dir(&out.path)?;
     let mut cache = audio::Stems::open(&[&source, &out.path])?;
-    let replace = store::exists(&out.path)?;
-    if replace {
-        verify(&out.path)?;
+    if store::exists(&out.path)? && verify(&out.path).is_err() {
+        // Another render may have been publishing: look again between writers.
+        out.wait()?;
+        if store::exists(&out.path)? {
+            verify(&out.path)?;
+        }
+        out.unlock()?;
     }
     let stage = tempfile::Builder::new()
-        .prefix(".phyzome-stage-")
+        .prefix(store::STAGE)
         .tempdir_in(&out.parent)
         .map_err(|e| e.to_string())?;
     let dir = stage.path();
@@ -377,6 +389,9 @@ pub fn render(
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
     }
+    out.wait()?;
+    refuse_working_dir(&out.path)?;
+    let replace = store::exists(&out.path)?;
     if replace {
         // Recheck after synthesis. Linux swaps complete trees without a gap.
         let old = verify(&out.path)?;
@@ -441,7 +456,7 @@ pub fn render(
         .collect::<Vec<_>>()
         .into();
     meters["mix_peak_before_trim_dbfs"] = serde_json::json!(mix_peak);
-    Ok((meters, sources, replace))
+    Ok((meters, sources, replace, project))
 }
 
 #[cfg(test)]
