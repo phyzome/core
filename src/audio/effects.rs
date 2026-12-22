@@ -242,10 +242,13 @@ impl Finish {
     pub(super) fn tick(&mut self, frame: &mut Stereo, i: usize, layer: &Layer, controls: &Cursor) {
         let len = self.len;
         let amount = layer.space as f32;
-        let mut combined = *frame;
+        let mut combined = match controls.get(Dry) {
+            Some(dry) => frame.map(|x| x * dry),
+            None => *frame,
+        };
         if let Some(space) = &mut self.space {
             let wet = space.wet(0.5 * (frame[0] + frame[1]), amount);
-            combined = [frame[0] + amount * wet[0], frame[1] + amount * wet[1]];
+            combined = [combined[0] + amount * wet[0], combined[1] + amount * wet[1]];
         }
         self.sends.add(*frame, &mut combined, controls, i);
         if let Some(pass) = &mut self.pass {

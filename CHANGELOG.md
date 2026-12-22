@@ -11,9 +11,20 @@ Longer and fuller songs, breaks cut from a line of text, and parts that share th
 - **Chopping.** The edit op `chop` cuts any recording into slices and writes them as clips from lines such as `0/4 4/4r 8/4*8^ 12/4t`: reverses, rolls, pitch steps and tape stops, from an even grid, a list of times or names. See `phyzome guide chop`.
 - **Groups.** A layer with the voice `group` plays the layers put in it (`group`, `clear_group`), so they share its compressor, drive, filters, level and duck. A print holds the group's stem in place of theirs. See `phyzome guide groups`.
 - **Filters on any layer.** The lanes `low_pass_hz`, `high_pass_hz` and `pass_resonance`, recordings included. See `phyzome guide filter`.
-- **Longer songs.** Up to six minutes instead of two, 32 layers instead of 16, 2,048 clips in a layer instead of 256 and 4,096 in a score. A print of more than 3 GiB is refused before any work. The limit of 8,192 notes in a score stays.
+- **Longer songs.** Up to six minutes instead of two, 32 layers instead of 16, 2,048 clips in a layer instead of 256 and 4,096 in a score. A print of more than 3 GiB is refused before any work. 16,384 notes and 16,384 lane points instead of 8,192 of each. 1 GiB of converted recordings instead of 512 MiB.
+- **Near and far.** The lanes `dry`, `delay_level` and `room_level` set the direct sound and what the sends bring back, so a part can stand far away and a thrown echo can be loud. See `phyzome guide space`.
+- **Swing and loose timing.** The edit op `groove` moves notes already written: `swing` for eighths or sixteenths, `late_ms` to lay back or push, `spread_ms` for a small seeded looseness. It writes ordinary notes. See `phyzome guide rhythm`.
+- **Repeated keys.** `"cut":true` in `notes` and `pattern` ends an earlier note where a new one takes its key, instead of refusing.
+- **Fixed sends and inserts.** `set` takes `room_send`, `eq_db` and every other lane control that had no field, and keeps it as a lane with one point.
+- **Velocity ramps.** `delta_to` in the `velocity` op goes evenly from one amount to another, for a roll that grows or a long crescendo.
 - **Loudest delivery.** `deliver` takes `loudest` for the highest level that fits under the ceilings, without a target or instead of refusing one.
 - **Shorter schema.** `schema edit` prints an index of under 6 KB instead of the whole 157 KB document, which is now `schema edit full`. `schema edit OP` still gives one operation.
+
+### Fixed
+
+- `limited_frames` counts the frames the limiter turned down. It could report the whole file when only a last constant trim, now told apart as `limiter_trim_db`, had touched the rest. The audio was right.
+- Recordings over the total a project can hold are refused as that, not as a broken file.
+- An LFO on a noise bed without notes, which has no effect, now gives a warning.
 
 ### Good to know
 

@@ -133,10 +133,13 @@ fn strict_pattern_wire_shape_and_project_budget() {
         ],
         false,
     );
-    let dense = json!({"op":"pattern","pattern":{
-        "layer":"lead","start":0,"end":8192./480.,"step":1./480.,"key":0,"gate":1}});
-    let e = cli(dir, &["edit", "take.json", &dense.to_string()], false);
-    assert!(e.to_string().contains("8192"), "{e}");
+    let dense = |key: u8| {
+        json!({"op":"pattern","pattern":{
+        "layer":"lead","start":0,"end":8192./480.,"step":1./480.,"key":key,"gate":1}})
+    };
+    let twice = json!([dense(0), dense(1)]);
+    let e = cli(dir, &["edit", "take.json", &twice.to_string()], false);
+    assert!(e.to_string().contains("16384"), "{e}");
     assert_eq!(fs::read(dir.join("take.json")).unwrap(), original);
     assert!(!dir.join(".take.json.phyzome-undo").exists());
 }

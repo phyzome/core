@@ -65,7 +65,7 @@ pub(crate) const DRUM_LIMITS: &Limits = &[
 ];
 pub(crate) const TITLE_BYTES: usize = 256;
 /// Per project, across all layers.
-pub(crate) const MAX_NOTES: usize = 8192;
+pub(crate) const MAX_NOTES: usize = 16384;
 pub(crate) const MAX_AUTOMATION: usize = 8192;
 /// Summed note gates, in seconds.
 pub(crate) const MAX_HELD_SECONDS: f64 = 10800.;

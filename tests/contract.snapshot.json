@@ -598,6 +598,7 @@
         "integrated_lufs": "number",
         "limited_frames": "number",
         "limiter": "boolean",
+        "limiter_trim_db": "number",
         "markers": {
           "[]": "empty"
         },
@@ -655,6 +656,7 @@
         "integrated_lufs": "number",
         "limited_frames": "number",
         "limiter": "boolean",
+        "limiter_trim_db": "number",
         "markers": {
           "[]": "empty"
         },
@@ -713,6 +715,7 @@
         "integrated_lufs": "number",
         "limited_frames": "number",
         "limiter": "boolean",
+        "limiter_trim_db": "number",
         "markers": {
           "[]": {
             "at": "number",
@@ -1349,6 +1352,7 @@
             },
             "limited_frames?": "number",
             "limiter?": "boolean",
+            "limiter_trim_db?": "number",
             "loudest_layers?": {
               "[]": {
                 "layer": "string",

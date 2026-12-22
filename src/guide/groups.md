@@ -18,13 +18,14 @@ Add it with `add_layer`, then name its layers with `group`, as in the drum bus b
 ```sh
 phyzome edit song.json '{"op":"add_layer","id":"drums","voice":"group"}'
 phyzome edit song.json '{"op":"group","layers":["kick","hat"],"group":"drums"}'
-phyzome edit song.json '{"op":"lane","layer":"drums","lane":{"param":"comp_mix","points":[{"beat":0,"value":0.6}]}}'
-phyzome edit song.json '{"op":"lane","layer":"drums","lane":{"param":"color","points":[{"beat":0,"value":0.3}]}}'
+phyzome edit song.json '{"op":"set","layer":"drums","values":{"comp_mix":0.6,"color":0.3}}'
 ```
 
 - Glue: `group: comp_mix 0.4–0.7`, `ratio 2–4`. A slower attack (`comp_attack_ms 10–30`) lets the hits through before the compressor closes; a release near `comp_release_ms 60–150` breathes with the beat.
 - Dirt: `group: color 0.2–0.5`, then a little `hard_clip` if it should bite. Lower `gain` to compare at the same loudness.
 - Take the same effects off the layers first, or they are squeezed twice.
+- One room: `room_send` or `space` on the group puts all its layers in the same place, and a layer's own echo runs into it. `dry` keeps the group further back (`phyzome guide space`).
+- An amp: `hard_clip` or `fold` on the layers, then `low_pass_hz` on the group, which comes after them, as a speaker would.
 - A whole kit that fades, ducks or closes a filter needs one lane on the group, not one on each layer.
 
 ## Limits

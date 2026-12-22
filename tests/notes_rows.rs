@@ -240,7 +240,7 @@ fn rows_count_is_bounded() {
     );
 }
 
-/// Rule 4: the project's 8192-note limit, checked after chords expand,
+/// Rule 4: the project's 16384-note limit, checked after chords expand,
 /// naming the layer it would overflow; and that it leaves the file
 /// untouched.
 #[test]
@@ -256,18 +256,18 @@ fn chord_expansion_is_checked_against_the_project_note_limit() {
         ])
     };
     let rows: Vec<Value> = (0..1024)
-        .map(|i| row(i, if i == 1023 { 9 } else { 8 }))
+        .map(|i| row(i, if i == 1023 { 17 } else { 16 }))
         .collect();
     let before = fs::read(dir.join("p")).unwrap();
     let error = reject_both(
         dir,
         &json!({"op":"notes","layer":"pad","rows":rows}).to_string(),
     );
-    assert!(error.contains("maximum 8192 notes"), "{error}");
+    assert!(error.contains("maximum 16384 notes"), "{error}");
     assert!(error.contains("layers[0] (pad)"), "{error}");
     assert_eq!(fs::read(dir.join("p")).unwrap(), before);
 
-    let rows_ok: Vec<Value> = (0..1024).map(|i| row(i, 8)).collect();
+    let rows_ok: Vec<Value> = (0..1024).map(|i| row(i, 16)).collect();
     cli(
         dir,
         &[

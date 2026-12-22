@@ -1,8 +1,8 @@
 # Rhythm
 
-Writing pulses, drum parts and broken chords with the `pattern` op, and shaping a groove with velocity and rests.
+Writing pulses, drum parts and broken chords with the `pattern` op, and shaping a groove with velocity, swing and rests.
 
-`pattern` writes ordinary notes on one layer, once. It does not keep running, does not change the sound, and leaves existing notes in place. Keep the op if you want to make another take.
+`pattern` writes ordinary notes on one layer, once. It does not keep running, and leaves existing notes in place; with `cut` they end where a new note takes their key.
 
 ## One clock, one source
 
@@ -27,7 +27,7 @@ A beat is a quarter note. `step` of one beat is quarters, half a beat eighths, a
 
 ## Length, feel and variation
 
-- `gate` is the fraction of a step each note lasts, above zero up to one; a shorter gate ends each note sooner (on drums, it also cuts the hit short).
+- `gate` is the fraction of a step each note lasts, above zero up to one; a shorter gate ends each note sooner.
 - `vel` and `accent` set the two velocity levels. Velocity mostly sets level, and on every voice it also adds a little brightness.
 - `vary` adds a small, seeded random change to each normal hit's velocity; `omit` drops normal hits with a probability, keeping the pitch order going. Both use `seed`, so the result is the same every time.
 - `phase` `reset` starts the pattern at `start`; `continue` keeps it aligned to beat zero, as if it had always been running.
@@ -36,10 +36,20 @@ For chords, `order` is `played`, `up`, `down`, `up_down`, `down_up`, or a list o
 
 ## Shaping an existing part
 
-- The `velocity` op adds to the velocity of the notes that start in a beat range: `{"op":"velocity","layer":"hat","start":8,"end":16,"delta":-10}`.
+- The `velocity` op adds to the velocity of the notes that start in a beat range: `{"op":"velocity","layer":"hat","start":8,"end":16,"delta":-10}`. With `delta_to` the amount goes evenly from `delta` to it, for a growing roll or a crescendo.
 - Change one note with `modify`, which replaces note `index` with a whole note: `{"op":"modify","layer":"lead","index":1,"note":{"beat":10,"len":1,"key":71,"vel":84}}`. Indexes are array positions, as `phyzome inspect FILE` prints them.
 - Remove single hits with `remove` (highest index first, since later indexes shift down).
 - Leaving something out is also a move: a bar without hats, a kick that skips a beat before a change.
+
+## Swing and loose timing
+
+`groove` moves notes already written. Do it last and once: a second pass moves them again.
+
+`{"op":"groove","layer":"hat","start":8,"end":16,"swing":0.62,"late_ms":8,"spread_ms":4,"seed":3}`
+
+- `swing` places the second of two eighths: one half is straight, two thirds a triplet. For sixteenths, `step` is a quarter of a beat.
+- `late_ms` lays a part back; below zero it pushes.
+- `spread_ms` loosens each note a little, by `seed`.
 
 ## Drums and bass together
 

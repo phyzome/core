@@ -42,7 +42,7 @@ fn catalog_matches_all_wire_names_ranges_and_voice_rules() {
     assert_eq!(catalog["version"], env!("CARGO_PKG_VERSION"));
     let rows = catalog["params"].as_array().unwrap();
     assert_eq!(rows.len(), Param::ALL.len());
-    assert_eq!(rows.len(), 53);
+    assert_eq!(rows.len(), 56);
     for (param, min, max, unit, scale, default) in [
         (Param::PitchSemitones, -12., 12., "semitones", "linear", 0.),
         (Param::ModRatio, 0.25, 16., "ratio", "log", 2.),
@@ -298,12 +298,12 @@ fn native_midi_preserves_fractional_knots_and_large_metadata() {
     p.layers[0] = layer;
     assert!(p.validate().unwrap_err().contains("1024"));
     p.layers[0].lanes[0].points.pop();
-    for i in 1..8 {
+    for i in 1..16 {
         let mut l = p.layers[0].clone();
         l.id = format!("chime{i}");
         p.layers.push(l);
     }
-    assert!(p.validate().unwrap_err().contains("8192"));
+    assert!(p.validate().unwrap_err().contains("16384"));
 }
 
 #[test]

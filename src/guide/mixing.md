@@ -10,7 +10,7 @@ The mix sums all stems; limiting is for delivery only.
 2. The inserts, all off by default: `high_pass_hz` and `low_pass_hz` (`phyzome guide filter`), EQ (`eq_db`, `eq_hz`, `eq_q`), then a compressor (`comp_mix`, `threshold_db`, `ratio`, `comp_attack_ms`, `comp_release_ms`, `makeup_db`), then saturation (`color`), `crush`, `fold` and `hard_clip`.
 3. `width` and `bass_mono_hz`, `pan`, `gain`, then the end fade.
 
-`gain`, `pan`, `width`, `bass_mono_hz`, `tone` and `space` are layer fields you `set`. The inserts and sends are lane controls: give each a point for fixed values: `{"op":"lane","layer":"pad","lane":{"param":"eq_db","points":[{"beat":0,"value":-3}]}}`.
+`gain`, `pan`, `width`, `bass_mono_hz`, `tone` and `space` are layer fields you `set`. So are the inserts and sends, kept as a lane with one point: `{"op":"set","layer":"pad","param":"eq_db","value":-3}`.
 
 ## Levels
 

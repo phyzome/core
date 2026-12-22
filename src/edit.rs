@@ -245,6 +245,8 @@ pub(crate) enum Edit {
     Notes {
         layer: String,
         rows: Vec<Value>,
+        #[serde(default)]
+        cut: bool,
     },
     Modify {
         layer: String,
@@ -292,6 +294,8 @@ pub(crate) enum Edit {
         start: f64,
         end: f64,
         delta: i8,
+        #[serde(default, deserialize_with = "model::present")]
+        delta_to: Option<i8>,
     },
     Tempo {
         bpm: f64,
@@ -335,6 +339,7 @@ pub(crate) enum Edit {
         #[serde(deserialize_with = "object")]
         chop: crate::chop::Chop,
     },
+    Groove(crate::groove::Groove),
     /// A new, empty layer at the end, set up exactly as `new` sets one up.
     AddLayer(crate::new::LayerSpec),
     RemoveLayer {
@@ -378,6 +383,7 @@ impl Edit {
             Self::ResetPreferences {} => "reset_preferences",
             Self::Pattern { .. } => "pattern",
             Self::Chop { .. } => "chop",
+            Self::Groove(_) => "groove",
             Self::AddLayer(_) => "add_layer",
             Self::Clip { .. } => "clip",
             Self::Duck { .. } => "duck",
@@ -538,6 +544,7 @@ pub(crate) fn layer_ids(project: &Project) -> String {
 }
 
 /// The params `set` takes, by group: what each `set` error lists.
+/// `Param::lane_only` holds the rest.
 pub(crate) const SET_LAYER: [&str; 9] = [
     "gain",
     "gain_db",
@@ -860,6 +867,47 @@ fn apply_param(
         "body" => drum?.body = number()?,
         "sweep_semitones" => drum?.sweep_semitones = number()?,
         "sweep_ms" => drum?.sweep_ms = number()?,
+        _ if let Some(lane) = Param::lane_only(param) => {
+            let spec = lane.spec();
+            if !spec.voices.contains(&voice.as_str()) {
+                return Err(format!(
+                    "{voice_prefix}{shown} needs one of {}; this layer's voice is {voice}",
+                    spec.voices.join(", ")
+                ));
+            }
+            let value = number()?;
+            model::range(param, value, spec.min, spec.max)?;
+            if let Some(g) = layer
+                .gestures
+                .iter()
+                .find(|g| g.links.iter().any(|l| l.param == lane))
+            {
+                return Err(format!(
+                    "{voice_prefix}{shown} is moved by gesture {}; change that gesture, or remove it first",
+                    g.id
+                ));
+            }
+            let point = crate::control::Point {
+                beat: 0.,
+                value,
+                curve: Default::default(),
+                c1: None,
+                c2: None,
+            };
+            match layer.lanes.iter_mut().find(|l| l.param == lane) {
+                Some(l) if l.points.len() > 1 => {
+                    return Err(format!(
+                        "{voice_prefix}{shown} moves in a lane of {} points; replace it with the lane op, or remove_lane first",
+                        l.points.len()
+                    ));
+                }
+                Some(l) => l.points = vec![point],
+                None => layer.lanes.push(Lane {
+                    param: lane,
+                    points: vec![point],
+                }),
+            }
+        }
         _ => {
             // A note's fields are not layer settings: point at
             // the op that changes them.
@@ -874,7 +922,7 @@ fn apply_param(
             };
             if in_values {
                 return Err(format!(
-                    "unknown parameter: {}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
+                    "unknown parameter: {}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick), or a send, insert or other name under set.lane in `phyzome params`{hint}",
                     shown_or_empty(param),
                     VALUES_LAYER.join(", "),
                     SET_SYNTH.join(", "),
@@ -882,7 +930,7 @@ fn apply_param(
                 ));
             }
             return Err(format!(
-                "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
+                "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick), or a send, insert or other name under set.lane in `phyzome params`{hint}",
                 SET_LAYER.join(", "),
                 SET_SYNTH.join(", "),
                 SET_DRUM.join(", ")
@@ -993,6 +1041,23 @@ fn apply_values(layer: &mut Layer, input: ValuesInput, here: Option<&str>) -> Re
     Ok(())
 }
 
+/// Ends each note where the next on its key starts, if it would still sound.
+/// Two that start together stay an overlap, for the caller to refuse.
+pub(crate) fn cut_earlier(mut notes: Vec<&mut Note>) {
+    notes.sort_by_key(|n| (n.key, model::tick(n.beat)));
+    for i in 1..notes.len() {
+        let (key, beat) = (notes[i].key, notes[i].beat);
+        let old = &mut *notes[i - 1];
+        let before = model::tick(old.beat) < model::tick(beat);
+        if old.key == key && before && old.beat + old.len > beat + 1e-12 {
+            old.len = beat - old.beat;
+            while old.beat + old.len > beat {
+                old.len = old.len.next_down();
+            }
+        }
+    }
+}
+
 /// Most rows one `notes` op accepts.
 pub(crate) const MAX_NOTE_ROWS: usize = 1024;
 
@@ -1062,7 +1127,7 @@ fn located_vel(label: &str, v: &Value) -> Result<u8, String> {
 /// invalid row, including the last, leaves the layer untouched; every
 /// problem names the row (and, in a chord, the key) it came from, the
 /// other side of an overlap named `notes[N]` if it already existed.
-fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>) -> Result<(), String> {
+fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>, cut: bool) -> Result<(), String> {
     if !(1..=MAX_NOTE_ROWS).contains(&rows.len()) {
         return Err(format!(
             "rows: expected 1..={MAX_NOTE_ROWS} rows, got {}",
@@ -1130,6 +1195,10 @@ fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>) -> Result<(), St
             }
             new.push((loc, note));
         }
+    }
+    if cut {
+        let added = new.iter_mut().map(|(_, note)| note);
+        cut_earlier(layer.notes.iter_mut().chain(added).collect());
     }
     // Overlap, against the layer's existing notes and against each other;
     // the other side of an overlap is named `notes[N]` if it already
@@ -1289,9 +1358,9 @@ impl Edit {
                 }
             }
             Self::Insert { layer, note } => target(project, &layer)?.notes.push(note),
-            Self::Notes { layer, rows } => {
+            Self::Notes { layer, rows, cut } => {
                 let beats = project.beats;
-                apply_notes(target(project, &layer)?, beats, rows)?;
+                apply_notes(target(project, &layer)?, beats, rows, cut)?;
             }
             Self::Modify { layer, index, note } => {
                 let layer = target(project, &layer)?;
@@ -1366,6 +1435,7 @@ impl Edit {
                 start,
                 end,
                 delta,
+                delta_to,
             } => {
                 if !(0. <= start && start < end && end <= project.beats) {
                     return Err(format!(
@@ -1377,6 +1447,9 @@ impl Edit {
                 for (i, note) in target(project, &layer)?.notes.iter_mut().enumerate() {
                     if (start..end).contains(&note.beat) {
                         found = true;
+                        let (a, b) = (f64::from(delta), f64::from(delta_to.unwrap_or(delta)));
+                        let delta =
+                            (a + (b - a) * (note.beat - start) / (end - start)).round() as i8;
                         note.vel = note.vel.checked_add_signed(delta).ok_or_else(|| {
                             format!(
                                 "delta: velocity outside 1..=127: notes[{i}] has vel {} and delta is {delta}",
@@ -1445,6 +1518,7 @@ impl Edit {
             Self::ResetPreferences {} => project.memory.get_or_insert_default().preferences = None,
             Self::Pattern { pattern } => crate::pattern::apply(project, pattern)?,
             Self::Chop { chop } => crate::chop::apply(project, chop)?,
+            Self::Groove(groove) => crate::groove::apply(project, groove)?,
             Self::AddLayer(spec) => {
                 unlocked(project, "add a layer", "requires the same layers")?;
                 if let Some(i) = project.layers.iter().position(|l| l.id == spec.id) {

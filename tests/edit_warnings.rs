@@ -500,3 +500,59 @@ fn automation_can_still_use_the_fixed_pan_or_lfo_clock() {
         assert!(before != stem(dir, "after", "probe"), "{param}");
     }
 }
+
+#[test]
+fn an_lfo_on_a_bed_without_notes_warns() {
+    for notes in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        score(dir, AIR, "poly", notes);
+        let bed = json!({"op":"continuous","layer":AIR,"settings":{"color":"pink","seed":1}});
+        cli(dir, &["edit", "p", &bed.to_string()], true);
+        let baseline = stem(dir, "before", AIR);
+        for (i, op) in [
+            set(AIR, "lfo_depth", 0.8),
+            set(AIR, "lfo2_depth", 0.8),
+            lane(AIR, "lfo_depth", 0.5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let param = ["lfo_depth", "lfo2_depth", "lfo_depth"][i];
+            let warning = Warning {
+                op: 0,
+                layer: AIR,
+                param,
+                reason: &["lfos move notes"],
+            };
+            let expected = if notes { vec![] } else { vec![warning] };
+            check(dir, op, true, &expected);
+            let same = stem(dir, &format!("after{i}"), AIR) == baseline;
+            assert_eq!(same, !notes, "{param}");
+        }
+        // Turning it off again is not worth a word.
+        check(dir, set(AIR, "lfo2_depth", 0.), true, &[]);
+    }
+}
+
+#[test]
+fn a_return_level_without_its_send_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    score(dir, KEYS, "poly", true);
+    for (level, send) in [("delay_level", "delay_send"), ("room_level", "room_send")] {
+        let warning = Warning {
+            op: 0,
+            layer: KEYS,
+            param: level,
+            reason: &[send],
+        };
+        check(dir, set(KEYS, level, 2.), true, &[warning]);
+        check(
+            dir,
+            json!([set(KEYS, level, 3.), set(KEYS, send, 0.5)]),
+            true,
+            &[],
+        );
+    }
+}

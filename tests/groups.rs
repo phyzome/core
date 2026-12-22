@@ -354,3 +354,82 @@ fn a_group_adds_no_tail_or_fade_to_recordings() {
         assert!((a - 2 * b).abs() <= 2, "{a} {b}");
     }
 }
+
+#[test]
+fn a_group_is_one_room_and_one_echo_for_its_layers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    setup(dir);
+    group(dir);
+    let flat = |id: &str| json!({"op":"set","layer":id,"values":{"pan":0,"space":0}});
+    edit(dir, json!([flat("kick"), flat("snare")]));
+    let print = |name: &str| {
+        cli(dir, &["render", "p", name], true);
+        words(&dir.join(name).join("stems/drums.wav"))
+    };
+    let plain = print("plain");
+    let start = fs::read(dir.join("p")).unwrap();
+    // The same room on each layer, and once on the group, are the same sound:
+    // the members play into one space.
+    for (name, sends) in [
+        ("room", json!({"room_send":0.8,"room_decay":2})),
+        (
+            "echo",
+            json!({"delay_send":0.8,"delay_ms":180,"delay_feedback":0.5}),
+        ),
+        ("space", json!({"space":0.6})),
+    ] {
+        let on = |id: &str| json!({"op":"set","layer":id,"values":sends});
+        fs::write(dir.join("p"), &start).unwrap();
+        edit(dir, on("drums"));
+        let shared = print(&format!("{name}-shared"));
+        fs::write(dir.join("p"), &start).unwrap();
+        edit(dir, json!([on("kick"), on("snare")]));
+        let each = print(&format!("{name}-each"));
+        let far = |a: &[i32], b: &[i32]| {
+            let body = a.len() - 2 * 12_000;
+            (0..body).map(|i| (a[i] - b[i]).abs()).max().unwrap()
+        };
+        assert!(far(&shared, &plain) > 20_000, "{name} is not heard");
+        assert!(far(&shared, &each) < 40, "{name}: {}", far(&shared, &each));
+    }
+    // With no direct sound left, the group is the room alone.
+    fs::write(dir.join("p"), &start).unwrap();
+    edit(
+        dir,
+        json!({"op":"set","layer":"drums","values":{"room_send":0.8,"dry":0}}),
+    );
+    let room = print("only");
+    let peak = |x: &[i32]| x[..2_000].iter().map(|x| x.abs()).max().unwrap();
+    assert!(peak(&room) * 20 < peak(&plain));
+    assert!(room.iter().any(|x| x.abs() > 1_000));
+}
+
+#[test]
+fn a_filter_on_the_group_comes_after_the_distortion_inside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    setup(dir);
+    let bright = |name: &str, id: &str| {
+        cli(dir, &["render", "p", name], true);
+        let x = words(&dir.join(name).join(format!("stems/{id}.wav")));
+        let square = |x: f64| x * x;
+        let edges: f64 = x.windows(3).map(|w| square(f64::from(w[2] - w[0]))).sum();
+        edges / x.iter().map(|&x| square(f64::from(x))).sum::<f64>()
+    };
+    edit(
+        dir,
+        json!({"op":"set","layer":"kick","values":{"space":0,"hard_clip":1,"low_pass_hz":400}}),
+    );
+    let before = bright("before", "kick");
+    edit(
+        dir,
+        json!([
+            {"op":"remove_lane","layer":"kick","param":"low_pass_hz"},
+            {"op":"group","layers":["kick"],"group":"drums"},
+            {"op":"set","layer":"drums","param":"low_pass_hz","value":400}
+        ]),
+    );
+    let after = bright("after", "drums");
+    assert!(after * 2. < before, "{after} {before}");
+}

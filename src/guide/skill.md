@@ -27,7 +27,7 @@ Copy and repeat a passage with `capture`/`replay`; `phyzome guide recipes` has r
 - Run the blocks in order in the same shell. Substitute your executable if installed elsewhere. Start with `phyzome --version`; `phyzome schema` lists inputs, `phyzome schema edit OP` narrows to one op's shape; `phyzome params` lists controls, `phyzome params --voice VOICE` narrows to one voice; `phyzome guide` lists topics. Check exit status: errors are JSON on stderr.
 - Never hand-edit scores. Preflight every edit: the helper above takes `diff`'s `--revision` line and guards the edit with it (`--if-match`), then applies these known examples; it takes the JSON itself, not standard input (used up by the first call) or a file (which could change between the two). For unfamiliar changes preview with `diff` first and read `changes`. If stale, inspect and reconsider. Only undo if `changed` was true: `phyzome undo FILE --if-match REVISION` with the edit receipt's revision.
 - Pass one quoted JSON argument: a bare edit object or array, no envelope. For long requests save just that JSON beside the project in a writable `ops.json`, then pass "$(cat ops.json)". Any JSON argument can instead read from a file, as `@ops.json` (a plain file with one link, not a symbolic link), or from standard input, as in `"$p" diff FILE -`.
-- Recordings: `phyzome guide audio`, to cut up a break `phyzome guide chop`; keep sibling audio with scores and takes. Drums as one: `phyzome guide groups`. See also `phyzome guide stretch`, `phyzome guide metal`, `phyzome guide cache`. Agents report measurements and paths, not listening impressions.
+- Recordings: `phyzome guide audio`, to cut a break `phyzome guide chop`; keep sibling audio with scores and takes. Drums as one: `phyzome guide groups`. See also `phyzome guide stretch`, `phyzome guide metal`, `phyzome guide cache`. Agents report measurements and paths, not listening impressions.
 
 ## 1. Start a piece from nothing
 
@@ -53,7 +53,7 @@ Deliver `song.wav` as the finished file. The optional `render` directory adds a 
 
 ## 2. Change one part and listen
 
-Save a take. Change one thing, or several of one layer's controls at once with `values`, and audition the affected bars. Solo and mute never change the score.
+Save a take. Change one thing, or several controls of one layer with `values`, and audition the affected bars. Solo and mute never change the score.
 
 ```sh
 "$p" take song.json save a
@@ -62,7 +62,7 @@ change song.json '{"op":"set","layer":"bass","values":{"tone":0.3,"gain_db":{"by
 "$p" audition song.json bass-alone.wav '{"start":32,"end":64,"solo":["bass"]}'
 ```
 
-One note: `modify` replaces note `index` (see `phyzome inspect FILE`), `remove` deletes it (highest index first), `velocity` adds `delta` to notes starting in a beat range:
+One note: `modify` replaces note `index` (see `phyzome inspect FILE`), `remove` deletes it (highest index first), `velocity` adds `delta` to notes starting in a beat range, `groove` swings them:
 
 ```sh
 change song.json '[{"op":"modify","layer":"lead","index":1,"note":{"beat":10,"len":2,"key":74,"vel":84}},{"op":"velocity","layer":"hat","start":16,"end":24,"delta":-8}]'

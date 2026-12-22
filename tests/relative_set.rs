@@ -563,7 +563,8 @@ fn values_op_unknown_parameter_excludes_param_prefix_and_voice() {
         "op 0 (set): values.frobnicate: unknown parameter: frobnicate; allowed: gain, gain_db, \
          pan, width, bass_mono_hz, tone, space, mute, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
          detune_cents, drive, attack_ms, release_ms, thickness, pwm, cutoff_hz, resonance, pulse_width, filter_mode, osc_wave, lfo2_hz, lfo2_depth, lfo2_wave, lfo2_target (poly, round, velvet) and \
-         noise, strike, damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick)"
+         noise, strike, damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick), \
+         or a send, insert or other name under set.lane in `phyzome params`"
     );
     assert!(!error.contains("param:"), "{error}");
     assert!(!error.contains("voice"), "{error}");
@@ -597,7 +598,8 @@ fn plain_set_unknown_parameter_message_is_pinned() {
         "op 0 (set): param: unknown parameter: frobnicate; allowed: gain, gain_db, pan, width, \
          bass_mono_hz, tone, space, mute, voice, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
          detune_cents, drive, attack_ms, release_ms, thickness, pwm, cutoff_hz, resonance, pulse_width, filter_mode, osc_wave, lfo2_hz, lfo2_depth, lfo2_wave, lfo2_target (poly, round, velvet) and \
-         noise, strike, damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick)"
+         noise, strike, damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick), \
+         or a send, insert or other name under set.lane in `phyzome params`"
     );
 }
 
@@ -633,7 +635,8 @@ fn values_op_empty_entry_name_is_visible() {
         "op 0 (set): values.\"\": unknown parameter: \"\"; allowed: gain, gain_db, pan, width, \
          bass_mono_hz, tone, space, mute, lfo_hz, lfo_depth, lfo_target, lfo_wave, detune_cents, \
          drive, attack_ms, release_ms, thickness, pwm, cutoff_hz, resonance, pulse_width, filter_mode, osc_wave, lfo2_hz, lfo2_depth, lfo2_wave, lfo2_target (poly, round, velvet) and noise, strike, \
-         damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick)"
+         damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick), \
+         or a send, insert or other name under set.lane in `phyzome params`"
     );
 
     // Two empty entries is a duplicate key, also named visibly.

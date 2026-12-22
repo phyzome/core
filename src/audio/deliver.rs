@@ -525,8 +525,7 @@ fn try_limit(f: &mut Finished, req: &Request) -> Reduction {
                 break;
             }
             trim = (gain_of(req.true_ceiling()) - 4. / FULL_SCALE) / peak;
-            reduction.minimum_gain *= trim;
-            reduction.frames = audio.len();
+            reduction.trim(trim);
         }
         let Some((words, peak)) = candidate else {
             break;
@@ -814,7 +813,7 @@ fn ending_json(b: &Built) -> Value {
 
 /// Whether any word was multiplied and rounded: a fade or a gain.
 fn requantized(b: &Built) -> bool {
-    b.gain != 1. || b.reduction.frames != 0 || matches!(b.ending, Ending::Fade(_))
+    b.gain != 1. || b.reduction.minimum_gain != 1. || matches!(b.ending, Ending::Fade(_))
 }
 
 fn level_json(r: &Reading, dbtp: Option<f64>) -> Value {
@@ -865,6 +864,7 @@ pub(crate) fn deliver(file: &Path, out: &Path, input: &str) -> Result<Value, Str
         "limiter":req.limiter.unwrap_or(false),
         "gain_reduction_db":-db(built.reduction.minimum_gain),
         "limited_frames":built.reduction.frames,
+        "limiter_trim_db":-db(built.reduction.trim),
         "integrated_lufs": built.after.integrated_lufs,
         "sample_peak_dbfs": built.after.sample_peak_dbfs,
         "ceiling_dbfs": req.ceiling(),
@@ -936,6 +936,7 @@ pub(crate) fn fit_file(file: &Path, input: &str) -> Result<Value, String> {
             loud["gain"] = json!(built.gain);
             loud["gain_reduction_db"] = json!(-db(built.reduction.minimum_gain));
             loud["limited_frames"] = json!(built.reduction.frames);
+            loud["limiter_trim_db"] = json!(-db(built.reduction.trim));
             loud["gain_db"] = json!(db(built.gain));
             loud["integrated_lufs"] = json!(built.after.integrated_lufs);
             loud["sample_peak_dbfs"] = json!(built.after.sample_peak_dbfs);

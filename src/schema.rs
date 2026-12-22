@@ -15,7 +15,7 @@
 use crate::{
     chop,
     control::{self, Param},
-    edit, memory, model, new, pattern, recipes, timing,
+    edit, groove, memory, model, new, pattern, recipes, timing,
 };
 use serde_json::{Map, Value, json};
 
@@ -83,14 +83,14 @@ const NOTES: [&str; 28] = [
     "Length: at most 360 seconds on the tempo map (6 × bpm beats at constant tempo). A print writes one stem per layer and the mix, 288000 bytes a second each; more than 3 GiB together is refused. Every note ends by beats (beat + len, on MIDI ticks of 1/480 beat, at least one tick long); automation, lane and gesture points, sections, motifs and lock windows lie within it. Notes on one layer may not overlap on the same key. Summed note lengths are at most 10800 seconds, before and after rounding to ticks.",
     "Voice: a synth patch only on poly, round or velvet (thickness and pwm on velvet only, and then required; pulse_width on poly and velvet only); a drum patch only on thump, rim or tick. Look up (op,id) in `phyzome params` controls for set fields, lane targets (including gesture links) and non-default performance fields. Audio takes no performance settings.",
     "Curves: automation (CC1) points increase on distinct MIDI ticks; lane and gesture points increase on distinct 48 kHz frames, the last point is linear (curve omitted), c1 and c2 come with bezier only and bezier needs both. CC1, lanes and gestures use beat anchors and interpolate in elapsed frames between mapped anchors. One writer (lane or gesture link) per parameter per layer. A link's from and to differ.",
-    "Totals per project: 8192 notes, 8192 automation points, 8192 lane and gesture points, 1024 motif notes.",
+    "Totals per project: 16384 notes, 8192 automation points, 16384 lane and gesture points, 1024 motif notes.",
     "Locks: time locks need start and end and may omit layer; layer locks take no start or end; other kinds take both or neither. A lock blocks tempo, length and seed changes and adding or removing layers.",
     "Preferences: at least one of references, prefer or avoid is nonempty.",
     "new: exactly one of beats or bars; beats_per_bar only with bars; bars × beats_per_bar at most 6 × bpm.",
     "pattern: exactly one source (key, chord or held, held naming another layer); key takes octaves 1; range low <= high and at least one source pitch inside it; start < end <= beats, step and both ends on the 480 PPQ grid, at most 8192 slots; gate × step at least one tick; vary < vel <= 127 - vary; with X in rhythm, accent > vel + vary; euclid hits <= steps, steps >= 1; custom order indexes below the number of sounding keys.",
     "chop: a line holds tokens SLICE/STEPS (one step without /STEPS), - for a rest, then in any order r (reverse), t (tape stop, without r or *), p-3 (semitones), v0.5 (gain, resulting clip gain in 0..=4) and *8 (a roll of 2..=64 hits; ^ or _ bends it an octave up or down, < or > swells or fades it). A slice number counts steps at bpm from from, or indexes at; a name is a key of names. It replaces this recording's clips on the layer that start inside the passage.",
     "velocity, replay: the resulting vel stays in 1..=127 and transposed keys in 0..=127; replay omit indexes are distinct and leave at least one note.",
-    "Windows: start < end in velocity, capture, sections, suggest (from < at < beats), audition and preview (end at most the score's beats); fit bpm_min <= bpm_max; marker at and fade_seconds at most seconds; seconds at least one frame (1/48000 s); preview window 0.1..16 s and at most 32 s with loops, edits in frame order inside the capture, live only with paced.",
+    "Windows: start < end in velocity, groove, capture, sections, suggest (from < at < beats), audition and preview (end at most the score's beats); fit bpm_min <= bpm_max; marker at and fade_seconds at most seconds; seconds at least one frame (1/48000 s); preview window 0.1..16 s and at most 32 s with loops, edits in frame order inside the capture, live only with paced.",
     "audition: match, aligned and gap_seconds only with compare; omit gap_seconds when aligned. Solo and mute name layers of the score once each and leave one to hear.",
     "recipes: layer, start, end, values only with an id; start and end only for timed recipes, 0 <= start < end <= 1800; values names depend on the recipe; bpm, ranges and points only for gain_ranges, which also needs layer and either values.gain or points. The query is at most 4096 bytes without points.",
     "take mix: layers maps layer ids of the base to take names (or @current) of the same tempo, length and seed.",
@@ -646,7 +646,7 @@ fn defs() -> Map<String, Value> {
                     "notes",
                     cross(
                         list(rf("note"), 0, Some(model::MAX_NOTES)),
-                        "8192 notes in the whole project",
+                        "16384 notes in the whole project",
                     ),
                 ),
                 (
@@ -1154,6 +1154,7 @@ fn pattern_def() -> Value {
                 cross(dflt(int(0, 12), 0), "vel ± vary stays in 1..=127"),
             ),
             ("seed", doc(int(0, u64::MAX), "default: the project's seed")),
+            ("cut", dflt(boolean(), false)),
         ],
         &["layer", "start", "end", "step"],
     )
@@ -1348,6 +1349,47 @@ fn edit_op() -> Value {
             set.push(branch);
         }
     }
+    let mut names = vec![];
+    for p in control::Param::all_lane_only() {
+        let spec = p.spec();
+        names.push(p.id());
+        let entry = num(spec.min, spec.max);
+        values_props.push((
+            p.id(),
+            if spec.voices.len() == model::VOICES.len() {
+                entry
+            } else {
+                cross(entry, "a layer whose voice is poly, round or velvet")
+            },
+        ));
+    }
+    set.push(op(
+        "set",
+        vec![
+            (
+                "layer",
+                id("an existing layer; poly, round or velvet where `phyzome params` says so"),
+            ),
+            (
+                "param",
+                cross(
+                    strings(&names),
+                    "no gesture and no lane of several points moves it",
+                ),
+            ),
+            (
+                "value",
+                doc(
+                    cross(
+                        number(),
+                        "within the limits listed for the param under values",
+                    ),
+                    "Kept as a lane with one point; remove_lane takes it away.",
+                ),
+            ),
+        ],
+        &["layer", "param", "value"],
+    ));
     set.push(op(
         "set",
         vec![
@@ -1456,6 +1498,7 @@ fn edit_op() -> Value {
             vec![
                 layer(),
                 ("rows", list(rf("note_row"), 1, Some(edit::MAX_NOTE_ROWS))),
+                ("cut", dflt(boolean(), false)),
             ],
             &["layer", "rows"],
         ),
@@ -1528,6 +1571,10 @@ fn edit_op() -> Value {
                 ),
                 (
                     "delta",
+                    cross(int(-128, 127), "every changed vel stays in 1..=127"),
+                ),
+                (
+                    "delta_to",
                     cross(int(-128, 127), "every changed vel stays in 1..=127"),
                 ),
             ],
@@ -1620,6 +1667,56 @@ fn edit_op() -> Value {
         op("reset_preferences", vec![], &[]),
         op("pattern", vec![("pattern", rf("pattern"))], &["pattern"]),
         op("chop", vec![("chop", rf("chop"))], &["chop"]),
+        op(
+            "groove",
+            vec![
+                layer(),
+                (
+                    "start",
+                    cross(
+                        dflt(num(0., model::MAX_BEATS), 0),
+                        "below end; at least one note starts in [start, end)",
+                    ),
+                ),
+                (
+                    "end",
+                    cross(
+                        with(above(0.), "maximum", model::MAX_BEATS),
+                        "above start, at most the score's beats",
+                    ),
+                ),
+                (
+                    "swing",
+                    cross(
+                        dflt(num(groove::SWING[0], groove::SWING[1]), groove::SWING[0]),
+                        "one of swing above 0.5, late_ms and spread_ms moves a note",
+                    ),
+                ),
+                (
+                    "step",
+                    cross(
+                        dflt(num(groove::STEP[0], groove::STEP[1]), groove::DEFAULT_STEP),
+                        "only with swing",
+                    ),
+                ),
+                (
+                    "late_ms",
+                    cross(
+                        dflt(num(groove::LATE_MS[0], groove::LATE_MS[1]), 0),
+                        "every note keeps some length",
+                    ),
+                ),
+                (
+                    "spread_ms",
+                    cross(
+                        dflt(num(groove::SPREAD_MS[0], groove::SPREAD_MS[1]), 0),
+                        "every note keeps some length",
+                    ),
+                ),
+                ("seed", int(0, u64::MAX)),
+            ],
+            &["layer"],
+        ),
         doc(
             op("add_layer", add, &["id", "voice"]),
             "a new, empty layer at the end, set up as new sets up a starting layer; refused under any lock",
@@ -2251,6 +2348,7 @@ fn limits_report() -> Value {
         "points_per_clip_curve": MAX_CLIP_POINTS,
         "notes": model::MAX_NOTES,
         "automation_points": model::MAX_AUTOMATION,
+        "recording_bytes": crate::media::PROJECT_AUDIO,
         "tempo_points": crate::tempo::MAX_POINTS,
         "native_points": control::MAX_POINTS,
         "points_per_curve": control::MAX_CURVE,
@@ -2553,6 +2651,7 @@ const OP_SUMMARIES: &[(&str, &str)] = &[
     ("set", "Set one layer param (value or by), or several."),
     ("clip", "Add or change an audio layer's clips."),
     ("chop", "Cut a recording into slices from a line of text."),
+    ("groove", "Swing, push, lay back or loosen written notes."),
     ("duck", "Dip a layer under another."),
     ("clear_duck", "Remove a layer's duck."),
     ("group", "Send layers through a layer with voice group."),
@@ -3406,6 +3505,10 @@ const MEANINGS: &[(&str, &str)] = &[
         "Added to the velocity of every note starting in the window.",
     ),
     (
+        "velocity.delta_to",
+        "The amount goes evenly from delta at start to this at end: a crescendo or a fading roll. Omitted, it stays at delta.",
+    ),
+    (
         "tempo.bpm",
         "The new tempo; note positions stay in beats, so the piece plays faster or slower.",
     ),
@@ -3459,6 +3562,34 @@ const MEANINGS: &[(&str, &str)] = &[
         "The layer to remove, with its notes and settings.",
     ),
     // Patterns.
+    (
+        "groove.start",
+        "Window start, in beats: notes starting at or after it move.",
+    ),
+    (
+        "groove.end",
+        "Window end, in beats (exclusive). Omitted: the score's end.",
+    ),
+    (
+        "groove.swing",
+        "Where the second of two steps falls within the pair: 0.5 is straight, 0.667 a triplet. Notes more than a tenth of a step from it stay.",
+    ),
+    (
+        "groove.step",
+        "The step that swings, in beats: 0.5 for eighths, 0.25 for sixteenths.",
+    ),
+    (
+        "groove.late_ms",
+        "Moves every note later by this many milliseconds; negative is earlier, never before beat 0.",
+    ),
+    (
+        "groove.spread_ms",
+        "Moves each note by up to this either way, small amounts likelier.",
+    ),
+    (
+        "groove.seed",
+        "Chooses the spread; the same seed gives the same notes. Omitted: the score's seed.",
+    ),
     ("chop.layer", "The audio layer that receives the clips."),
     (
         "chop.source",
@@ -3558,6 +3689,10 @@ const MEANINGS: &[(&str, &str)] = &[
         "Probability of skipping each x hit, 0..1 (the pitch order still advances).",
     ),
     ("vary", "Random ± velocity on x hits."),
+    (
+        "cut",
+        "Where a new note starts while an earlier one holds the same key, end the earlier note there instead of refusing. A new note that runs into a later one ends there too.",
+    ),
     (
         "pattern.seed",
         "Seeds omit and vary; default: the project's seed.",
@@ -4121,7 +4256,7 @@ mod tests {
         );
         assert_eq!(
             say("edit", r#"{"op":"sett"}"#),
-            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"group\", \"clear_group\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"chop\", \"add_layer\", \"remove_layer\", \"harmony\""
+            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"group\", \"clear_group\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"chop\", \"groove\", \"add_layer\", \"remove_layer\", \"harmony\""
         );
         assert_eq!(
             say(

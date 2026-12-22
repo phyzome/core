@@ -216,15 +216,25 @@ pub(super) fn true_peak(words: &[[i32; 2]]) -> f64 {
 
 #[derive(Clone, Copy)]
 pub(super) struct Reduction {
+    /// The lowest gain any frame got, `trim` included.
     pub minimum_gain: f64,
+    /// Frames the limiter turned down; `trim` alone does not count.
     pub frames: usize,
+    /// The last small correction, the same for the whole file.
+    pub trim: f64,
 }
 
 impl Reduction {
     pub const NONE: Self = Self {
         minimum_gain: 1.,
         frames: 0,
+        trim: 1.,
     };
+
+    pub fn trim(&mut self, gain: f64) {
+        self.minimum_gain *= gain;
+        self.trim *= gain;
+    }
 }
 
 pub(super) fn limit(audio: &mut [Stereo], ceiling: f64) -> Reduction {
@@ -269,8 +279,7 @@ pub(super) fn limit(audio: &mut [Stereo], ceiling: f64) -> Reduction {
     peaks(audio, &filters, &mut global);
     let [peak] = global;
     if peak > target {
-        reduction.minimum_gain *= (target / peak) as f32 as f64;
-        reduction.frames = audio.len();
+        reduction.trim((target / peak) as f32 as f64);
         for x in audio.iter_mut().flatten() {
             *x *= (target / peak) as f32;
         }
