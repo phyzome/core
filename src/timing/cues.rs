@@ -123,7 +123,7 @@ impl Export {
 }
 
 /// The cue sheet of a validated project.
-fn sheet(project: &Project, beats_per_bar: u32) -> Value {
+pub(crate) fn sheet(project: &Project, beats_per_bar: u32) -> Value {
     let grid = Grid::for_score(project, 1, beats_per_bar);
     let fpb = grid.fpb;
     let score = grid.frame(project.beats);
