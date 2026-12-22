@@ -1026,8 +1026,8 @@ impl Project {
         if print > MAX_PRINT_BYTES {
             let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
             return Err(format!(
-                "layers: {} layers of {:.0} seconds would print {:.2} GiB of audio, and a print holds at most {}: shorten the score or use fewer layers",
-                self.layers.len(),
+                "layers: {} stems of {:.0} seconds and the mix would print {:.2} GiB of audio, and a print holds at most {} GiB: shorten the score or use fewer layers",
+                self.layers.iter().filter(|l| l.group.is_none()).count(),
                 clock.frames(self.beats) / 48000.,
                 gb(print),
                 gb(MAX_PRINT_BYTES)

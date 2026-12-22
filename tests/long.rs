@@ -89,7 +89,7 @@ fn a_print_too_large_is_refused_before_any_work() {
     let two = r#"{"op":"add_layer","id":"yet","voice":"tick"}"#;
     let why = error(dir, &["edit", "p", two]);
     for part in [
-        "30 layers",
+        "30 stems",
         "360 seconds",
         "3.03 GiB",
         "shorten the score or use fewer layers",

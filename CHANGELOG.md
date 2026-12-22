@@ -11,13 +11,15 @@ Longer and fuller songs, breaks cut from a line of text, and parts that share th
 - **Chopping.** The edit op `chop` cuts any recording into slices and writes them as clips from lines such as `0/4 4/4r 8/4*8^ 12/4t`: reverses, rolls, pitch steps and tape stops, from an even grid, a list of times or names. See `phyzome guide chop`.
 - **Groups.** A layer with the voice `group` plays the layers put in it (`group`, `clear_group`), so they share its compressor, drive, filters, level and duck. A print holds the group's stem in place of theirs. See `phyzome guide groups`.
 - **Filters on any layer.** The lanes `low_pass_hz`, `high_pass_hz` and `pass_resonance`, recordings included. See `phyzome guide filter`.
-- **Longer songs.** Up to six minutes instead of two, 32 layers instead of 16, 2,048 clips in a layer instead of 256 and 4,096 in a score. A print of more than 3 GiB is refused before any work.
+- **Longer songs.** Up to six minutes instead of two, 32 layers instead of 16, 2,048 clips in a layer instead of 256 and 4,096 in a score. A print of more than 3 GiB is refused before any work. The limit of 8,192 notes in a score stays.
 - **Loudest delivery.** `deliver` takes `loudest` for the highest level that fits under the ceilings, without a target or instead of refusing one.
 - **Shorter schema.** `schema edit` prints an index of under 6 KB instead of the whole 157 KB document, which is now `schema edit full`. `schema edit OP` still gives one operation.
 
 ### Good to know
 
 - Renders into one folder no longer refuse each other. Two to the same `DIR`: the one that finishes last stays.
+- `fit JSON` for more than 124 seconds proposes grids up to the new length, so its answers there differ. A delivery may last ten minutes instead of five.
+- MIDI export puts layers past the sixteenth on a second port.
 - The project format stays version 1, but 0.7.1 and earlier refuse a project that uses a group or a filter lane, or that is over their own limits.
 
 ## 0.7.1

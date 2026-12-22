@@ -9,7 +9,7 @@ Add it with `add_layer`, then name its layers with `group`, as in the drum bus b
 ## What it does
 
 - Each layer keeps its own sound, effects, `gain`, `pan`, `mute` and duck. The group adds up the finished layers, then runs its own `tone`, echoes, inserts, `width`, `pan`, `gain`, `mute` and duck, in the order `phyzome guide mixing` gives.
-- A new group changes nothing until you set something on it. In the tail its last quarter second fades out, like any instrument.
+- A new group changes nothing you can hear until you set something on it; adding in another order can move the last bit of a sample. With echoes or lanes of its own it also fades out at the end of the tail, like any instrument.
 - Everything you do to a layer works on the group: `set`, `lane`, `gesture`, `duck`, `automation`. A `lock` on a group keeps its own settings; the layers in it need locks of their own.
 - A print holds one stem for the group in place of its layers' stems, because a shared compressor cannot be split between them. The stems still add up exactly to the mix.
 
