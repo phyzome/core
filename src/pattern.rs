@@ -521,25 +521,20 @@ pub(crate) fn apply(project: &mut Project, pattern: Pattern) -> Result<(), Strin
             });
         }
     }
+    let mono = layer.performance.is_some_and(|p| p.legato);
     if pattern.cut {
-        crate::edit::cut_earlier(layer.notes.iter_mut().chain(&mut notes).collect());
+        crate::edit::cut_earlier(&mut layer.notes, notes.iter_mut(), mono);
     }
     // Don't inadvertently turn a pre-existing mono attack into a joined note
     // (or steal the end of a hold). Polyphonic MIDI conflicts are validated
     // centrally for every edit; also check actual, unquantized overlaps here.
-    let mono = layer.performance.is_some_and(|p| p.legato);
     for old in &layer.notes {
         let start = notes.partition_point(|n| tick(n.beat + n.len) < tick(old.beat));
         for n in notes[start..]
             .iter()
             .take_while(|n| tick(n.beat) <= tick(old.beat + old.len))
         {
-            // A note just cut ends exactly where the next on its key starts.
-            let cut = pattern.cut
-                && n.key == old.key
-                && (tick(old.beat + old.len) == tick(n.beat)
-                    || tick(n.beat + n.len) == tick(old.beat));
-            if (mono && !cut)
+            if mono
                 || (n.key == old.key
                     && ticks(n.beat) < ticks(old.beat + old.len)
                     && ticks(old.beat) < ticks(n.beat + n.len))

@@ -116,7 +116,9 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
                 off = micro(off + shift).min(pair + 2. * step);
             }
         }
-        let ms = t.late_ms + t.spread_ms * draw(seed, &t.layer, n.beat, n.key);
+        // A note at the very start cannot come earlier, so its end stays too.
+        let ms = (t.late_ms + t.spread_ms * draw(seed, &t.layer, n.beat, n.key))
+            .max(-clock.frames(on) / 48.);
         *new = (later(on, ms), later(off, ms).min(beats));
     }
     if !inside {
@@ -124,6 +126,9 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
             "start, end: no onsets in groove window [{}, {end}) on layer {}",
             t.start, t.layer
         ));
+    }
+    if new == old && swing == 0.5 {
+        return Err("late_ms, spread_ms: the notes in the window cannot move any earlier".into());
     }
     if new == old {
         return Err(format!(
@@ -142,9 +147,14 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
         let off = tick(old[i].1);
         let rest = &order[at + 1..];
         let after = |j: &&usize| tick(old[**j].0) > tick(old[i].0);
-        let same = |&&j: &&usize| legato || layer.notes[j].key == layer.notes[i].key;
-        let next = rest.iter().filter(after).find(same);
+        let same = |&&j: &&usize| layer.notes[j].key == layer.notes[i].key;
+        let moved = |&&j: &&usize| new[i] != old[i] || new[j].0 != old[j].0;
+        let next = rest.iter().filter(after).find(|j| legato || same(j));
+        let next = next.filter(moved);
+        let again = rest.iter().filter(after).find(same).filter(moved);
+        let again = again.map(|&j| new[j].0);
         let touching = rest.iter().filter(|&&j| tick(old[j].0) == off);
+        let touching = touching.filter(moved);
         if let Some(to) = touching.map(|&j| new[j].0).min_by(f64::total_cmp) {
             new[i].1 = to;
         }
@@ -156,6 +166,10 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
             } else {
                 new[i].1 = if off == from { to } else { new[i].1.max(to) };
             }
+        }
+        // A legato note can run over the next, but not into its own key again.
+        if let Some(to) = again {
+            new[i].1 = new[i].1.min(to);
         }
     }
     for (i, &(on, off)) in new.iter().enumerate() {

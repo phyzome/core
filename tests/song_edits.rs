@@ -392,17 +392,67 @@ fn a_melody_whose_keys_return_keeps_its_joins() {
 }
 
 #[test]
-fn cut_reaches_legato_lines_and_the_smallest_overlap() {
-    for (len, legato) in [(4., true), (2.0005, false)] {
-        let tmp = setup(json!([[0, len, 60, 80]]));
+fn cut_strikes_the_key_again_on_a_legato_line_too() {
+    let gap = 2. / 480.;
+    for (legato, before) in [(false, 0.), (true, gap)] {
+        // A held note, one far off, and one that ends a hair over the next.
+        let tmp = setup(json!([
+            [0, 2.0005, 60, 80],
+            [4, 1, 60, 80],
+            [8, 1.0005, 60, 80],
+            [9, 1, 60, 80]
+        ]));
         let dir = tmp.path();
-        edit(
-            dir,
-            json!({"op":"performance","layer":"line","performance":{"legato":legato}}),
-        );
+        let line = json!({"op":"performance","layer":"line","performance":{"legato":legato}});
+        if legato {
+            edit(dir, line);
+        }
+        let start = fs::read(dir.join("p")).unwrap();
+        let want = [
+            (0., 2. - before),
+            (4., 5.),
+            (8., 9.0005),
+            (9., 10.),
+            (2., 3.),
+            (3., 4. - before),
+        ];
         let pattern = json!({"op":"pattern","pattern":{"layer":"line","start":2,"end":4,
-            "step":1,"key":60,"gate":0.5,"cut":true}});
-        edit(dir, pattern);
-        near(&times(dir), &[(0., 2.), (2., 2.5), (3., 3.5)]);
+            "step":1,"key":60,"gate":1,"cut":true}});
+        let rows =
+            json!({"op":"notes","layer":"line","cut":true,"rows":[[2,1,60,80],[3,1.5,60,80]]});
+        for op in [pattern, rows] {
+            fs::write(dir.join("p"), &start).unwrap();
+            edit(dir, op);
+            near(&times(dir), &want);
+        }
     }
+}
+
+#[test]
+fn groove_keeps_legato_keys_apart_and_leaves_the_rest_alone() {
+    let tmp = setup(json!([
+        [0.5, 0.25, 64, 80],
+        [0.6666667, 0.1666667, 62, 80],
+        [0.8333333, 0.25, 64, 80]
+    ]));
+    let dir = tmp.path();
+    edit(
+        dir,
+        json!({"op":"performance","layer":"line","performance":{"legato":true}}),
+    );
+    edit(dir, groove(json!({"swing":0.62})));
+    // At the start of the score there is nothing earlier to move to.
+    let tmp = setup(json!([
+        [0, 0.05, 60, 80],
+        [1, 0.05, 60, 80],
+        [8.333, 0.167, 60, 80],
+        [8.5, 0.5, 60, 80]
+    ]));
+    let dir = tmp.path();
+    let old = times(dir);
+    edit(dir, groove(json!({"end":2,"late_ms":-30})));
+    let new = times(dir);
+    assert_eq!((new[0], &new[2..]), (old[0], &old[2..]));
+    assert!(new[1].0 < 0.97 && (new[1].1 - new[1].0 - 0.05).abs() < 1e-5);
+    assert!(refused(dir, groove(json!({"end":0.5,"late_ms":-30}))).contains("earlier"));
 }
