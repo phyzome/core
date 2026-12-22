@@ -870,3 +870,145 @@ fn a_struck_voice_has_the_tone_and_the_space_to_turn() {
         );
     }
 }
+
+/// Three and more notes at once, written out of order: the sum is the
+/// renderer's, which adds them as they are written.
+#[test]
+fn overlapping_notes_out_of_order_are_summed_as_written() {
+    for voice in ["round", "poly", "velvet"] {
+        let mut project = sounding(voice, serde_json::json!({"synth":{"release_ms":3000}}));
+        let in_order = oracle(&project, "lead");
+        project.layers[0].notes.rotate_left(5);
+        let expected = oracle(&project, "lead");
+        assert!(expected != in_order, "{voice}: the order says nothing here");
+        let got = in_blocks(&project, "lead", &[128]);
+        same(&expected, &got, voice);
+    }
+}
+
+/// `stable` strikes a key alike wherever it stands.
+#[test]
+fn stable_strikes_match_the_renderer() {
+    for voice in ["snare", "hat", "thump", "rim", "tick"] {
+        let free = struck(voice, serde_json::json!({}));
+        let project = struck(voice, serde_json::json!({"performance":{"stable":true}}));
+        let expected = oracle(&project, "lead");
+        assert!(expected != oracle(&free, "lead"), "{voice} is always alike");
+        same(&expected, &in_blocks(&project, "lead", &[128]), voice);
+    }
+}
+
+/// One point, because a gesture that moves writes its control in every frame.
+#[test]
+fn a_gesture_keeps_the_controls_it_writes() {
+    let project = sounding(
+        "round",
+        serde_json::json!({"gestures":[{"id":"swell",
+            "points":[{"beat":0,"value":0.5}],
+            "links":[{"param":"tone","from":0.2,"to":0.6},
+                {"param":"cutoff_hz","from":500,"to":3000}]}]}),
+    );
+    let expected = oracle(&project, "lead");
+    for (setting, value) in [(Setting::Tone, 0.9), (Setting::CutoffHz, 9000.)] {
+        let got = turned(&project, setting, value);
+        same(&expected, &got, &format!("{setting:?}"));
+    }
+    assert!(turned(&project, Setting::Drive, 0.9) != expected);
+}
+
+/// The score with one note on this voice, held for its first two beats.
+fn one_note(voice: &str, key: u8) -> Project {
+    let mut project = sounding(voice, serde_json::json!({"space":0}));
+    let layer = &mut project.layers[0];
+    layer.notes.truncate(1);
+    layer.notes[0].key = key;
+    layer.notes[0].len = 2.;
+    project
+}
+
+/// The whole layer, with a setting changed after `from` frames.
+fn turned_at(project: &Project, from: usize, setting: Setting, value: f32) -> Vec<[f32; 2]> {
+    let mut voice = LayerVoice::prepare(project, "lead").unwrap();
+    let mut out = vec![[0.; 2]; voice.frames()];
+    let (before, after) = out.split_at_mut(from);
+    voice.process(before);
+    voice.set(setting, value);
+    voice.process(after);
+    out
+}
+
+/// A held note has not used its release yet, so it rings as the edited score.
+#[test]
+fn a_release_changed_under_a_note_changes_how_long_it_rings() {
+    for voice in ["round", "poly", "velvet"] {
+        let project = with(&one_note(voice, 60), Setting::ReleaseMs, 300.);
+        for release in [50., 2000.] {
+            let expected = oracle(&with(&project, Setting::ReleaseMs, release), "lead");
+            assert!(apart(&oracle(&project, "lead"), &expected) > 1e-3);
+            let got = turned_at(&project, 24_000, Setting::ReleaseMs, release as f32);
+            let far = apart(&expected, &got);
+            assert!(far < 2e-5, "{voice} {release}: {far}");
+        }
+    }
+}
+
+/// The chorus has listened to the note all along: it is heard before the
+/// shortest of its delays, 552 frames, has passed.
+#[test]
+fn a_chorus_raised_under_a_note_already_knows_it() {
+    let project = one_note("poly", 60);
+    let from = 24_000;
+    let (dry, wet) = (
+        oracle(&project, "lead"),
+        turned_at(&project, from, Setting::Space, 0.6),
+    );
+    same(&dry[..from], &wet[..from], "until then");
+    let soon = from..from + 540;
+    assert!(apart(&dry[soon.clone()], &wet[soon]) > 1e-3);
+}
+
+/// And it comes in gently, each time it is raised from nothing.
+#[test]
+fn a_chorus_raised_under_a_note_has_no_edge() {
+    let project = one_note("poly", 36);
+    let bend = |x: &[[f32; 2]]| {
+        x.windows(3)
+            .flat_map(|w| [0, 1].map(|ch| (w[2][ch] - 2. * w[1][ch] + w[0][ch]).abs()))
+            .fold(0f32, f32::max)
+    };
+    let dry = oracle(&project, "lead");
+    let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
+    let mut out = vec![[0.; 2]; voice.frames()];
+    voice.process(&mut out[..20_000]);
+    // The echoes of the first time begin after 1301 frames, so all is over by then.
+    for (from, to) in [(20_000, 20_600), (20_700, 21_300)] {
+        voice.set(Setting::Space, 1.);
+        voice.process(&mut out[from..to]);
+        let near = from - 50..to;
+        let (dry, wet) = (bend(&dry[near.clone()]), bend(&out[near]));
+        assert!(wet < 2. * dry, "at {from}: {wet} against {dry}");
+        voice.set(Setting::Space, 0.);
+        voice.process(&mut out[to..to + 100]);
+    }
+}
+
+/// The newest is the one that began last, wherever it is written.
+#[test]
+fn the_filter_is_that_of_the_newest_note() {
+    let of = |notes: serde_json::Value| {
+        let project = sounding(
+            "round",
+            serde_json::json!({"notes":notes,"synth":{"cutoff_hz":1000,"lfo_depth":0},
+                "performance":{"cutoff_tracking":1}}),
+        );
+        let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
+        voice.process(&mut vec![[0.; 2]; 40_000]);
+        voice.filter().unwrap().hz
+    };
+    let low = serde_json::json!({"beat":0,"len":8,"key":48,"vel":60});
+    let high = serde_json::json!({"beat":1,"len":7,"key":72,"vel":60});
+    for notes in [[&low, &high], [&high, &low]] {
+        let hz = of(serde_json::json!(notes));
+        assert!((hz - 2000.).abs() < 1., "{hz}");
+    }
+}

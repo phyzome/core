@@ -13,8 +13,9 @@
 //! duplicated or rewritten here, and no internal type is published.
 //!
 //! What it deliberately does not do: open a device, keep time, loop, mix
-//! layers, duck, apply the common trim or write a file. Those stay with the
-//! caller or with the offline renderer.
+//! layers, apply the common trim or write a file. Those stay with the caller or
+//! with the offline renderer. Only [`layer`] ducks; [`LayerVoice`] refuses a
+//! layer that is ducked by another.
 //!
 //! # Example
 //!
@@ -31,7 +32,7 @@
 //! # }
 //! ```
 
-use super::effects::Finish;
+use super::effects::{Finish, open_gently};
 use super::voices::{Bed, Scheduler, Strikes, chorus_tick};
 use super::{Stems, Stereo, grid, layer_seed};
 use crate::control::{Cursor, Param};
@@ -81,6 +82,7 @@ pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String>
 /// that was parsed from the file's text has none until then, and [`layer`]
 /// refuses a part that needs them. Clones of the project share them.
 pub fn load_recordings(project: &mut Project, score: &Path) -> Result<(), String> {
+    project.validate()?;
     crate::media::resolve(score, project)
 }
 
@@ -155,7 +157,8 @@ impl Setting {
 pub struct Filter {
     /// Its cutoff, with everything that moves it, within the filter's limits.
     pub hz: f32,
-    /// How far the LFOs move it, in octaves.
+    /// How far the LFOs ask to move it, in octaves, before the filter's limits:
+    /// near a limit `hz` moves less than this.
     pub lfo_octaves: f32,
 }
 
@@ -199,6 +202,8 @@ pub struct LayerVoice {
     bed: Option<Bed>,
     /// Only `poly` has one, heard as far as `space` is up.
     chorus: Option<Box<[Stereo; 1024]>>,
+    /// Below 1 while the chorus opens under a sounding note.
+    chorus_open: f32,
     /// The effects stage's control cursor, which the renderer keeps separate.
     finish_cursor: Cursor,
     finish: Finish,
@@ -280,6 +285,7 @@ impl LayerVoice {
             notes,
             bed: Bed::new(layer, frames),
             chorus: (layer.voice == "poly").then(|| Box::new([[0.; 2]; 1024])),
+            chorus_open: 1.,
             finish_cursor,
             finish,
             at: 0,
@@ -307,7 +313,7 @@ impl LayerVoice {
     /// the oscillators, the filter and the LFO carry on from where they are.
     ///
     /// Values outside the score's own range are brought into it; one that is not
-    /// a number is ignored. Allocates nothing and cannot block.
+    /// a number, or is infinite, is ignored. Allocates nothing and cannot block.
     pub fn set(&mut self, setting: Setting, value: f32) {
         if !value.is_finite() {
             return;
@@ -354,8 +360,12 @@ impl LayerVoice {
     }
 
     fn raise_space(&mut self, value: f32) {
+        let closed = self.layer.space == 0.;
         self.layer.space = f64::from(value.clamp(0., 1.));
         if self.layer.space > 0. {
+            if closed && self.at > 0 {
+                self.chorus_open = 0.;
+            }
             self.finish.open_space(self.at > 0);
         }
     }
@@ -398,7 +408,11 @@ impl LayerVoice {
             }
             if let Some(line) = &mut self.chorus {
                 if self.layer.space > 0. {
-                    chorus_tick(line, frame, now, self.layer.space as f32);
+                    let mut amount = self.layer.space as f32;
+                    if self.chorus_open < 1. {
+                        amount *= open_gently(&mut self.chorus_open);
+                    }
+                    chorus_tick(line, frame, now, amount);
                 } else {
                     // It listens on, so that it can be raised under a note.
                     line[now % 1024] = *frame;
