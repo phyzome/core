@@ -254,7 +254,7 @@ impl Controls {
             cutoff: None,
             damping: None,
             pitch_ratio: 1.,
-            modulation: modulation::Settings::default(),
+            modulation: modulation::Settings::new(&p),
             contour: Envelope::new(
                 p.mod_attack_ms,
                 p.mod_decay_ms,
@@ -492,7 +492,10 @@ impl Voice {
         let damped = |damping: f32| moves.as_ref().map_or(damping, |of| of.damping(damping));
         // Only scheduled voices have modulation controls. Their scratch frame
         // contains this voice alone; crossfade after its nonlinear processing.
-        let wet = self.operator.tick(hz, &c.modulation);
+        let wet = match &moves {
+            Some(moves) => self.operator.bent(hz, &c.modulation, moves.index),
+            None => self.operator.tick(hz, &c.modulation),
+        };
         let detune = c.detune;
         let drift = c.p.drift as f32;
         let scoop = c.p.scoop as f32;

@@ -1,7 +1,7 @@
 //! Parallel sine operators. Synthesize only the wanted sidebands, not
 //! products of a wideband oscillator which would fold before filtering.
 use super::{RATE, smooth};
-use crate::control::{Cursor, Param};
+use crate::control::{Cursor, Param, Performance};
 use std::f64::consts::TAU;
 
 #[derive(Clone, Default)]
@@ -12,13 +12,27 @@ pub(super) struct Settings {
     ring: f32,
     index: f32,
     weights: [f32; 9],
+    /// The `fm_index` field: the index where no lane or gesture writes one.
+    field: Option<f32>,
+    /// The most that a note's envelope and velocity ever add to the index,
+    /// where they are routed to it.
+    reach: Option<f32>,
 }
 
 impl Settings {
+    pub(super) fn new(p: &Performance) -> Self {
+        let routed = p.mod_fm_index != 0. || p.vel_fm_index != 0.;
+        Self {
+            field: (p.fm_index != 0.).then_some(p.fm_index as f32),
+            reach: routed.then_some((p.mod_fm_index.max(0.) + p.vel_fm_index.max(0.)) as f32),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn update(&mut self, cursor: &Cursor) {
         let am = cursor.get(Param::AmDepth);
         let ring = cursor.get(Param::RingMix);
-        let fm = cursor.get(Param::FmIndex);
+        let fm = cursor.get(Param::FmIndex).or(self.field);
         self.enabled = am.is_some() || ring.is_some() || fm.is_some();
         self.ratio = cursor.get(Param::ModRatio).unwrap_or(2.);
         self.am = am.unwrap_or_default();
@@ -31,20 +45,24 @@ impl Settings {
             return;
         }
         self.index = index;
-        // J_n(index), shared across the layer. With x=index/2 <= 1
-        // the alternating series remainder is bounded by 1/(9!)².
-        let x = f64::from(index) * 0.5;
-        let mut leading = 1.;
-        for (n, weight) in self.weights.iter_mut().enumerate() {
-            let mut term = leading;
-            let mut sum = term;
-            for k in 1..=8 {
-                term *= -x * x / (k * (n + k)) as f64;
-                sum += term;
-            }
-            *weight = sum as f32;
-            leading *= x / (n + 1) as f64;
+        sidebands(&mut self.weights, index);
+    }
+}
+
+// J_n(index). With x=index/2 <= 1 the alternating series remainder is bounded
+// by 1/(9!)².
+fn sidebands(weights: &mut [f32; 9], index: f32) {
+    let x = f64::from(index) * 0.5;
+    let mut leading = 1.;
+    for (n, weight) in weights.iter_mut().enumerate() {
+        let mut term = leading;
+        let mut sum = term;
+        for k in 1..=8 {
+            term *= -x * x / (k * (n + k)) as f64;
+            sum += term;
         }
+        *weight = sum as f32;
+        leading *= x / (n + 1) as f64;
     }
 }
 
@@ -52,6 +70,10 @@ impl Settings {
 pub(super) struct Operator {
     carrier: f64,
     modulator: f64,
+    /// A note's own index, where it has one, and its sidebands. Kept, since an
+    /// envelope rests for most of a note.
+    index: Option<f32>,
+    weights: [f32; 9],
 }
 
 fn pass(hz: f32) -> f32 {
@@ -63,10 +85,38 @@ impl Operator {
         if !s.enabled {
             return None;
         }
+        self.products(hz, s, s.index.min(1.), &s.weights)
+    }
+
+    /// As `tick`, for a note whose envelope or velocity moves the index by
+    /// `moved`. The share then follows the most they ever add, so that at index
+    /// 0 the operator is a sine and not silence.
+    #[inline(never)]
+    pub(super) fn bent(&mut self, hz: f32, s: &Settings, moved: f32) -> Option<(f32, f32)> {
+        let Some(reach) = s.reach else {
+            return self.tick(hz, s);
+        };
+        let index = (s.index + moved).clamp(0., 2.);
+        if self.index != Some(index) {
+            self.index = Some(index);
+            sidebands(&mut self.weights, index);
+        }
+        let weights = self.weights;
+        self.products(hz, s, (s.index + reach).min(1.), &weights)
+    }
+
+    // `fm` is the FM share, `weights` the sidebands of the index in force.
+    #[inline(always)]
+    fn products(
+        &mut self,
+        hz: f32,
+        s: &Settings,
+        fm: f32,
+        weights: &[f32; 9],
+    ) -> Option<(f32, f32)> {
         let rate = (hz * s.ratio).min(20_000.);
         self.carrier = (self.carrier + f64::from(hz) / RATE as f64).fract();
         self.modulator = (self.modulator + f64::from(rate) / RATE as f64).fract();
-        let fm = s.index.min(1.);
         let mix = s.am + s.ring + fm;
         if mix == 0. {
             return None;
@@ -75,11 +125,11 @@ impl Operator {
         let (ms, mc) = (TAU * self.modulator).sin_cos();
         let (mut sn, mut cn) = (ms, mc);
         let am = s.am / (1. + s.am);
-        let mut sample = carrier as f32 * (am + fm * s.weights[0]);
+        let mut sample = carrier as f32 * (am + fm * weights[0]);
         // sin(c + I sin m) = sum J_n(I) sin(c + n m).
         // J_-n = (-1)^n J_n. Omitted orders contribute < 6e-6
         // in amplitude. AM and ring reuse the first pair with even sign.
-        for n in 1..s.weights.len() {
+        for (n, weight) in weights.iter().enumerate().skip(1) {
             let offset = n as f32 * rate;
             if offset - hz >= 22_000. {
                 break;
@@ -88,7 +138,8 @@ impl Operator {
             let minus = (carrier * cn - cos * sn) as f32 * pass(hz - offset);
             if n == 1 {
                 sample += 0.5 * (am * s.am + s.ring) * (plus + minus);
-                if fm == 0. {
+                // Nothing further out is heard either.
+                if fm * weight == 0. {
                     break;
                 }
             }
@@ -97,7 +148,7 @@ impl Operator {
             } else {
                 plus - minus
             };
-            sample += fm * s.weights[n] * pair;
+            sample += fm * weight * pair;
             (sn, cn) = (sn * mc + cn * ms, cn * mc - sn * ms);
         }
         Some((mix.min(1.), sample / mix.max(1.)))
@@ -107,6 +158,62 @@ impl Operator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Summed by the same law far past where it matters.
+    fn exact(index: f64) -> [f64; 9] {
+        let h = index * 0.5;
+        let mut leading = 1.;
+        std::array::from_fn(|n| {
+            let (mut term, mut sum) = (leading, leading);
+            for k in 1..=30 {
+                term *= -h * h / (k * (n + k)) as f64;
+                sum += term;
+            }
+            leading *= h / (n + 1) as f64;
+            sum
+        })
+    }
+
+    // The bell's envelope, a 1 ms strike and then a decay, against FM worked
+    // out directly in f64, with the same taper on the upper sidebands.
+    #[test]
+    fn a_struck_index_follows_exact_fm_sample_by_sample() {
+        for (hz, ratio) in [(65.4, 2.), (261.6, 3.5), (3520., 3.5), (4186., 16.)] {
+            let s = Settings {
+                ratio,
+                reach: Some(2.),
+                ..Settings::default()
+            };
+            let mut op = Operator::default();
+            let (mut c, mut m) = (0., 0.);
+            let rate = f64::from(hz * ratio).min(20_000.);
+            for i in 0..15_000 {
+                let index = if i <= 48 {
+                    2. * smooth(i as f32 / 48.)
+                } else {
+                    2. - 2. * smooth((i - 48) as f32 / 14_400.)
+                };
+                let (mix, sample) = op.bent(hz, &s, index).unwrap();
+                assert_eq!(mix, 1.);
+                c += f64::from(hz) / RATE as f64;
+                m += rate / RATE as f64;
+                let j = exact(f64::from(index));
+                let expected: f64 = (-8_i32..=8)
+                    .map(|n| {
+                        let sign = if n < 0 && n % 2 != 0 { -1. } else { 1. };
+                        let f = f64::from(hz) + f64::from(n) * rate;
+                        sign * j[n.unsigned_abs() as usize]
+                            * (TAU * (c + f64::from(n) * m)).sin()
+                            * f64::from(pass(f as f32))
+                    })
+                    .sum();
+                assert!(
+                    (f64::from(sample) - expected).abs() < 2e-6,
+                    "{hz} {ratio} frame {i}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn partial_am_and_combined_peak_bounds() {

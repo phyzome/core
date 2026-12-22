@@ -12,6 +12,7 @@ pub(super) struct Moves {
     pub(super) pitch: f32,
     pub(super) cutoff: f32,
     pub(super) width: f32,
+    pub(super) index: f32,
     resonance: f32,
     level: f32,
     pan: f32,
@@ -22,6 +23,7 @@ impl Moves {
         pitch: 0.,
         cutoff: 0.,
         width: 0.,
+        index: 0.,
         resonance: 0.,
         level: 1.,
         pan: 0.,
@@ -68,7 +70,9 @@ pub(super) fn routed(p: &Performance) -> bool {
         p.mod_cutoff_octaves,
         p.mod_resonance,
         p.mod_level_db,
+        p.mod_fm_index,
         p.vel_cutoff_octaves,
+        p.vel_fm_index,
     ]
     .iter()
     .any(|&amount| amount != 0.)
@@ -88,6 +92,7 @@ impl Controls {
         if p.filter_octaves != 0. {
             moves.cutoff += p.filter_octaves as f32 * self.filter.at(i, gate);
         }
+        moves.index += p.mod_fm_index as f32 * e + p.vel_fm_index as f32 * velocity;
         moves.resonance += p.mod_resonance as f32 * e;
         if p.mod_level_db != 0. {
             moves.level *= (p.mod_level_db as f32 * e * (LOG2_10 / 20.)).exp2();
