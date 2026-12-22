@@ -99,7 +99,7 @@ fn malformed_banks_refuse_the_whole_batch() {
     let initial = kit(d);
     for modes in [
         json!([]),
-        Value::Array(vec![bank()[0].clone(); 6]),
+        Value::Array(vec![bank()[0].clone(); 9]),
         json!([[220, 0.3, 120]]),
         json!([{"frequency_hz":220,"amplitude":0.3}]),
         json!([{"frequency_hz":220,"amplitude":0.3,"decay_ms":120,"extra":1}]),

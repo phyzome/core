@@ -1097,7 +1097,7 @@ mod tests {
         );
         assert!(
             text.ends_with(
-                "op 0 (set): param: unknown variant \"bogus\"; allowed: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\""
+                "op 0 (set): param: unknown variant \"bogus\"; allowed: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"cutoff_hz\", \"resonance\", \"pulse_width\", \"filter_mode\", \"osc_wave\", \"lfo2_hz\", \"lfo2_depth\", \"lfo2_wave\", \"lfo2_target\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\", \"sweep_semitones\", \"sweep_ms\""
             ),
             "{text}"
         );
@@ -1112,7 +1112,7 @@ mod tests {
         let text = explain("edit", r#"{"op":"set","layer":"pad"}"#, &dummy);
         assert!(
             text.ends_with(
-                "op 0 (set): missing field `param` or `values`; allowed values: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\""
+                "op 0 (set): missing field `param` or `values`; allowed values: \"gain\", \"gain_db\", \"pan\", \"width\", \"bass_mono_hz\", \"tone\", \"space\", \"mute\", \"voice\", \"lfo_hz\", \"lfo_depth\", \"lfo_target\", \"lfo_wave\", \"detune_cents\", \"drive\", \"attack_ms\", \"release_ms\", \"thickness\", \"pwm\", \"cutoff_hz\", \"resonance\", \"pulse_width\", \"filter_mode\", \"osc_wave\", \"lfo2_hz\", \"lfo2_depth\", \"lfo2_wave\", \"lfo2_target\", \"noise\", \"strike\", \"damping\", \"decay_ms\", \"tune_semitones\", \"body\", \"sweep_semitones\", \"sweep_ms\""
             ),
             "{text}"
         );

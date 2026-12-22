@@ -2,6 +2,30 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.7.1
+
+21 December 2026. New sounds: more ways to shape and move a synth note, a kit that can be tuned, and rougher or rhythmic effects. Nothing was removed, renamed or retyped, and existing scores render identically.
+
+### New
+
+- **Filter.** `set` takes `cutoff_hz` and `resonance`, until now only lanes, and `filter_mode`: `low`, `band` or `high`. The `performance` option `cutoff_tracking` makes a set cutoff follow the key. See `phyzome guide filter`.
+- **Oscillators.** `osc_wave` chooses `saw`, `pulse`, `triangle` or `sine`; `pulse_width` sets the pulse on `poly` and `velvet`, fixed or with a lane.
+- **LFOs.** A second LFO (`lfo2_hz`, `lfo2_depth`, `lfo2_wave`, `lfo2_target`), the shapes `square`, `sample_hold` and `smooth_random`, and the targets `level`, `pan` and `pulse_width`. See `phyzome guide modulation`.
+- **An envelope in each note.** `mod_attack_ms`, `mod_decay_ms`, `mod_sustain` and `mod_release_ms` move pitch, cutoff, resonance, FM index or level. Velocity can move the cutoff, the FM index and the envelope's reach.
+- **Bells and breath.** `fm_index` is also a `performance` option, and an envelope on it strikes bright and settles to a sine. `mod_filter` sends the operator through the filter. `noise_level` adds noise inside each note.
+- **Drums.** `sweep_semitones` and `sweep_ms` bend each strike of `thump`, `rim` and `tick`. `resonators` takes up to eight modes instead of five, and `resonator_key` lets the bank follow the key.
+- **Effects.** The lanes `crush`, `fold` and `hard_clip` on every voice; `delay_sync_beats` sets the echo in beats and `ping_pong` alternates its sides. `noise_resonance` adds a peak to the `continuous` noise bed.
+- **Undoing a set filter or width.** The value `"auto"` gives `cutoff_hz`, `resonance` and `pulse_width` back to the voice.
+- **Guidance.** New topics `filter` and `modulation`, and a recipe in the skill for transposing a layer in place.
+
+### Good to know
+
+- `band` and `high` make a part quieter, often by 6 dB or more, and are not corrected: use `gain_db`.
+- `crush`, `fold` and `hard_clip` alias by design. `fold` and `hard_clip` also add level.
+- `delay_sync_beats` follows the base tempo, not a tempo map, and its time is held within 10 to 1500 ms.
+- The project format stays version 1, but 0.7.0 and earlier refuse a project that uses any of these additions.
+- Refusals that list the allowed controls or values now include the new ones.
+
 ## 0.7.0
 
 21 December 2026.

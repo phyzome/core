@@ -1,18 +1,26 @@
 # Releasing PHYZOME
 
-A release is one commit of `main`, built and checked by the release workflow, then served from the site. From the tag to the install line serving the new version takes about half an hour, most of it waiting for builds.
+A release is one commit of `main`, built and checked by the release workflow, then served from the site. From the tag to the install line serving the new version takes about half an hour, most of it waiting for builds; the tag itself waits for the checks of the merged commit.
 
-## Before the tag
+## Before the merge
 
 1. Every change reaches `main` through a pull request whose checks pass: formatting, lint and tests on Linux and macOS with the current Rust, a compile-only check with the minimum Rust, the dependency licences, and the scan for private text.
-2. `Cargo.toml` and `Cargo.lock` name the new version, and `CHANGELOG.md` has a `## <version>` section whose first line is the release date.
+2. `Cargo.toml` and `Cargo.lock` name the new version, and `CHANGELOG.md` has a `## <version>` section whose first line is the release date, as in `21 December 2026.`
 
-## The tag builds the release
+**Merging that version bump releases it**: no further step stands between the merge and a public pre-release. To merge a version that should not go out yet, let the first line of its changelog section say `Unreleased` instead of a date.
+
+## The merge makes the tag
+
+When all checks of the merged commit have passed on `main`, `.github/workflows/tag.yml` runs `scripts/release/tag.sh`. If the version in `Cargo.toml` has a dated changelog section and no tag yet, it tags that commit `v<version>` and starts the release workflow. Otherwise it changes nothing and says why. A second merge before those checks finish cancels them, and the tag then goes to the later commit: let a version bump finish before merging anything else.
+
+If that workflow is unavailable, a maintainer makes the tag by hand, **after the checks on `main` have finished**: the release refuses a commit whose checks are still running. If that happens, run the failed release again once they pass.
 
 ```sh
-git tag -a v0.7.0 -m 'PHYZOME 0.7.0' <commit of main>
-git push origin v0.7.0
+git tag -a v0.7.1 -m 'PHYZOME 0.7.1' <commit of main>
+git push origin v0.7.1
 ```
+
+## The tag builds the release
 
 The workflow `.github/workflows/release.yml` then:
 

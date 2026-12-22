@@ -1,7 +1,16 @@
 use super::*;
 use crate::audio::voices;
-use crate::control::{Cursor, Curve, Lane, Param, Point};
+use crate::control::{Cursor, Curve, Gesture, Lane, Link, Param, Point};
 use crate::model::Drum;
+
+mod bell;
+mod edge;
+mod envelope;
+mod filter;
+mod lfo;
+mod movement;
+mod osc;
+mod together;
 
 const BEAT: usize = 12_000;
 const FRAMES: usize = 18_000;
@@ -64,6 +73,42 @@ fn dry(l: &Layer) -> Vec<Stereo> {
 }
 
 #[test]
+fn only_analog_performance_and_held_controls_need_the_scheduler() {
+    for name in ["round", "poly", "velvet"] {
+        let plain = layer(name);
+        assert!(!needs_scheduler(&plain), "{name}: plain");
+        let mut l = plain.clone();
+        l.performance = Some(Performance::default());
+        assert!(needs_scheduler(&l), "{name}: performance");
+        for param in HELD {
+            let mut l = plain.clone();
+            l.lanes = vec![lane(param, 0.5, 0.5)];
+            assert!(needs_scheduler(&l), "{name}: {param:?} lane");
+            let mut l = plain.clone();
+            l.gestures = vec![Gesture {
+                id: "g".into(),
+                points: lane(param, 0., 1.).points,
+                links: vec![Link {
+                    param,
+                    from: 0.5,
+                    to: 0.5,
+                }],
+            }];
+            assert!(needs_scheduler(&l), "{name}: {param:?} gesture");
+        }
+        let mut l = plain.clone();
+        l.lanes = vec![lane(Param::RoomSend, 0., 1.), lane(Param::Gain, 0., 1.)];
+        assert!(!needs_scheduler(&l), "{name}: effects only");
+    }
+    for name in ["thump", "rim", "tick", "kick", "bass", "pad", "lead"] {
+        let mut l = layer(name);
+        l.performance = Some(Performance::default());
+        l.lanes = vec![lane(Param::Tone, 0., 1.)];
+        assert!(!needs_scheduler(&l), "{name}");
+    }
+}
+
+#[test]
 fn original_voice_order_and_cc_survive_fx_and_unity_performance_controls() {
     for name in [
         "round", "poly", "velvet", "thump", "rim", "tick", "pad", "lead",
@@ -110,6 +155,8 @@ fn every_held_control_changes_the_current_voice_only_from_the_edit() {
         for param in HELD {
             let (a, b) = match param {
                 Param::Thickness | Param::Pwm if name != "velvet" => continue,
+                Param::PulseWidth if name == "round" => continue,
+                Param::PulseWidth => (0.1, 0.5),
                 Param::DetuneCents => (0., 30.),
                 Param::CutoffHz => (35., 16000.),
                 Param::LfoHz => (0.01, 12.),

@@ -235,11 +235,22 @@ fn sample(name: &str) -> Value {
         "decay_ms" => json!(100),
         "tune_semitones" => json!(2),
         "body" => json!(0.3),
+        "cutoff_hz" => json!(900),
+        "resonance" => json!(0.4),
+        "pulse_width" => json!(0.4),
+        "filter_mode" => json!("band"),
+        "osc_wave" => json!("saw"),
+        "lfo2_hz" => json!(2),
+        "lfo2_depth" => json!(0.3),
+        "lfo2_wave" => json!("square"),
+        "lfo2_target" => json!("pan"),
+        "sweep_semitones" => json!(5),
+        "sweep_ms" => json!(90),
         other => panic!("no sample value chosen for {other}"),
     }
 }
 
-/// The 24 params `set` accepts besides `voice`, each with the layer that
+/// The 35 params `set` accepts besides `voice`, each with the layer that
 /// has it, read from the binary (not typed in).
 fn eligible_params(dir: &Path) -> Vec<(String, &'static str)> {
     let catalog = cli(dir, &["params"], true);
@@ -257,10 +268,10 @@ fn eligible_params(dir: &Path) -> Vec<(String, &'static str)> {
 }
 
 #[test]
-fn values_op_names_all_24_eligible_params_and_excludes_voice() {
+fn values_op_names_all_35_eligible_params_and_excludes_voice() {
     let tmp = values_project();
     let names = eligible_params(tmp.path());
-    assert_eq!(names.len(), 24, "{names:?}");
+    assert_eq!(names.len(), 35, "{names:?}");
     assert!(!names.iter().any(|(n, _)| n == "voice"), "{names:?}");
 }
 
@@ -551,8 +562,8 @@ fn values_op_unknown_parameter_excludes_param_prefix_and_voice() {
         error,
         "op 0 (set): values.frobnicate: unknown parameter: frobnicate; allowed: gain, gain_db, \
          pan, width, bass_mono_hz, tone, space, mute, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
-         detune_cents, drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and \
-         noise, strike, damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+         detune_cents, drive, attack_ms, release_ms, thickness, pwm, cutoff_hz, resonance, pulse_width, filter_mode, osc_wave, lfo2_hz, lfo2_depth, lfo2_wave, lfo2_target (poly, round, velvet) and \
+         noise, strike, damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick)"
     );
     assert!(!error.contains("param:"), "{error}");
     assert!(!error.contains("voice"), "{error}");
@@ -585,8 +596,8 @@ fn plain_set_unknown_parameter_message_is_pinned() {
         error,
         "op 0 (set): param: unknown parameter: frobnicate; allowed: gain, gain_db, pan, width, \
          bass_mono_hz, tone, space, mute, voice, lfo_hz, lfo_depth, lfo_target, lfo_wave, \
-         detune_cents, drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and \
-         noise, strike, damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+         detune_cents, drive, attack_ms, release_ms, thickness, pwm, cutoff_hz, resonance, pulse_width, filter_mode, osc_wave, lfo2_hz, lfo2_depth, lfo2_wave, lfo2_target (poly, round, velvet) and \
+         noise, strike, damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick)"
     );
 }
 
@@ -621,8 +632,8 @@ fn values_op_empty_entry_name_is_visible() {
         error,
         "op 0 (set): values.\"\": unknown parameter: \"\"; allowed: gain, gain_db, pan, width, \
          bass_mono_hz, tone, space, mute, lfo_hz, lfo_depth, lfo_target, lfo_wave, detune_cents, \
-         drive, attack_ms, release_ms, thickness, pwm (poly, round, velvet) and noise, strike, \
-         damping, decay_ms, tune_semitones, body (thump, rim, tick)"
+         drive, attack_ms, release_ms, thickness, pwm, cutoff_hz, resonance, pulse_width, filter_mode, osc_wave, lfo2_hz, lfo2_depth, lfo2_wave, lfo2_target (poly, round, velvet) and noise, strike, \
+         damping, decay_ms, tune_semitones, body, sweep_semitones, sweep_ms (thump, rim, tick)"
     );
 
     // Two empty entries is a duplicate key, also named visibly.

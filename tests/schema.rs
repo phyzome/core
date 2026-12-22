@@ -1203,7 +1203,7 @@ fn set_values_schema_covers_every_eligible_param_and_excludes_voice() {
         })
         .filter(|n| n != "voice")
         .collect();
-    assert_eq!(names.len(), 24, "{names:?}");
+    assert_eq!(names.len(), 35, "{names:?}");
 
     let edit = b.ok(dir, &["schema", "edit"]);
     let doc = &edit["schema"];
@@ -1267,7 +1267,11 @@ fn set_values_schema_covers_every_eligible_param_and_excludes_voice() {
                     .iter()
                     .find(|branch| branch["properties"]["param"]["const"] == *name)
                     .unwrap();
-                let v = &branch["properties"]["value"];
+                let mut v = &branch["properties"]["value"];
+                // A number or "auto": take the number.
+                if let Some(forms) = v.get("oneOf").and_then(Value::as_array) {
+                    v = &forms[0];
+                }
                 if let Some(e) = v.get("enum").and_then(Value::as_array) {
                     e[0].clone()
                 } else if v.get("type").and_then(Value::as_str) == Some("boolean") {

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 const ALL: &[&str] = &VOICES;
 pub(crate) const ANALOG: &[&str] = &["poly", "round", "velvet"];
 const VELVET: &[&str] = &["velvet"];
+const PULSED: &[&str] = &["poly", "velvet"];
 const KIT: &[&str] = &["thump", "rim", "tick"];
 
 #[derive(Serialize)]
@@ -79,8 +80,8 @@ params! {
     LfoHz: "lfo_hz", 0.01, 12., "Hz", "log", "held", ANALOG, Source("synth.lfo_hz");
     Thickness: "thickness", 0., 1., "fraction", "linear", "held", VELVET, Source("synth.thickness");
     Pwm: "pwm", 0., 1., "fraction", "linear", "held", VELVET, Source("synth.pwm");
-    CutoffHz: "cutoff_hz", 35., 16000., "Hz", "log", "held", ANALOG, Source("voice-derived");
-    Resonance: "resonance", 0., 1., "fraction", "linear", "held", ANALOG, Source("voice-derived");
+    CutoffHz: "cutoff_hz", 35., 16000., "Hz", "log", "held", ANALOG, Source("synth.cutoff_hz");
+    Resonance: "resonance", 0., 1., "fraction", "linear", "held", ANALOG, Source("synth.resonance");
     Strike: "strike", 0., 1., "fraction", "linear", "onset", KIT, Source("drum.strike");
     Damping: "damping", 0., 1., "fraction", "linear", "onset", KIT, Source("drum.damping");
     Noise: "noise", 0., 1., "fraction", "linear", "onset", KIT, Source("drum.noise");
@@ -115,6 +116,13 @@ params! {
     AmDepth: "am_depth", 0., 1., "fraction", "linear", "held", ANALOG, Fixed(0.);
     RingMix: "ring_mix", 0., 1., "fraction", "linear", "held", ANALOG, Fixed(0.);
     FmIndex: "fm_index", 0., 2., "rad", "linear", "held", ANALOG, Fixed(0.);
+    Crush: "crush", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
+    Fold: "fold", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
+    HardClip: "hard_clip", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
+    PingPong: "ping_pong", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
+    DelaySyncBeats: "delay_sync_beats", 0., 4., "beats", "linear", "mix", ALL, Fixed(0.);
+    NoiseResonance: "noise_resonance", 0., 1., "fraction", "linear", "continuous", ANALOG, Fixed(0.);
+    PulseWidth: "pulse_width", 0.05, 0.95, "fraction", "linear", "held", PULSED, Source("synth.pulse_width");
 }
 
 // The same wire name may have different defaults and applicability for
@@ -188,6 +196,11 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
         };
         rows.push(json!({"op":"resonators","id":id,"unit":unit,"scale":scale,"min":min,"max":max,"default":"required","voices":KIT,"replaces":"resonators","min_modes":1,"max_modes":model::MAX_RESONATORS}));
     }
+    let [low, high] = model::RESONATOR_KEY;
+    rows.push(
+        json!({"op":"resonators","id":"resonator_key","unit":"MIDI key","scale":"linear",
+        "min":low,"max":high,"default":"absent","voices":KIT,"replaces":"resonators"}),
+    );
     for (id, default, unit, scale, min, max) in [
         ("pitch", 0, "semitones", "linear", -48., 48.),
         ("speed", 1, "factor", "log", 1. / 16., 16.),
@@ -218,6 +231,7 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
         for &name in names {
             let voices = match name {
                 "thickness" | "pwm" => VELVET,
+                "pulse_width" => PULSED,
                 _ => voices,
             };
             let mut row = if let Some(spec) = fixed.get(name) {
@@ -236,14 +250,18 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
             if matches!(name, "thickness" | "pwm") {
                 row["required_in_patch"] = json!(VELVET);
             }
+            if matches!(name, "cutoff_hz" | "resonance" | "pulse_width") {
+                row["off"] = json!("auto");
+            }
             row["default"] = match name {
                 // Voice is mandatory on creation. Setting the current voice is a no-op.
                 "voice" => json!("layer.voice"),
-                "gain_db" => fixed[name]["default"].clone(),
+                "cutoff_hz" | "resonance" | "pulse_width" => json!("auto"),
                 "mute" => json!(false),
                 "width" => json!(1.),
                 "bass_mono_hz" => json!(0.),
                 "pan" => json!(new::DEFAULT_PAN),
+                _ if fixed[name].get("default").is_some() => fixed[name]["default"].clone(),
                 _ => {
                     let mut values = json!({});
                     for &voice in voices {
@@ -275,6 +293,12 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
         rows.push(row);
     }
     rows
+}
+
+// A static field left out of the file at its default.
+fn plain(table: &model::Limits, id: &str, unit: &str, scale: &str, default: f64) -> Value {
+    let (min, max) = model::limit(table, id);
+    json!({"min":min,"max":max,"unit":unit,"scale":scale,"default":default})
 }
 
 pub fn catalog() -> Value {
@@ -309,7 +333,15 @@ pub fn catalog() -> Value {
         "lfo_target": {"choices":model::TARGETS,"unit":"target","scale":"choice"},
         "lfo_wave": {"choices":model::WAVES,"unit":"waveform","scale":"choice"},
         "attack_ms": {"min":attack_min,"max":attack_max,"unit":"ms","scale":"log"},
-        "release_ms": {"min":release_min,"max":release_max,"unit":"ms","scale":"log"}
+        "release_ms": {"min":release_min,"max":release_max,"unit":"ms","scale":"log"},
+        "filter_mode": {"choices":model::FILTER_MODES,"unit":"filter","scale":"choice","default":"low"},
+        "osc_wave": {"choices":model::OSC_WAVES,"unit":"waveform","scale":"choice","default":"default"},
+        "lfo2_hz": plain(model::SYNTH_LIMITS, "lfo2_hz", "Hz", "log", 1.),
+        "lfo2_depth": plain(model::SYNTH_LIMITS, "lfo2_depth", "fraction", "linear", 0.),
+        "lfo2_wave": {"choices":model::WAVES,"unit":"waveform","scale":"choice","default":"sine"},
+        "lfo2_target": {"choices":model::TARGETS,"unit":"target","scale":"choice","default":"filter"},
+        "sweep_semitones": plain(model::DRUM_LIMITS, "sweep_semitones", "semitones", "linear", 0.),
+        "sweep_ms": plain(model::DRUM_LIMITS, "sweep_ms", "ms", "log", model::SWEEP_MS)
     });
     json!({
         "controls": controls(&patches, &performance, &fixed, &defaults),
@@ -327,8 +359,8 @@ pub fn catalog() -> Value {
         "limits": {"native_points": super::MAX_POINTS, "points_per_curve": super::MAX_CURVE},
         "set": {
             "layer": ["gain","gain_db","pan","width","tone","space","bass_mono_hz","mute","voice"],
-            "synth": ["drive","detune_cents","lfo_depth","lfo_hz","lfo_target","lfo_wave","attack_ms","release_ms","thickness","pwm"],
-            "drum": ["noise","strike","damping","body","decay_ms","tune_semitones"],
+            "synth": ["drive","detune_cents","lfo_depth","lfo_hz","lfo_target","lfo_wave","attack_ms","release_ms","thickness","pwm","cutoff_hz","resonance","pulse_width","filter_mode","osc_wave","lfo2_hz","lfo2_depth","lfo2_wave","lfo2_target"],
+            "drum": ["noise","strike","damping","body","decay_ms","tune_semitones","sweep_semitones","sweep_ms"],
             "static_only": fixed
         }
     })

@@ -8,6 +8,7 @@ pub(crate) struct Generator {
     pink: [f32; 7],
     brown: f32,
     low: Pole,
+    peak: Peak,
     high: Pole,
 }
 
@@ -23,16 +24,23 @@ impl Generator {
             pink: [0.; 7],
             brown: 0.,
             low: Pole::default(),
+            peak: Peak::default(),
             high: Pole::default(),
         }
     }
 
     #[cfg(test)]
     fn next(&mut self, lowpass_hz: f32, highpass_hz: f32) -> f32 {
-        self.filtered(lowpass_hz, highpass_hz, [1.; 2])
+        self.filtered(lowpass_hz, highpass_hz, 0., [1.; 2])
     }
 
-    pub(super) fn filtered(&mut self, lowpass_hz: f32, highpass_hz: f32, wet: [f32; 2]) -> f32 {
+    pub(super) fn filtered(
+        &mut self,
+        lowpass_hz: f32,
+        highpass_hz: f32,
+        resonance: f32,
+        wet: [f32; 2],
+    ) -> f32 {
         let white = self.noise.next();
         // Similar RMS across colours, with headroom for filter transients.
         let sample = match self.color {
@@ -56,7 +64,21 @@ impl Generator {
                 self.brown
             }
         };
-        let low = self.low.lowpass(sample, lowpass_hz, sample);
+        let mut low = self.low.lowpass(sample, lowpass_hz, sample);
+        if resonance > 0. && lowpass_hz > 0. {
+            // The share of the noise's power about the cutoff, which the peak
+            // lifts: all of it for white, less the more lies in the bass.
+            let share = match self.color {
+                NoiseColor::White => 1.,
+                NoiseColor::Pink => 0.2,
+                NoiseColor::Brown => 15. / (15. + lowpass_hz),
+            };
+            let peaked = self.peak.lowpass(sample, lowpass_hz, resonance, share);
+            // The first quarter fades the two-pole filter in over the one-pole.
+            low += (4. * resonance).min(1.) * (peaked - low);
+        } else {
+            self.peak.rest(low);
+        }
         let low = sample * (1. - wet[0]) + low * wet[0];
         (low - wet[1] * self.high.lowpass(low, highpass_hz, 0.)).clamp(-1., 1.)
     }
@@ -86,6 +108,43 @@ impl Pole {
         let y = self.state + delta;
         self.state += 2. * delta;
         y
+    }
+}
+
+/// The resonant low-pass: a trapezoidal state-variable filter, which stays
+/// stable while its cutoff moves. Its Q runs from Butterworth to 12.
+#[derive(Clone, Default)]
+struct Peak {
+    set: [f32; 2],
+    coefficients: [f32; 4],
+    state: [f32; 2],
+}
+
+impl Peak {
+    fn lowpass(&mut self, x: f32, hz: f32, resonance: f32, share: f32) -> f32 {
+        const FLAT: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        if self.set != [hz, resonance] {
+            self.set = [hz, resonance];
+            let q = FLAT * (12. / FLAT).powf(resonance);
+            let g = (std::f32::consts::PI / RATE as f32 * hz).tan();
+            let a = 1. / (1. + g * (g + 1. / q));
+            // Turned down by what the peak adds: the bed keeps about the same
+            // power and stays clear of the clamp.
+            let power = 1. + share * (q / FLAT - 1.);
+            self.coefficients = [a, g * a, g * g * a, power.sqrt().recip()];
+        }
+        let [a1, a2, a3, gain] = self.coefficients;
+        let [band, low] = self.state;
+        let v3 = gain * x - low;
+        let v1 = a1 * band + a2 * v3;
+        let v2 = low + a2 * band + a3 * v3;
+        self.state = [2. * v1 - band, 2. * v2 - low];
+        v2
+    }
+
+    // Follow the one-pole while unused, to start from the level it is at.
+    fn rest(&mut self, low: f32) {
+        self.state = [0., low];
     }
 }
 

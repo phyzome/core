@@ -1,8 +1,8 @@
 //! One time-ordered scheduler for held controls, including during release.
-use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, smooth};
+use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, extended, lfo, smooth};
 use crate::control::{Cursor, Param};
 
-pub(in crate::audio::voices) const HELD: [Param; 14] = [
+pub(in crate::audio::voices) const HELD: [Param; 15] = [
     Param::ModRatio,
     Param::AmDepth,
     Param::RingMix,
@@ -17,7 +17,23 @@ pub(in crate::audio::voices) const HELD: [Param; 14] = [
     Param::Pwm,
     Param::CutoffHz,
     Param::Resonance,
+    Param::PulseWidth,
 ];
+
+// Only analog voices have one, and only settings that must be followed frame by
+// frame call for it. A layer sent down a plain path instead ignores them
+// without any error.
+pub(in crate::audio) fn needs_scheduler(layer: &Layer) -> bool {
+    let held = |param| HELD.contains(&param);
+    matches!(layer.voice.as_str(), "poly" | "round" | "velvet")
+        && (layer.performance.is_some()
+            || extended(layer)
+            || layer.lanes.iter().any(|lane| held(lane.param))
+            || layer
+                .gestures
+                .iter()
+                .any(|g| g.links.iter().any(|link| held(link.param))))
+}
 
 #[derive(Clone, Copy)]
 struct Event {
@@ -143,6 +159,8 @@ pub(in crate::audio) struct Scheduler {
     active: Vec<Playing>,
     phase: Option<f64>,
     cycles: f64,
+    // Followed only for a layer that is `extended`.
+    clocks: [lfo::Clock; 2],
 }
 
 impl Scheduler {
@@ -154,6 +172,7 @@ impl Scheduler {
             active: Vec::with_capacity(layer.notes.len()),
             cycles: c.patch.lfo_hz / RATE as f64,
             phase: None,
+            clocks: [lfo::Clock::START; 2],
             c,
             seed,
         }
@@ -187,6 +206,11 @@ impl Scheduler {
             && (self.phase.is_some() || hz != c.patch.lfo_hz as f32)
         {
             self.phase = Some((lfo + f64::from(hz) / RATE as f64).fract());
+        }
+        if c.extended {
+            let second = (c.patch.lfo2_hz / RATE as f64 * now as f64).fract();
+            self.clocks[0].follow(lfo);
+            self.clocks[1].follow(second);
         }
         while events.peek().is_some_and(|e| e.at == now) {
             let event = events.next().unwrap();
@@ -224,12 +248,16 @@ impl Scheduler {
         let depth = cursor
             .get(Param::LfoDepth)
             .unwrap_or(c.patch.lfo_depth as f32);
-        c.lfo(lfo as f32, depth);
-        c.modulation.update(cursor);
-        // lfo() initializes the ratio afresh, even for a filter LFO.
-        if let Some(st) = cursor.get(Param::PitchSemitones) {
-            c.pitch_ratio *= (st / 12.).exp2();
+        if c.extended {
+            c.lfos(&self.clocks, depth, self.seed, cursor);
+        } else {
+            c.lfo(lfo as f32, depth);
+            // The ratio was set afresh, even for a filter LFO.
+            if let Some(st) = cursor.get(Param::PitchSemitones) {
+                c.pitch_ratio *= (st / 12.).exp2();
+            }
         }
+        c.modulation.update(cursor);
         c.tone = (cursor.get(Param::Tone).unwrap_or(layer.tone as f32) + tone_offset).clamp(0., 1.);
         c.drive = cursor.get(Param::Drive).unwrap_or(c.drive);
         c.pwm = cursor.get(Param::Pwm).unwrap_or(c.pwm);
@@ -238,12 +266,14 @@ impl Scheduler {
             c.detune = (cents / 1200.).exp2();
             c.inner = c.detune.powf(0.37);
         }
-        c.cutoff = cursor.get(Param::CutoffHz);
-        // TPT damping = 1/Q; never approach undamped feedback.
-        c.damping = cursor.get(Param::Resonance).map(|r| 1.6 - 1.35 * r);
+        c.set_filter(cursor.get(Param::CutoffHz), cursor.get(Param::Resonance));
         active.retain_mut(|v| {
             let mut sample = [0.; 2];
-            v.voice.tick(&mut sample, now - v.start, cc, c);
+            if c.extended {
+                v.voice.tick_extended(&mut sample, now - v.start, cc, c);
+            } else {
+                v.voice.tick(&mut sample, now - v.start, cc, c);
+            }
             let gain = v
                 .fade
                 .map_or(1., |at| 1. - smooth((now - at) as f32 / SLEW as f32));

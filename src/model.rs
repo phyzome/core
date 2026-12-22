@@ -32,6 +32,11 @@ pub(crate) const SYNTH_LIMITS: &Limits = &[
     ("release_ms", 10., 3000.),
     ("thickness", 0., 1.),
     ("pwm", 0., 1.),
+    ("cutoff_hz", 35., 16000.),
+    ("resonance", 0., 1.),
+    ("pulse_width", 0.05, 0.95),
+    ("lfo2_hz", 0.01, 12.),
+    ("lfo2_depth", 0., 1.),
 ];
 pub(crate) const VOICE_PROCESSING_LIMITS: &Limits =
     &[("de_ess_db", -60., 0.), ("ceiling_dbtp", -24., 0.)];
@@ -40,7 +45,9 @@ pub(crate) const DUCK_LIMITS: &Limits = &[
     ("attack_ms", 0.1, 5000.),
     ("release_ms", 0.1, 10000.),
 ];
-pub(crate) const MAX_RESONATORS: usize = 5;
+pub(crate) const MAX_RESONATORS: usize = 8;
+/// The MIDI key at which a custom bank sounds as written.
+pub(crate) const RESONATOR_KEY: [f64; 2] = [0., 127.];
 pub(crate) const RESONATOR_LIMITS: &Limits = &[
     ("frequency_hz", 20., 18000.),
     ("amplitude", 0., 1.),
@@ -53,6 +60,8 @@ pub(crate) const DRUM_LIMITS: &Limits = &[
     ("decay_ms", 20., 600.),
     ("tune_semitones", -12., 12.),
     ("body", 0., 1.),
+    ("sweep_semitones", -24., 24.),
+    ("sweep_ms", 1., 500.),
 ];
 pub(crate) const TITLE_BYTES: usize = 256;
 /// Per project, across all layers.
@@ -127,6 +136,13 @@ pub struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     pub resonators: Option<Vec<Resonator>>,
+    /// Only with `resonators`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resonator_key: Option<f64>,
     /// Independent of the note scheduler and gated kit noise.
     #[serde(
         default,
@@ -518,6 +534,17 @@ fn is_unity(v: &f64) -> bool {
 fn is_zero(v: &f64) -> bool {
     *v == 0.
 }
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+fn sweep_ms() -> f64 {
+    SWEEP_MS
+}
+fn is_sweep_ms(v: &f64) -> bool {
+    *v == SWEEP_MS
+}
+/// The pitch sweep's length unless a drum gives its own.
+pub(crate) const SWEEP_MS: f64 = 60.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -528,6 +555,10 @@ pub struct Drum {
     pub decay_ms: f64,
     pub tune_semitones: f64,
     pub body: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sweep_semitones: f64,
+    #[serde(default = "sweep_ms", skip_serializing_if = "is_sweep_ms")]
+    pub sweep_ms: f64,
 }
 
 impl Drum {
@@ -545,6 +576,8 @@ impl Drum {
             decay_ms,
             tune_semitones: 0.,
             body,
+            sweep_semitones: 0.,
+            sweep_ms: SWEEP_MS,
         })
     }
 
@@ -555,19 +588,28 @@ impl Drum {
         check("damping", self.damping)?;
         check("decay_ms", self.decay_ms)?;
         check("tune_semitones", self.tune_semitones)?;
-        check("body", self.body)
+        check("body", self.body)?;
+        check("sweep_semitones", self.sweep_semitones)?;
+        check("sweep_ms", self.sweep_ms)
     }
 }
 
 /// The wire names of `Target` and `Wave`, for `schema`.
-pub(crate) const TARGETS: [&str; 2] = ["filter", "pitch"];
-pub(crate) const WAVES: [&str; 2] = ["sine", "triangle"];
+pub(crate) const TARGETS: [&str; 5] = ["filter", "pitch", "level", "pan", "pulse_width"];
+pub(crate) const WAVES: [&str; 5] = ["sine", "triangle", "square", "sample_hold", "smooth_random"];
+/// The wire names of `OscWave` and `FilterMode`.
+pub(crate) const OSC_WAVES: [&str; 5] = ["default", "saw", "pulse", "triangle", "sine"];
+pub(crate) const FILTER_MODES: [&str; 3] = ["low", "band", "high"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", try_from = "String")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Target {
+    #[default]
     Filter,
     Pitch,
+    Level,
+    Pan,
+    PulseWidth,
 }
 
 impl TryFrom<String> for Target {
@@ -577,16 +619,23 @@ impl TryFrom<String> for Target {
         match s.as_str() {
             "filter" => Ok(Self::Filter),
             "pitch" => Ok(Self::Pitch),
-            _ => Err("expected filter or pitch"),
+            "level" => Ok(Self::Level),
+            "pan" => Ok(Self::Pan),
+            "pulse_width" => Ok(Self::PulseWidth),
+            _ => Err("expected filter, pitch, level, pan or pulse_width"),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", try_from = "String")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Wave {
+    #[default]
     Sine,
     Triangle,
+    Square,
+    SampleHold,
+    SmoothRandom,
 }
 
 impl TryFrom<String> for Wave {
@@ -596,7 +645,58 @@ impl TryFrom<String> for Wave {
         match s.as_str() {
             "sine" => Ok(Self::Sine),
             "triangle" => Ok(Self::Triangle),
-            _ => Err("expected sine or triangle"),
+            "square" => Ok(Self::Square),
+            "sample_hold" => Ok(Self::SampleHold),
+            "smooth_random" => Ok(Self::SmoothRandom),
+            _ => Err("expected sine, triangle, square, sample_hold or smooth_random"),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", try_from = "String")]
+pub enum OscWave {
+    #[default]
+    Default,
+    Saw,
+    Pulse,
+    Triangle,
+    Sine,
+}
+
+impl TryFrom<String> for OscWave {
+    type Error = &'static str;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        match s.as_str() {
+            "default" => Ok(Self::Default),
+            "saw" => Ok(Self::Saw),
+            "pulse" => Ok(Self::Pulse),
+            "triangle" => Ok(Self::Triangle),
+            "sine" => Ok(Self::Sine),
+            _ => Err("expected default, saw, pulse, triangle or sine"),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", try_from = "String")]
+pub enum FilterMode {
+    #[default]
+    Low,
+    Band,
+    High,
+}
+
+impl TryFrom<String> for FilterMode {
+    type Error = &'static str;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        match s.as_str() {
+            "low" => Ok(Self::Low),
+            "band" => Ok(Self::Band),
+            "high" => Ok(Self::High),
+            _ => Err("expected low, band or high"),
         }
     }
 }
@@ -624,6 +724,38 @@ pub struct Synth {
         skip_serializing_if = "Option::is_none"
     )]
     pub pwm: Option<f64>,
+    /// The three optional values are the voice's own when absent.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cutoff_hz: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resonance: Option<f64>,
+    /// Poly and velvet only.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pulse_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub filter_mode: FilterMode,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub osc_wave: OscWave,
+    #[serde(default = "unity", skip_serializing_if = "is_unity")]
+    pub lfo2_hz: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lfo2_depth: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lfo2_wave: Wave,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lfo2_target: Target,
 }
 
 impl Synth {
@@ -652,6 +784,15 @@ impl Synth {
             lfo_target: Target::Filter,
             thickness: (voice == "velvet").then_some(0.72),
             pwm: (voice == "velvet").then_some(0.55),
+            cutoff_hz: None,
+            resonance: None,
+            pulse_width: None,
+            filter_mode: FilterMode::default(),
+            osc_wave: OscWave::default(),
+            lfo2_hz: 1.,
+            lfo2_depth: 0.,
+            lfo2_wave: Wave::default(),
+            lfo2_target: Target::default(),
         })
     }
 
@@ -685,7 +826,33 @@ impl Synth {
         check("detune_cents", self.detune_cents)?;
         check("drive", self.drive)?;
         check("attack_ms", self.attack_ms)?;
-        check("release_ms", self.release_ms)
+        check("release_ms", self.release_ms)?;
+        if voice == "round" {
+            if self.pulse_width.is_some() {
+                return Err("synth: pulse_width requires poly or velvet; this layer's voice is round, so omit it".into());
+            }
+            for (name, target) in [
+                ("lfo_target", self.lfo_target),
+                ("lfo2_target", self.lfo2_target),
+            ] {
+                if target == Target::PulseWidth {
+                    return Err(format!(
+                        "synth: {name} pulse_width requires poly or velvet; this layer's voice is round"
+                    ));
+                }
+            }
+        }
+        for (name, value) in [
+            ("cutoff_hz", self.cutoff_hz),
+            ("resonance", self.resonance),
+            ("pulse_width", self.pulse_width),
+        ] {
+            if let Some(value) = value {
+                check(name, value)?;
+            }
+        }
+        check("lfo2_hz", self.lfo2_hz)?;
+        check("lfo2_depth", self.lfo2_depth)
     }
 }
 
@@ -988,6 +1155,12 @@ impl Layer {
                 check("amplitude", m.amplitude)?;
                 check("decay_ms", m.decay_ms)?;
             }
+        }
+        if let Some(key) = self.resonator_key {
+            if self.resonators.is_none() {
+                return Err("resonator_key requires a resonators bank".into());
+            }
+            range("resonator_key", key, RESONATOR_KEY[0], RESONATOR_KEY[1])?;
         }
         if self.continuous.is_some() && !control::ANALOG.contains(&self.voice.as_str()) {
             return Err("continuous requires poly, round or velvet".into());

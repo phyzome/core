@@ -267,6 +267,7 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
                 duck: None,
                 voice_processing: None,
                 resonators: None,
+                resonator_key: None,
                 continuous: None,
                 id: format!("ch{}", ch + 1),
                 voice: "pluck".into(),

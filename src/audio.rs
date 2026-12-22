@@ -114,7 +114,13 @@ fn layer_audio(
                 frame[ch] += tone * (frame[ch] - low[ch]);
             }
         }
-    } else if layer.performance.is_some() || !layer.lanes.is_empty() || !layer.gestures.is_empty() {
+    // `perform` also serves layers that do not need the scheduler. Asking both
+    // keeps a new reason to schedule from being lost on the plain path.
+    } else if voices::needs_scheduler(layer)
+        || layer.performance.is_some()
+        || !layer.lanes.is_empty()
+        || !layer.gestures.is_empty()
+    {
         voices::perform(&mut audio, &curve, layer, beat, seed);
     } else {
         for note in &layer.notes {

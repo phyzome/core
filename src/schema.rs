@@ -80,7 +80,7 @@ const NOTES: [&str; 27] = [
     "Ids are unique within their list: layers, gestures of a layer, sections, motifs, locks, preference tags (across prefer and avoid), markers.",
     "References must exist: a layer named by an edit, lock, pattern held, recipe or request; a note index; a lane, gesture, section, motif or lock to remove; a take name.",
     "Length: at most 120 seconds on the tempo map (2 × bpm beats at constant tempo). Every note ends by beats (beat + len, on MIDI ticks of 1/480 beat, at least one tick long); automation, lane and gesture points, sections, motifs and lock windows lie within it. Notes on one layer may not overlap on the same key. Summed note lengths are at most 1800 seconds, before and after rounding to ticks.",
-    "Voice: a synth patch only on poly, round or velvet (thickness and pwm on velvet only, and then required); a drum patch only on thump, rim or tick. Look up (op,id) in `phyzome params` controls for set fields, lane targets (including gesture links) and non-default performance fields. Audio takes no performance settings.",
+    "Voice: a synth patch only on poly, round or velvet (thickness and pwm on velvet only, and then required; pulse_width on poly and velvet only); a drum patch only on thump, rim or tick. Look up (op,id) in `phyzome params` controls for set fields, lane targets (including gesture links) and non-default performance fields. Audio takes no performance settings.",
     "Curves: automation (CC1) points increase on distinct MIDI ticks; lane and gesture points increase on distinct 48 kHz frames, the last point is linear (curve omitted), c1 and c2 come with bezier only and bezier needs both. CC1, lanes and gestures use beat anchors and interpolate in elapsed frames between mapped anchors. One writer (lane or gesture link) per parameter per layer. A link's from and to differ.",
     "Totals per project: 8192 notes, 8192 automation points, 8192 lane and gesture points, 1024 motif notes.",
     "Locks: time locks need start and end and may omit layer; layer locks take no start or end; other kinds take both or neither. A lock blocks tempo, length and seed changes and adding or removing layers.",
@@ -294,6 +294,11 @@ fn layer_spec_props() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn resonator_key() -> Value {
+    let [min, max] = model::RESONATOR_KEY;
+    num(min, max)
+}
+
 fn defs() -> Map<String, Value> {
     let mut d = Map::new();
     let mut def = |name: &str, v: Value| {
@@ -429,16 +434,22 @@ fn defs() -> Map<String, Value> {
         .iter()
         .map(|(name, min, max)| {
             let v = num(*min, *max);
-            let v = if matches!(*name, "thickness" | "pwm") {
-                cross(v, "velvet only, and required on velvet")
-            } else {
-                v
+            let v = match *name {
+                "thickness" | "pwm" => cross(v, "velvet only, and required on velvet"),
+                "pulse_width" => cross(v, "poly and velvet only"),
+                "lfo2_hz" => dflt(v, 1),
+                "lfo2_depth" => dflt(v, 0),
+                _ => v,
             };
             (*name, v)
         })
         .collect();
     synth.push(("lfo_target", strings(&model::TARGETS)));
     synth.push(("lfo_wave", strings(&model::WAVES)));
+    synth.push(("filter_mode", dflt(strings(&model::FILTER_MODES), "low")));
+    synth.push(("osc_wave", dflt(strings(&model::OSC_WAVES), "default")));
+    synth.push(("lfo2_wave", dflt(strings(&model::WAVES), "sine")));
+    synth.push(("lfo2_target", dflt(strings(&model::TARGETS), "filter")));
     def(
         "synth",
         doc(
@@ -480,9 +491,22 @@ fn defs() -> Map<String, Value> {
     );
     let drum: Vec<(&str, Value)> = model::DRUM_LIMITS
         .iter()
-        .map(|(name, min, max)| (*name, num(*min, *max)))
+        .map(|(name, min, max)| {
+            let v = num(*min, *max);
+            let v = match *name {
+                "sweep_semitones" => dflt(v, 0),
+                "sweep_ms" => dflt(v, model::SWEEP_MS),
+                _ => v,
+            };
+            (*name, v)
+        })
         .collect();
-    let names: Vec<&str> = model::DRUM_LIMITS.iter().map(|(n, ..)| *n).collect();
+    // The sweep is left out of a file at its default.
+    let names: Vec<&str> = model::DRUM_LIMITS
+        .iter()
+        .map(|(n, ..)| *n)
+        .filter(|n| !n.starts_with("sweep_"))
+        .collect();
     def(
         "drum",
         doc(
@@ -577,6 +601,10 @@ fn defs() -> Map<String, Value> {
                     cross(rf("resonators"), "only on thump, rim or tick"),
                 ),
                 ("drum", cross(rf("drum"), "only on thump, rim or tick")),
+                (
+                    "resonator_key",
+                    cross(resonator_key(), "only with resonators"),
+                ),
                 ("performance", rf("performance")),
                 ("duck", rf("duck")),
                 (
@@ -1162,7 +1190,9 @@ fn edit_op() -> Value {
         (&edit::SET_LAYER[..], None),
         (
             &edit::SET_SYNTH[..],
-            Some("a layer whose voice is poly, round or velvet (thickness and pwm: velvet)"),
+            Some(
+                "a layer whose voice is poly, round or velvet (thickness and pwm: velvet; pulse_width: poly, velvet)",
+            ),
         ),
         (
             &edit::SET_DRUM[..],
@@ -1186,6 +1216,14 @@ fn edit_op() -> Value {
                 ),
                 "lfo_target" => strings(&model::TARGETS),
                 "lfo_wave" => strings(&model::WAVES),
+                "cutoff_hz" | "resonance" | "pulse_width" => json!({"oneOf": [
+                    limits(model::SYNTH_LIMITS, param),
+                    {"type":"string","const":"auto"},
+                ]}),
+                "filter_mode" => strings(&model::FILTER_MODES),
+                "osc_wave" => strings(&model::OSC_WAVES),
+                "lfo2_wave" => strings(&model::WAVES),
+                "lfo2_target" => strings(&model::TARGETS),
                 p if model::LAYER_LIMITS.iter().any(|(n, ..)| *n == p) => {
                     limits(model::LAYER_LIMITS, p)
                 }
@@ -1286,7 +1324,11 @@ fn edit_op() -> Value {
         ),
         op(
             "resonators",
-            vec![layer(), ("modes", rf("resonators"))],
+            vec![
+                layer(),
+                ("modes", rf("resonators")),
+                ("resonator_key", resonator_key()),
+            ],
             &["layer", "modes"],
         ),
         op("clear_resonators", vec![layer()], &["layer"]),
@@ -2623,9 +2665,12 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "resonators.modes",
-        "Replace all modes on thump, rim or tick.",
+        "Replace all modes on thump, rim or tick, 1 to 8 of them.",
     ),
-    ("resonator.frequency_hz", "Absolute sine frequency in Hz."),
+    (
+        "resonator.frequency_hz",
+        "Sine frequency in Hz, as heard at resonator_key or, without one, at every key.",
+    ),
     ("resonator.amplitude", "Linear weight before hit gain."),
     (
         "resonator.decay_ms",
@@ -2675,7 +2720,7 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "tone",
-        "Base brightness of the layer: 0 dark, 1 bright; CC1, lanes and the LFO move around it.",
+        "Base brightness of the layer: 0 dark, 1 bright; CC1, lanes and an LFO on the filter move around it.",
     ),
     (
         "space",
@@ -2695,11 +2740,11 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "layer.performance",
-        "How the voice plays: legato lines, glide, amp and filter contours, drift (see phyzome params); omit for defaults.",
+        "How each note plays: legato and glide, envelopes, velocity, FM, note noise, drift (see phyzome params); omit for defaults.",
     ),
     (
         "lanes",
-        "Curves over time, one per parameter (cutoff, sends, EQ, gain and more), each overriding that parameter's static value.",
+        "Curves over time, one per parameter (cutoff, sends, inserts, gain and more), each overriding that parameter's static value.",
     ),
     (
         "gestures",
@@ -2782,13 +2827,133 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "lfo_depth",
-        "LFO amount: 0 off; 1 sweeps the filter about ±1.65 octaves or the pitch about ±45 cents.",
+        "LFO amount, 0 off. At 1: filter ±1.65 octaves, pitch ±45 cents, level dips to silence, pan reaches both sides, pulse_width moves ±0.45.",
     ),
     (
         "lfo_target",
-        "What the LFO moves: the filter (brightness) or the pitch (vibrato).",
+        "What the LFO moves: filter (brightness), pitch (vibrato), level (tremolo), pan or pulse_width (poly and velvet).",
     ),
-    ("lfo_wave", "The LFO's shape: sine (smooth) or triangle."),
+    (
+        "lfo_wave",
+        "LFO shape: sine, triangle, square, sample_hold (a new random level each cycle) or smooth_random (glides between them).",
+    ),
+    (
+        "cutoff_hz",
+        "Fixed filter cutoff in Hz: tone, CC1, velocity and key no longer move it. Omitted, the voice's own, which set restores with \"auto\".",
+    ),
+    (
+        "resonance",
+        "Peak at the cutoff, 0..1 (1 is about 12 dB); omitted, the voice's own, which set restores with \"auto\".",
+    ),
+    (
+        "pulse_width",
+        "Poly and velvet: pulse width, 0.5 hollow, towards 0.05 or 0.95 thin; omitted, the voice's own, which set restores with \"auto\".",
+    ),
+    (
+        "filter_mode",
+        "What the filter keeps: low (below the cutoff), band (around it) or high (above it). Band and high are quieter; use gain_db.",
+    ),
+    (
+        "osc_wave",
+        "Oscillator waveform; default is the voice's own. Round keeps its sine sub, velvet its lower octave.",
+    ),
+    (
+        "lfo2_hz",
+        "Second LFO rate in cycles per second; no lane moves it.",
+    ),
+    (
+        "lfo2_depth",
+        "Second LFO amount, 0 off; it reaches as far as lfo_depth.",
+    ),
+    ("lfo2_wave", "The second LFO's shape, as lfo_wave."),
+    (
+        "lfo2_target",
+        "What the second LFO moves, as lfo_target; two on one target add up.",
+    ),
+    (
+        "sweep_semitones",
+        "Where each strike's tone starts, in semitones from its pitch, before it settles; the noise stays. 0 is none.",
+    ),
+    (
+        "sweep_ms",
+        "How fast the strike's sweep settles, in milliseconds: about a third is left after this time.",
+    ),
+    (
+        "resonator_key",
+        "MIDI key at which the custom bank sounds as written; other keys and tune_semitones move it. Omitted, every key sounds alike.",
+    ),
+    (
+        "mod_attack_ms",
+        "Modulation envelope: rise time in milliseconds.",
+    ),
+    (
+        "mod_decay_ms",
+        "Modulation envelope: decay time in milliseconds, down to mod_sustain.",
+    ),
+    (
+        "mod_sustain",
+        "Modulation envelope: level held while the note lasts, 0..1 of each amount.",
+    ),
+    (
+        "mod_release_ms",
+        "Modulation envelope: release time after the note ends, in milliseconds; it does not lengthen the note.",
+    ),
+    (
+        "mod_pitch_semitones",
+        "How far the modulation envelope moves the pitch, in semitones.",
+    ),
+    (
+        "mod_cutoff_octaves",
+        "How far the modulation envelope moves the cutoff, in octaves.",
+    ),
+    (
+        "mod_resonance",
+        "How far the modulation envelope moves the resonance, within 0..1.",
+    ),
+    (
+        "mod_fm_index",
+        "How far the modulation envelope moves the FM index, in radians: 2 with a short decay is a bell.",
+    ),
+    (
+        "mod_level_db",
+        "How far the modulation envelope moves the note's level, in dB.",
+    ),
+    (
+        "performance.fm_index",
+        "FM index of each note, in radians; an fm_index lane or gesture wins over it.",
+    ),
+    (
+        "mod_filter",
+        "Share of the operator (fm_index, am_depth, ring_mix) sent through the voice's filter instead of around it, 0..1.",
+    ),
+    (
+        "cutoff_tracking",
+        "How far a set or laned cutoff follows the note's key: 1 is an octave per octave from key 60, 0 not at all.",
+    ),
+    (
+        "vel_cutoff_octaves",
+        "How far full velocity moves the cutoff, in octaves; softer notes move it less.",
+    ),
+    (
+        "vel_fm_index",
+        "How far full velocity moves the FM index, in radians; softer notes move it less.",
+    ),
+    (
+        "vel_mod_amount",
+        "How much velocity scales the five mod_ amounts: 0 not at all, 1 fully.",
+    ),
+    (
+        "noise_level",
+        "Noise inside each note, before the filter, 0..1; at 1 about as loud as the oscillators.",
+    ),
+    (
+        "noise_attack_ms",
+        "The note noise's rise time in milliseconds.",
+    ),
+    (
+        "noise_decay_ms",
+        "The note noise's decay time in milliseconds, down to silence; it never outlasts the note.",
+    ),
     (
         "detune_cents",
         "Pitch spread between the oscillators, in cents: more is wider and more chorused.",
@@ -2847,7 +3012,7 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "stable",
-        "Drops the note's start time from its small variations (seeded by key, not by time). The synths' LFO still follows the clock, so identical strikes there also need lfo_depth 0.",
+        "Drops the note's start time from its small variations (seeded by key, not by time). The synths' LFOs still follow the clock, so identical strikes there also need lfo_depth and lfo2_depth 0.",
     ),
     (
         "legato",

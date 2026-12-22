@@ -27,6 +27,7 @@ fn fixture(voice: &str, notes: Vec<Note>) -> Layer {
         duck: None,
         voice_processing: None,
         resonators: None,
+        resonator_key: None,
         continuous: None,
         id: "solo".into(),
         voice: voice.into(),

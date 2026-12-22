@@ -86,6 +86,7 @@ impl LayerSpec {
             duck: None,
             voice_processing: None,
             resonators: None,
+            resonator_key: None,
             continuous: None,
             id: self.id.clone(),
             voice: self.voice.clone(),

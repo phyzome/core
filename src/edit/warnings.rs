@@ -1,6 +1,7 @@
 //! Advisory only. Track writes during validation, then check the winning
 //! writers against the final score, not transient states of the batch.
 use super::{Edit, Layer, Param, Project};
+use crate::model::{self, OscWave};
 
 #[derive(PartialEq)]
 enum Source {
@@ -8,6 +9,14 @@ enum Source {
     Lane,
     Gesture(String),
     Automation,
+    Performance,
+    /// A `set` that may have removed the cutoff `cutoff_tracking` follows.
+    CutoffCleared,
+    /// A write after which `pulse_width` may be asked for and never heard.
+    Width,
+    /// A write to either half of the bed's resonance: the amount, or the
+    /// low-pass it peaks at.
+    Bed,
 }
 
 pub(super) struct Target {
@@ -40,6 +49,48 @@ fn set_target(layer: &str, param: &str) -> Option<Target> {
 }
 
 pub(super) fn targets(edit: &Edit) -> Vec<Target> {
+    let mut all = written(edit);
+    let cleared: Vec<Target> = all
+        .iter()
+        .filter(|t| t.param == "cutoff_hz" && t.source == Source::Base)
+        .map(|t| Target {
+            layer: t.layer.clone(),
+            source: Source::CutoffCleared,
+            param: "cutoff_tracking",
+            db: false,
+        })
+        .collect();
+    all.extend(cleared);
+    // Any write here can leave a width idle; `changed` tells whether it did.
+    if let Edit::Set(super::SetOp { layer, .. })
+    | Edit::Lane { layer, .. }
+    | Edit::Gesture { layer, .. } = edit
+    {
+        all.push(Target {
+            layer: layer.clone(),
+            source: Source::Width,
+            param: "pulse_width",
+            db: false,
+        });
+    }
+    // Removing the low-pass leaves its resonance idle as well.
+    if let Edit::Lane { layer, .. }
+    | Edit::RemoveLane { layer, .. }
+    | Edit::Gesture { layer, .. }
+    | Edit::RemoveGesture { layer, .. } = edit
+    {
+        all.retain(|t| t.param != "noise_resonance");
+        all.push(Target {
+            layer: layer.clone(),
+            source: Source::Bed,
+            param: "noise_resonance",
+            db: false,
+        });
+    }
+    all
+}
+
+fn written(edit: &Edit) -> Vec<Target> {
     let target = |layer: &String, source, param| Target {
         layer: layer.clone(),
         source,
@@ -71,6 +122,9 @@ pub(super) fn targets(edit: &Edit) -> Vec<Target> {
             .map(|link| target(layer, Source::Gesture(gesture.id.clone()), link.param.id()))
             .collect(),
         Edit::Automation { layer, .. } => vec![target(layer, Source::Automation, "cc1")],
+        Edit::Performance { layer, performance } if performance.cutoff_tracking != 0. => {
+            vec![target(layer, Source::Performance, "cutoff_tracking")]
+        }
         _ => vec![],
     }
 }
@@ -92,6 +146,9 @@ fn fixed(l: &Layer, param: &str) -> Option<f64> {
         "lfo_depth" => l.synth?.lfo_depth,
         "thickness" => l.synth?.thickness?,
         "pwm" => l.synth?.pwm?,
+        "cutoff_hz" => l.synth?.cutoff_hz?,
+        "resonance" => l.synth?.resonance?,
+        "pulse_width" => l.synth?.pulse_width?,
         "noise" => l.drum?.noise,
         "strike" => l.drum?.strike,
         "body" => l.drum?.body,
@@ -115,12 +172,78 @@ fn link<'a>(l: &'a Layer, param: &str) -> Option<(&'a super::Gesture, &'a crate:
     })
 }
 
+// What moves a pulse width that the chosen shape has no edge to show: the set
+// value, a lane or gesture, and the depth of each LFO aimed at it.
+fn idle_width(l: &Layer) -> Option<impl PartialEq + '_> {
+    let synth = l.synth?;
+    if matches!(synth.osc_wave, OscWave::Default | OscWave::Pulse) {
+        return None;
+    }
+    let lfo = |target, depth: f64, lane_of: Option<&str>| {
+        (target == model::Target::PulseWidth
+            && (depth != 0.
+                || lane_of.is_some_and(|p| lane(l, p).is_some() || link(l, p).is_some())))
+        .then_some(depth)
+    };
+    let ways = (
+        synth.pulse_width,
+        writer(l, "pulse_width"),
+        lfo(synth.lfo_target, synth.lfo_depth, Some("lfo_depth")),
+        lfo(synth.lfo2_target, synth.lfo2_depth, None),
+    );
+    (ways != (None, (None, None), None, None)).then_some((synth.osc_wave, ways))
+}
+
+// What drives a parameter, without a gesture's other links.
+fn writer<'a>(
+    l: &'a Layer,
+    param: &str,
+) -> (
+    Option<&'a super::Lane>,
+    Option<(&'a [crate::control::Point], &'a crate::control::Link)>,
+) {
+    let link = link(l, param).map(|(g, a)| (&g.points[..], a));
+    (lane(l, param), link)
+}
+
+// The highest value a lane or gesture reaches: both stay between their anchors.
+fn peak(l: &Layer, param: &str) -> Option<f64> {
+    if let Some(a) = lane(l, param) {
+        return Some(a.points.iter().map(|p| p.value).fold(0., f64::max));
+    }
+    let (g, a) = link(l, param)?;
+    let values = g.points.iter().map(|p| a.from + (a.to - a.from) * p.value);
+    Some(values.fold(0., f64::max))
+}
+
 impl Target {
     fn changed(&self, old: Option<&Layer>, new: &Layer) -> bool {
         let p = self.param;
+        let tracking = |l: &Layer| l.performance.map_or(0., |p| p.cutoff_tracking);
         match &self.source {
             Source::Base => fixed(new, p).is_some_and(|v| Some(v) != old.and_then(|l| fixed(l, p))),
             Source::Automation => old.is_none_or(|l| l.automation != new.automation),
+            // Tracking written by the same batch has its own warning.
+            Source::CutoffCleared => old.is_some_and(|l| {
+                fixed(l, "cutoff_hz").is_some()
+                    && fixed(new, "cutoff_hz").is_none()
+                    && tracking(new) != 0.
+                    && tracking(l) == tracking(new)
+            }),
+            Source::Width => {
+                let now = idle_width(new);
+                now.is_some() && now != old.and_then(idle_width)
+            }
+            Source::Bed => {
+                peak(new, p).is_some_and(|v| v > 0.)
+                    && peak(new, "noise_lowpass_hz").is_none_or(|v| v == 0.)
+                    && old.is_none_or(|l| {
+                        [p, "noise_lowpass_hz"]
+                            .iter()
+                            .any(|p| writer(l, p) != writer(new, p))
+                    })
+            }
+            Source::Performance => tracking(new) != 0. && old.map(tracking) != Some(tracking(new)),
             Source::Lane => lane(new, p).is_some_and(|v| Some(v) != old.and_then(|l| lane(l, p))),
             Source::Gesture(id) => link(new, p).is_some_and(|(g, a)| {
                 g.id == *id
@@ -179,12 +302,18 @@ impl Changes {
                 if !t.changed(layer(before, &t.layer), l) {
                     return None;
                 }
+                let at = format!("op {index} ({})", l.id);
+                if t.param == "delay_sync_beats" {
+                    return delay_sync(after, l).map(|why| format!("{at}: {why}"));
+                }
+                if t.source == Source::Width {
+                    return Some(format!(
+                        "{at}: pulse_width has no effect here; this osc_wave has no pulse edge; choose default or pulse"
+                    ));
+                }
                 let why = reason(l, t.param, t.source == Source::Base)?;
                 let name = if t.db { "gain_db" } else { t.param };
-                Some(format!(
-                    "op {index} ({}): {name} has no effect here; {why}",
-                    l.id
-                ))
+                Some(format!("{at}: {name} has no effect here; {why}"))
             })
             .collect()
     }
@@ -206,6 +335,35 @@ fn noise_off(l: &Layer) -> bool {
     l.drum.is_some_and(|d| d.noise == 0.)
 }
 
+// At most two decimals, for a message.
+fn short(x: f64) -> f64 {
+    (x * 100.).round() / 100.
+}
+
+// The delay line holds 1.5 seconds, and a synced delay keeps one length
+// for the whole score.
+fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
+    const PARAM: &str = "delay_sync_beats";
+    let peak = peak(l, PARAM)?;
+    let seconds = peak * 60. / project.bpm;
+    let mut why = vec![];
+    if seconds > 1.5 {
+        why.push(format!(
+            "{PARAM} {} is {} seconds at {} BPM, longer than the 1.5 second delay line",
+            short(peak),
+            short(seconds),
+            short(project.bpm)
+        ));
+    }
+    if peak > 0. && !project.tempo_map.is_empty() {
+        why.push(format!(
+            "{PARAM} follows the base tempo ({} BPM), not tempo_map",
+            short(project.bpm)
+        ));
+    }
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
 fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
     if base && lane(l, param).is_some() {
         return Some("a lane overrides the fixed value; edit or remove the lane");
@@ -214,18 +372,35 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
         return Some("a gesture overrides the fixed value; edit or remove the gesture");
     }
     match param {
+        "noise_resonance" => {
+            Some("noise_lowpass_hz is 0 or absent, so there is nothing to resonate")
+        }
         "cutoff_hz" | "resonance" if l.continuous.is_some() && l.notes.is_empty() => {
             Some("the continuous bed has no notes; use noise_lowpass_hz or noise_highpass_hz")
         }
-        "body" | "strike" | "tune_semitones" if l.resonators.is_some() => {
+        "body" | "strike" if l.resonators.is_some() => {
             Some("custom resonators replace the pitched bank; edit the modes instead")
+        }
+        // With a `resonator_key` the bank follows the note, and its tuning.
+        "tune_semitones" if l.resonators.is_some() && l.resonator_key.is_none() => {
+            Some("custom resonators are tuned only with resonator_key; set it or edit the modes")
+        }
+        "cutoff_tracking"
+            if l.synth.is_none_or(|s| s.cutoff_hz.is_none())
+                && lane(l, "cutoff_hz").is_none()
+                && link(l, "cutoff_hz").is_none() =>
+        {
+            Some("no cutoff_hz is set or laned; the voice's own cutoff already follows the key")
         }
         "damping" | "decay_ms" | "tone" | "cc1" if l.resonators.is_some() && noise_off(l) => Some(
             "custom resonators bypass this control with noise off; edit the modes or enable noise",
         ),
-        // The operator crossfade replaces the poly voice at full FM.
+        // The operator crossfade replaces the poly voice at full FM, unless the
+        // filter, which follows tone, has the operator or noise to pass.
         "tone"
             if l.voice == "poly"
+                && l.performance
+                    .is_none_or(|p| p.mod_filter == 0. && p.noise_level == 0.)
                 && lane(l, "fm_index").is_some_and(|a| a.points.iter().all(|p| p.value >= 1.)) =>
         {
             Some("the fm_index lane keeps the FM mix full; reduce the index below 1")

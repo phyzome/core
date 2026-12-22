@@ -205,7 +205,7 @@ fn synth_edits_defaults_bounds_and_undo() {
         ("lfo_hz", json!(0.009)),
         ("lfo_hz", json!(12.1)),
         ("lfo_depth", json!(1.1)),
-        ("lfo_wave", json!("square")),
+        ("lfo_wave", json!("saw")),
         ("lfo_wave", json!({"sine": null})),
         ("lfo_target", json!("gain")),
         ("detune_cents", json!(-1)),

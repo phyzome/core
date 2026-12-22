@@ -192,7 +192,7 @@ fn schema_edit_notes_declares_positional_rows_with_a_chord_example() {
     );
 }
 
-/// `schema edit set`: its schema's `values` branch has exactly the 24
+/// `schema edit set`: its schema's `values` branch has exactly the 35
 /// eligible parameters (counted from `params`, not written in here) and
 /// excludes `voice`; one of its examples uses `values`; every example
 /// applies.
@@ -216,7 +216,7 @@ fn schema_edit_set_declares_the_values_branch_with_every_eligible_param() {
         })
         .filter(|name| name != "voice")
         .collect();
-    assert_eq!(eligible.len(), 24, "{eligible:?}");
+    assert_eq!(eligible.len(), 35, "{eligible:?}");
 
     let doc = &set["schema"];
     let branches = doc["$defs"]["edit_op"]["oneOf"][0]["oneOf"]
