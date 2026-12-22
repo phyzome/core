@@ -396,10 +396,11 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
             "custom resonators bypass this control with noise off; edit the modes or enable noise",
         ),
         // The operator crossfade replaces the poly voice at full FM, unless the
-        // filter, which follows tone, has the operator to pass.
+        // filter, which follows tone, has the operator or noise to pass.
         "tone"
             if l.voice == "poly"
-                && l.performance.is_none_or(|p| p.mod_filter == 0.)
+                && l.performance
+                    .is_none_or(|p| p.mod_filter == 0. && p.noise_level == 0.)
                 && lane(l, "fm_index").is_some_and(|a| a.points.iter().all(|p| p.value >= 1.)) =>
         {
             Some("the fm_index lane keeps the FM mix full; reduce the index below 1")

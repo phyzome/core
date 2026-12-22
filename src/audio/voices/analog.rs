@@ -5,6 +5,7 @@ use crate::model::{FilterMode, OscWave, Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
 mod gear;
+mod hiss;
 mod lfo;
 mod modulation;
 mod moves;
@@ -209,7 +210,7 @@ fn moved(layer: &Layer, param: Param) -> bool {
 fn extended(layer: &Layer) -> bool {
     layer
         .performance
-        .is_some_and(|p| moves::routed(&p) || p.mod_filter != 0.)
+        .is_some_and(|p| moves::routed(&p) || p.mod_filter != 0. || p.noise_level != 0.)
         || layer.synth.is_some_and(|s| {
             s.osc_wave != OscWave::Default
                 || s.pulse_width.is_some()
@@ -402,6 +403,7 @@ struct Voice {
     polish: [LowPass; 2],
     operator: modulation::Operator,
     gear: gear::Clock,
+    noise: Noise,
     lfo: f32,
     phase: f32,
 }
@@ -427,6 +429,7 @@ impl Voice {
             polish: [LowPass::default(); 2],
             operator: modulation::Operator::default(),
             gear: gear::Clock::default(),
+            noise: hiss::stream(seed),
             phase: 0.,
         }
     }
@@ -527,13 +530,15 @@ impl Voice {
         let drive = c.drive * (1. - smooth((tracking - 1250.) / 2800.));
         let warm = |x: f32| x * (1. + 0.46 * drive) / (1. + 1.48 * drive * drive * x * x).sqrt();
         // What the filter takes in: how much of the oscillators, and beside them
-        // the operator on its way through. The oscillators then make room for the
-        // operator here and not afterwards.
+        // the operator on its way through and the noise. The oscillators then
+        // make room for the operator here and not afterwards, because the noise
+        // keeps its level whatever the operator's share.
         let mut feed = None;
-        if EXTENDED && c.p.mod_filter != 0. {
+        if EXTENDED && (c.p.mod_filter != 0. || c.p.noise_level != 0.) {
             let through = c.p.mod_filter as f32;
             let (mix, sample) = wet.unwrap_or_default();
-            feed = Some((1. - mix, through * sample));
+            let beside = through * sample + c.hiss(i, &mut self.noise);
+            feed = Some((1. - mix, beside));
             wet = wet.map(|_| (0., (1. - through) * sample));
         }
         let enter = |source: f32| match feed {
