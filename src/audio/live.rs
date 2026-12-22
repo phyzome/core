@@ -276,7 +276,7 @@ impl LayerVoice {
             _ => {
                 self.layer.space = f64::from(value.clamp(0., 1.));
                 if self.layer.space > 0. {
-                    self.finish.open_space();
+                    self.finish.open_space(self.at > 0);
                 }
             }
         }

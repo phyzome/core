@@ -417,6 +417,36 @@ fn every_setting_can_be_swept_while_notes_sound() {
     }
 }
 
+/// Echoes let in under a sounding note do not begin with an edge.
+#[test]
+fn space_raised_in_the_middle_of_a_note_has_no_edge() {
+    let mut project = score();
+    project.layers[0].space = 0.;
+    project.layers[0].notes.truncate(1);
+    project.layers[0].notes[0].key = 36;
+    project.layers[0].notes[0].len = project.beats - project.layers[0].notes[0].beat;
+    let bend = |x: &[[f32; 2]]| {
+        x.windows(3).fold(0f32, |m, w| m.max((w[2][0] - 2. * w[1][0] + w[0][0]).abs()))
+    };
+    let from = 24_000;
+    let run = |space: Option<f32>| {
+        let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
+        let mut out = vec![[0.; 2]; voice.frames()];
+        let (before, after) = out.split_at_mut(from);
+        voice.process(before);
+        if let Some(space) = space {
+            voice.set(Setting::Space, space);
+        }
+        voice.process(after);
+        out
+    };
+    let (dry, wet) = (run(None), run(Some(0.05)));
+    // The echoes alone: what the change of level at once does is not the point.
+    let echo = |out: &[[f32; 2]]| bend(&out[from + 200..]);
+    assert!(wet != dry);
+    assert!(echo(&wet) < 2. * echo(&dry), "{} against {}", echo(&wet), echo(&dry));
+}
+
 #[test]
 fn a_lane_keeps_its_control_and_nonsense_is_ignored() {
     let mut project = score();

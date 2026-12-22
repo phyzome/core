@@ -51,6 +51,7 @@ struct Space {
     echo: [Line; 2],
     room: [Line; 8],
     low: f32,
+    open: f32,
 }
 
 impl Space {
@@ -62,10 +63,19 @@ impl Space {
             ],
             room: [1301, 1553, 1759, 1987, 2203, 2557, 2917, 3301].map(Line::new),
             low: 0.,
+            open: 1.,
         }
     }
 
     fn wet(&mut self, mono: f32, amount: f32) -> Stereo {
+        // Opened in the middle of a note, it takes the sound in over 10 ms, or
+        // the first echo would begin with an edge.
+        let mono = if self.open < 1. {
+            self.open = (self.open + 1. / 480.).min(1.);
+            mono * self.open * self.open * (3. - 2. * self.open)
+        } else {
+            mono
+        };
         filter(&mut self.low, mono, 0.02);
         let send = mono - self.low; // no deep bass into the echoes
         let a = self.echo[0].tap();
@@ -202,10 +212,14 @@ impl Finish {
         self.spare = self.space.is_none().then(|| Space::new(beat));
     }
 
-    /// Puts them to use. Allocates nothing.
-    pub(super) fn open_space(&mut self) {
+    /// Puts them to use, gently when the layer is `sounding` already. Allocates
+    /// nothing.
+    pub(super) fn open_space(&mut self, sounding: bool) {
         if self.space.is_none() {
-            self.space = self.spare.take();
+            self.space = self.spare.take().map(|s| Space {
+                open: if sounding { 0. } else { 1. },
+                ..s
+            });
         }
     }
 
