@@ -189,6 +189,13 @@ pub struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     pub group: Option<String>,
+    /// Effects that keep their settings and are not heard.
+    #[serde(
+        default,
+        deserialize_with = "crate::switches::list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub off: Vec<crate::switches::Effect>,
     #[serde(
         default,
         deserialize_with = "objects",

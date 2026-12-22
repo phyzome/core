@@ -2,6 +2,25 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.7.5
+
+22 December 2026. Faster prints, and effects you can switch off. Existing scores render identically.
+
+### New
+
+- **Effects off and on.** The edit op `effects` switches effects of a layer off or on, or removes them. An effect that is off keeps every setting, lane and gesture link, and the layer sounds as if they were not in the score. It costs no time. See `phyzome guide switches`.
+
+### Changed
+
+- **Faster prints.** Up to four layers that the stem cache does not hold are synthesized at once, and effect settings are worked out again only when a control moves. With an empty cache, two songs of two to three minutes printed in well under half the time, and one of nearly six minutes in about 60% of it. A print with everything in the cache is hardly faster.
+- **More memory while printing.** The layers made at once hold up to 512 MiB, so a long song gets fewer of them. The song of nearly six minutes took 1.1 GB at its peak instead of 619 MB. See [the stem cache](docs/cache.md#several-layers-at-once).
+- In the cache log, `ms` of a layer is the time the print waited for it.
+
+### Good to know
+
+- The project format stays version 1, but 0.7.4 and earlier refuse a project with an effect switched off.
+- The browser build makes one layer at a time, as before.
+
 ## 0.7.4
 
 22 December 2026. A browser build, and faster changes in songs that duck. Existing scores render identically.

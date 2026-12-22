@@ -37,6 +37,7 @@ use super::voices::{Bed, Scheduler, Strikes, chorus_tick};
 use super::{Stems, Stereo, grid, layer_seed};
 use crate::control::{Cursor, Param};
 use crate::model::{Layer, Project};
+use crate::switches::Effect;
 use std::path::Path;
 
 /// One layer's whole audio, computed in one piece by the offline renderer's own
@@ -120,6 +121,17 @@ impl Setting {
         Setting::Resonance,
         Setting::PitchSemitones,
     ];
+
+    /// The effect it belongs to, which a score can switch off.
+    fn effect(self) -> Option<Effect> {
+        match self {
+            Setting::Drive => Some(Effect::Drive),
+            Setting::LfoDepth | Setting::LfoHz => Some(Effect::Lfo),
+            Setting::Space => Some(Effect::Space),
+            Setting::CutoffHz | Setting::Resonance => Some(Effect::Filter),
+            _ => None,
+        }
+    }
 
     /// Its name in a score and in an edit.
     pub fn id(self) -> &'static str {
@@ -211,6 +223,8 @@ pub struct LayerVoice {
     finish: Finish,
     /// The next absolute frame, counted from the layer's start. Never reset.
     at: usize,
+    /// Effects the score has switched off; `layer` no longer has them.
+    off: Vec<Effect>,
 }
 
 impl LayerVoice {
@@ -266,6 +280,8 @@ impl LayerVoice {
             return Err(format!("layer {layer_id} has voice processing"));
         }
 
+        let written = project.layers.iter().find(|l| l.id == layer_id);
+        let off = written.map_or_else(Vec::new, |l| l.off.clone());
         let seed = layer_seed(layer, scheduled.seed);
         let curve = super::automation(layer, frames, beat);
         let cursor = Cursor::new(layer, beat);
@@ -291,6 +307,7 @@ impl LayerVoice {
             finish_cursor,
             finish,
             at: 0,
+            off,
         })
     }
 
@@ -307,9 +324,9 @@ impl LayerVoice {
 
     /// Changes a setting from the next frame on, notes already sounding
     /// included. A control the score itself moves is left alone, and so is one
-    /// the voice does not have: the drums and the classic voices have only the
-    /// tone and the space. The caller
-    /// eases: a large step in one call can be heard as a click.
+    /// of an effect that the score has switched off, and one the voice does not
+    /// have: the drums and the classic voices have only the tone and the space.
+    /// The caller eases: a large step in one call can be heard as a click.
     ///
     /// What is heard after a change is not, sample for sample, the edited score:
     /// the oscillators, the filter and the LFO carry on from where they are.
@@ -317,7 +334,8 @@ impl LayerVoice {
     /// Values outside the score's own range are brought into it; one that is not
     /// a number, or is infinite, is ignored. Allocates nothing and cannot block.
     pub fn set(&mut self, setting: Setting, value: f32) {
-        if !value.is_finite() {
+        let off = |effect| self.off.contains(&effect);
+        if !value.is_finite() || setting.effect().is_some_and(off) {
             return;
         }
         let Notes::Held(scheduler) = &mut self.notes else {

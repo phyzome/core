@@ -40,8 +40,8 @@ The mix sums all stems; limiting is for delivery only.
 
 1. Start with kick and bass, then harmony, lead and the rest.
 2. Compare at the same loudness: an audition given `"compare":["before","after"]` (`phyzome audition FILE OUT.wav JSON`) matches two takes (`phyzome guide takes`).
-3. Solo a part in an audition to fix it, then judge it in the mix.
+3. Solo a part to fix it, then judge it in the mix.
 4. Measure: `phyzome diagnose FILE MIX.wav` gives levels, five bands and the mono fold per window; to judge one layer, measure its stem (`phyzome guide measure`).
 5. Check mono: a `check_mono` flag means left and right partly cancel in that window. Narrow the layer that causes it with `width` or `bass_mono_hz`.
 
-Deeper: `phyzome guide space`, `phyzome guide bass`, `phyzome guide diagnose`.
+Deeper: `phyzome guide switches`, `phyzome guide space`, `phyzome guide bass`, `phyzome guide diagnose`.

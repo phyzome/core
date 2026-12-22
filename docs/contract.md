@@ -92,6 +92,12 @@ Compared with 0.7.2, all optional; without them projects render identically:
 - `duck`: `also`, `length_ms`.
 - Higher limits for `lfo_hz` and `lfo2_hz`.
 
+## What 0.7.5 added
+
+Compared with 0.7.4, optional; without it projects render identically:
+
+- A layer's `off`, a list of effects that are not heard, and the edit op `effects`, which changes it.
+
 ## Project files
 
 1. **Saved by 0.5.1 or later:** a project file opens and renders in every later 0.x version.

@@ -1564,7 +1564,7 @@ fn every_topic_is_listed_short_and_reachable() {
         assert_eq!(t["words"], json!(words));
         // The contract is longer by nature (commands, outputs, inputs and the
         // promise for project files); the rest load on demand.
-        let ceiling = if name == "contract" { 2050 } else { 600 };
+        let ceiling = if name == "contract" { 2100 } else { 600 };
         assert!(words <= ceiling, "{name} has {words} words");
     }
     let contract = env.phyzome(temp.path(), &["guide", "contract"]);

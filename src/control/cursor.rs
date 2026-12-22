@@ -10,6 +10,8 @@ pub struct Cursor {
     values: [Option<f32>; Param::ALL.len()],
     noise_wet: [f32; 2],
     tracks: Vec<Track>,
+    #[cfg(debug_assertions)]
+    left_out: Vec<Param>,
 }
 
 struct Track {
@@ -128,6 +130,8 @@ impl Cursor {
             values: [None; Param::ALL.len()],
             noise_wet: [1.; 2],
             tracks: vec![],
+            #[cfg(debug_assertions)]
+            left_out: vec![],
         };
         let mut add = |param: Param, points: &[Point], link: Option<(f64, f64)>| {
             let spec = param.spec();
@@ -179,6 +183,62 @@ impl Cursor {
         result
     }
 
+    /// Follows only these moving controls, for a reader that asks for no other.
+    /// Those left out would keep their first value, so debug builds refuse to
+    /// give it.
+    pub(crate) fn follow_only(mut self, wanted: impl Fn(Param) -> bool) -> Self {
+        self.tracks.retain(|t| {
+            let kept = wanted(t.param);
+            #[cfg(debug_assertions)]
+            if !kept {
+                self.left_out.push(t.param);
+            }
+            kept
+        });
+        self
+    }
+
+    /// What the effects stage reads, and no voice or noise bed does.
+    pub(crate) fn effect(param: Param) -> bool {
+        matches!(
+            param,
+            Param::DelaySend
+                | Param::DelayMs
+                | Param::DelaySyncBeats
+                | Param::DelayFeedback
+                | Param::DelayHz
+                | Param::DelayLevel
+                | Param::PingPong
+                | Param::RoomSend
+                | Param::RoomDecay
+                | Param::RoomDamping
+                | Param::RoomLevel
+                | Param::ChorusSend
+                | Param::Dry
+                | Param::HighPassHz
+                | Param::LowPassHz
+                | Param::PassResonance
+                | Param::EqDb
+                | Param::EqHz
+                | Param::EqQ
+                | Param::VowelSound
+                | Param::VowelMix
+                | Param::CompMix
+                | Param::CompAttackMs
+                | Param::CompReleaseMs
+                | Param::Ratio
+                | Param::ThresholdDb
+                | Param::MakeupDb
+                | Param::Color
+                | Param::Crush
+                | Param::Fold
+                | Param::HardClip
+                | Param::Width
+                | Param::Pan
+                | Param::Gain
+        )
+    }
+
     #[inline]
     pub fn active(&self, param: Param) -> bool {
         self.values[param as usize].is_some()
@@ -186,6 +246,8 @@ impl Cursor {
 
     #[inline]
     pub fn get(&self, param: Param) -> Option<f32> {
+        #[cfg(debug_assertions)]
+        assert!(!self.left_out.contains(&param), "{param:?} is not followed");
         self.values[param as usize]
     }
 

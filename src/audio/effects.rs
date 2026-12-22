@@ -151,7 +151,7 @@ pub(super) fn pan_gains(pan: f64) -> Stereo {
 }
 
 pub(super) fn finish(audio: &mut [Stereo], layer: &Layer, beat: f64) -> Meters {
-    let mut controls = Cursor::new(layer, beat);
+    let mut controls = Cursor::new(layer, beat).follow_only(Cursor::effect);
     let mut finish = Finish::new(layer, beat, &controls, audio.len());
     for (i, frame) in audio.iter_mut().enumerate() {
         controls.advance();

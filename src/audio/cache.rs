@@ -8,7 +8,7 @@
 //! byte used from an entry is checked against hashes in its header, anything
 //! missing, short, damaged or mismatched is synthesized again and replaced,
 //! and verify mode re-synthesizes every hit and fails on any difference.
-use super::{Layer, Stereo, effects::Meters, layer_audio, silent};
+use super::{Layer, Stereo, ahead::Ahead, effects::Meters, layer_audio, silent};
 use crate::store::{self, MANIFEST};
 use blake3::Hash;
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::{Instant, SystemTime},
 };
 
@@ -793,6 +794,8 @@ pub(crate) struct Stems {
     /// Where each layer's audio came from, in every mode, for a command's
     /// own response. Kept apart from the log, which is empty when off.
     sources: Vec<(String, Source)>,
+    /// Layers other threads synthesize for the print under way.
+    ahead: Option<Arc<Ahead>>,
 }
 
 /// Where a layer's audio came from. A layer synthesized in this command and
@@ -838,6 +841,7 @@ impl Stems {
             engine_ms: 0.,
             reserve: RESERVE,
             sources: vec![],
+            ahead: None,
         }
     }
 
@@ -937,6 +941,39 @@ impl Stems {
         self.layers.push(event);
     }
 
+    /// Of these layers, asked for in this order, those that `layer_audio` will
+    /// have to synthesize, as far as the names in the directory tell. A layer
+    /// asked for twice is read back the second time where there is a cache. An
+    /// entry that turns out damaged is not in the list, and is made when asked.
+    pub(super) fn missing<'a>(
+        &mut self,
+        asked: impl Iterator<Item = &'a Layer>,
+        frames: usize,
+        beat: f64,
+        seed: u64,
+    ) -> Vec<&'a Layer> {
+        let mut asked: Vec<_> = asked.filter(|l| !silent(l, beat)).collect();
+        if asked.is_empty() || self.mode != Mode::On || self.dir.is_none() {
+            return asked;
+        }
+        let Some((engine, dir)) = self.engine().zip(self.dir.clone()) else {
+            return asked;
+        };
+        let mut seen = HashSet::new();
+        asked.retain(|l| {
+            seen.insert(l.id.as_str())
+                && !dir
+                    .join(name(&key(&engine, l, frames, beat, seed)))
+                    .exists()
+        });
+        asked
+    }
+
+    /// Until this is called with None, layers come from `ahead` where it has them.
+    pub(super) fn make_ahead(&mut self, ahead: Option<Arc<Ahead>>) {
+        self.ahead = ahead;
+    }
+
     /// `layer_audio`, from the cache when a checked entry exists.
     pub(super) fn layer_audio(
         &mut self,
@@ -972,11 +1009,13 @@ impl Stems {
         // Muted, empty or zero-gain layers cost nothing and would waste an entry.
         let quiet = silent(layer, beat);
         let windows = frames.div_ceil(super::RATE);
+        let ahead = self.ahead.clone();
         let generate = || {
             if pass.is_none() && quiet {
                 return Ok((vec![[0.; 2]; windows], Meters::default()));
             }
-            let (audio, meters) = layer_audio(layer, frames, beat, seed);
+            let made = ahead.as_ref().and_then(|a| a.take(&layer.id));
+            let (audio, meters) = made.unwrap_or_else(|| layer_audio(layer, frames, beat, seed));
             if pass.is_some() {
                 return Ok((audio, meters));
             }
@@ -1944,6 +1983,28 @@ mod tests {
         get(&mut s, &short(), 0);
         assert_eq!(s.temps_removed, 1);
         assert!(!dir.path().join(format!("{TEMP}dead")).exists());
+    }
+
+    #[test]
+    fn only_what_the_cache_lacks_is_made_ahead() {
+        let dir = private_temp();
+        let p = short();
+        let (beat, frames) = crate::audio::grid(&p);
+        let ids = |s: &mut Stems| -> Vec<String> {
+            let twice = p.layers.iter().chain(&p.layers);
+            let missing = s.missing(twice, frames, beat, p.seed);
+            missing.iter().map(|l| l.id.clone()).collect()
+        };
+        let all: Vec<_> = p.layers.iter().filter(|l| !silent(l, beat)).collect();
+        assert_eq!(ids(&mut Stems::off()).len(), 2 * all.len());
+        let mut s = stems(dir.path(), Mode::On, u64::MAX);
+        assert_eq!(ids(&mut s).len(), all.len());
+        s.layer_audio(all[0], frames, beat, p.seed, 1).unwrap();
+        let left: Vec<_> = all[1..].iter().map(|l| l.id.clone()).collect();
+        assert_eq!(ids(&mut s), left);
+        // Verify synthesizes everything again, every time.
+        let mut s = stems(dir.path(), Mode::Verify, u64::MAX);
+        assert_eq!(ids(&mut s).len(), 2 * all.len());
     }
 
     #[test]

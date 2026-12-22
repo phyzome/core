@@ -39,6 +39,7 @@ mod snap;
 mod spectral;
 #[cfg_attr(target_arch = "wasm32", path = "web/store.rs")]
 mod store;
+pub mod switches;
 pub mod tempo;
 #[cfg(test)]
 mod testing;

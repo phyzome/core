@@ -2,6 +2,7 @@ use crate::{
     control::{Gesture, Lane, Param, Performance},
     memory::{self, Lock, Preferences, Replay, Section},
     model::{self, Drum, Layer, Note, Point, Project, Synth, object, objects},
+    switches::{self, Effect},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -225,6 +226,16 @@ pub(crate) enum Edit {
     ClearDuck {
         layer: String,
     },
+    /// Each name once, in one of the three.
+    Effects {
+        layer: String,
+        #[serde(default)]
+        off: Vec<Effect>,
+        #[serde(default)]
+        on: Vec<Effect>,
+        #[serde(default)]
+        remove: Vec<Effect>,
+    },
     Group {
         layers: Vec<String>,
         group: String,
@@ -388,6 +399,7 @@ impl Edit {
             Self::Clip { .. } => "clip",
             Self::Duck { .. } => "duck",
             Self::ClearDuck { .. } => "clear_duck",
+            Self::Effects { .. } => "effects",
             Self::Group { .. } => "group",
             Self::ClearGroup { .. } => "clear_group",
             Self::VoiceProcessing { .. } => "voice_processing",
@@ -458,6 +470,7 @@ pub(crate) fn proposal(
     }
     let mut errors = vec![];
     let mut changes = warnings::Changes::default();
+    let mut switched = warnings::Switched::default();
     for (i, op) in edits.into_iter().enumerate() {
         let result = op.and_then(|edit| {
             let name = edit.name();
@@ -466,6 +479,7 @@ pub(crate) fn proposal(
                 .checked(&project)
                 .map_err(|e| format!("op {i} ({name}): {e}"))?;
             changes.record(i, targets, &project, &next);
+            switched.record(i, name == "effects", &project, &next);
             Ok(next)
         });
         match result {
@@ -476,7 +490,8 @@ pub(crate) fn proposal(
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    let warnings = changes.finish(original, &project);
+    let mut warnings = changes.finish(original, &project);
+    warnings.extend(switched.finish(&project));
     Ok((project, warnings))
 }
 
@@ -1303,6 +1318,12 @@ impl Edit {
             }
             Self::Duck { layer, settings } => target(project, &layer)?.duck = Some(settings),
             Self::ClearDuck { layer } => target(project, &layer)?.duck = None,
+            Self::Effects {
+                layer,
+                off,
+                on,
+                remove,
+            } => switches::switch(target(project, &layer)?, &off, &on, &remove)?,
             Self::Group { layers, group } => {
                 target(project, &group)?;
                 regroup(project, &layers, Some(&group))?;

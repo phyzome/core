@@ -131,6 +131,11 @@ fn list(items: Value, min: usize, max: Option<usize>) -> Value {
     }
     v
 }
+/// Effects that `off` can name.
+fn effects() -> Value {
+    let names = strings(&crate::switches::names());
+    with(list(names, 0, None), "uniqueItems", true)
+}
 fn object(props: Vec<(&str, Value)>, required: &[&str]) -> Value {
     let mut properties = Map::new();
     for (k, v) in props {
@@ -628,6 +633,7 @@ fn defs() -> Map<String, Value> {
                     "voice_processing",
                     cross(rf("voice_processing"), "only on audio"),
                 ),
+                ("off", effects()),
                 (
                     "continuous",
                     cross(rf("continuous"), "only on poly, round or velvet"),
@@ -1442,6 +1448,14 @@ fn edit_op() -> Value {
             &["layer", "settings"],
         ),
         op("clear_duck", vec![layer()], &["layer"]),
+        {
+            let some = || cross(effects(), "none named twice in the op");
+            op(
+                "effects",
+                vec![layer(), ("off", some()), ("on", some()), ("remove", some())],
+                &["layer"],
+            )
+        },
         op(
             "group",
             vec![
@@ -2656,6 +2670,10 @@ const OP_SUMMARIES: &[(&str, &str)] = &[
     ("groove", "Swing, push, lay back or loosen written notes."),
     ("duck", "Dip a layer under another."),
     ("clear_duck", "Remove a layer's duck."),
+    (
+        "effects",
+        "Switch a layer's effects off or on, or remove them.",
+    ),
     ("group", "Send layers through a layer with voice group."),
     ("clear_group", "Take layers out of their group."),
     ("voice_processing", "De-ess and limit an audio layer."),
@@ -2989,6 +3007,16 @@ const MEANINGS: &[(&str, &str)] = &[
     ("clip.at", "Split time in seconds from the score start."),
     ("clip.count", "Number of additional consecutive copies."),
     ("duck", "Sidechain attenuation of this layer."),
+    (
+        "off",
+        "Effects that keep their settings and are not heard: the layer sounds as if those settings were not in the score.",
+    ),
+    ("effects.off", "Effects to switch off; their settings stay."),
+    ("effects.on", "Effects to switch on again."),
+    (
+        "effects.remove",
+        "Effects to take out: their lanes and gesture links go, and their fields go back to doing nothing.",
+    ),
     (
         "group",
         "The voice group layer this layer plays through; a print then holds the group's stem instead of this layer's.",
@@ -4286,7 +4314,7 @@ mod tests {
         );
         assert_eq!(
             say("edit", r#"{"op":"sett"}"#),
-            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"group\", \"clear_group\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"chop\", \"groove\", \"add_layer\", \"remove_layer\", \"harmony\""
+            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"effects\", \"group\", \"clear_group\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"chop\", \"groove\", \"add_layer\", \"remove_layer\", \"harmony\""
         );
         assert_eq!(
             say(
