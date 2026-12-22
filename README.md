@@ -2,7 +2,7 @@
 
 PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes played by built-in synthesizer and drum voices, or of WAV clips) and PHYZOME renders it to WAV: a stereo mix, one stem per layer or group of layers, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text, `diff FILE JSON --revision` prints a bare revision, and every other command prints one JSON object.
 
-Version 0.7.3. Licensed under MIT or Apache-2.0.
+Version 0.7.4. Licensed under MIT or Apache-2.0.
 
 Use `phyzome guide stretch` to change a clip's duration without retuning it, or retune it without moving the end. On solo vocals, try `formant_preservation` to keep vowel resonances closer to their original frequencies. `phyzome guide metal` turns a printed synth note into a layered strike, drone and reverse sweep. The more extreme settings deliberately allow grain and smearing.
 
@@ -84,7 +84,7 @@ cargo build --release --locked
 cargo test --locked
 ```
 
-The tests need nothing but Rust and the crate's locked dependencies. A debug build synthesizes about twenty times slower than a release build, so the tests that render whole pieces run in `cargo test --release --locked`.
+The library also compiles for web pages: [the browser build](docs/browser.md). The tests need nothing but Rust and the crate's locked dependencies. A debug build synthesizes about twenty times slower than a release build, so the tests that render whole pieces run in `cargo test --release --locked`.
 
 ## The contract
 

@@ -1,6 +1,6 @@
 [package]
 name = "phyzome"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -10,11 +10,14 @@ homepage = "https://phyzome.com"
 
 [dependencies]
 blake3 = "1.8"
-getrandom = "0.4"
 midly = { version = "0.5.3", default-features = false, features = ["std", "strict"] }
-rustix = { version = "1", features = ["event", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# A browser build (wasm32) has no files or processes, so it needs none of these.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.4"
+rustix = { version = "1", features = ["event", "fs", "process"] }
 tempfile = "3"
 
 [build-dependencies]

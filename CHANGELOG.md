@@ -2,6 +2,18 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.7.4
+
+22 December 2026. A browser build, and faster changes in songs that duck. Existing scores render identically.
+
+### New
+
+- **A browser build of the library.** Core compiles to WebAssembly, so a web page can make the sound of a score itself. `player::Player` holds a score in memory, takes edits and returns samples and cue times. It opens no recordings, and refuses a score too large for a browser's memory. Commands and existing renders do not change. See [the browser build](docs/browser.md).
+
+### Changed
+
+- **Ducks reuse their triggers.** A layer that others duck under was synthesized again for every one of them, on every print. When the stem cache holds it, it is now read back instead. The rendered bytes are the same. `PHYZOME_CACHE_LOG` lists these reads, and a trigger can stand earlier in `synthesized`, `reused` and `silent`. Ducks with `length_ms` never needed that audio, and with the cache off nothing changes in speed.
+
 ## 0.7.3
 
 22 December 2026. Wobbles that keep time, ducks that keep their length, and vowels. Existing scores render identically.
