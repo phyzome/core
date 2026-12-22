@@ -33,7 +33,7 @@
 
 use super::effects::Finish;
 use super::voices::{Bed, Scheduler, Strikes, chorus_tick};
-use super::{Stereo, grid, layer_seed};
+use super::{Stems, Stereo, grid, layer_seed};
 use crate::control::{Cursor, Param};
 use crate::model::{Layer, Project};
 use std::path::Path;
@@ -41,6 +41,8 @@ use std::path::Path;
 /// One layer's whole audio, computed in one piece by the offline renderer's own
 /// code: after its effects and its ducking, before the common trim and before
 /// rounding to PCM words. For layers [`LayerVoice`] cannot produce in blocks.
+/// A layer with voice `group` includes the layers inside it. A layer in a group
+/// is given as its group hears it: leave it out when you add up the mix.
 ///
 /// Takes a moment and allocates: never call it where audio is produced.
 pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String> {
@@ -51,21 +53,27 @@ pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String>
         let found = scheduled.layers.iter().find(|l| l.id == id);
         found.ok_or_else(|| format!("no layer with id {id}"))
     };
-    let of = |layer: &Layer| {
+    let loaded = |layer: &Layer| {
         if layer.clips.iter().any(|c| c.bounds(0.).2 > c.samples.len()) {
             return Err(format!(
                 "the recordings of layer {} are not loaded",
                 layer.id
             ));
         }
-        Ok(super::layer_audio(layer, frames, beat, scheduled.seed).0)
+        Ok(())
     };
+    // The layer, those inside it if it is a group, and what ducks any of them.
     let layer = find(layer_id)?;
-    let mut audio = of(layer)?;
-    if let Some(d) = &layer.duck {
-        super::duck(&mut audio, &of(find(&d.layer)?)?, d);
+    let inside = |l: &&Layer| l.id == layer.id || l.group.as_ref() == Some(&layer.id);
+    for part in scheduled.layers.iter().filter(inside) {
+        loaded(part)?;
+        if let Some(d) = &part.duck {
+            loaded(find(&d.layer)?)?;
+        }
     }
-    Ok(audio)
+    super::ducked(&scheduled, &mut Stems::off(), layer, frames, beat, 1)
+        .map(|(audio, _)| audio)
+        .map_err(|e| e.to_string())
 }
 
 /// Reads the recordings that a project's clips name, from the folder that
@@ -209,6 +217,7 @@ impl LayerVoice {
     ///
     /// - an unknown layer id;
     /// - a layer of recordings;
+    /// - a group, and a layer that plays through one;
     /// - a layer that makes no sound at all (muted, empty, or at zero gain);
     /// - ducking by another layer, or voice processing.
     ///
@@ -227,6 +236,12 @@ impl LayerVoice {
 
         if layer.voice == "audio" {
             return Err(format!("layer {layer_id} plays recordings"));
+        }
+        if layer.voice == "group" {
+            return Err(format!("layer {layer_id} is a group of other layers"));
+        }
+        if let Some(group) = &layer.group {
+            return Err(format!("layer {layer_id} plays through the group {group}"));
         }
         if super::silent(layer, beat) {
             return Err(format!("layer {layer_id} makes no sound"));

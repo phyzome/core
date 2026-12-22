@@ -83,6 +83,32 @@ fn a_recorded_part_and_one_it_ducks_are_their_stems() {
             .collect();
         assert!(got == words, "{id} is not its stem");
     }
+    // Together in a group they are the group's stem, and neither plays in blocks.
+    let edits = json!([
+        {"op":"add_layer","id":"bus","voice":"group"},
+        {"op":"group","layers":["tape","under"],"group":"bus"},
+        {"op":"lane","layer":"bus","lane":{"param":"color","points":[{"beat":0,"value":0.5}]}},
+        {"op":"lane","layer":"bus","lane":{"param":"low_pass_hz","points":[{"beat":0,"value":900}]}},
+    ]);
+    cli(dir, &["edit", "song.json", &edits.to_string()]);
+    cli(dir, &["render", "song.json", "together"]);
+    project = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(live::layer(&project, "bus").is_err());
+    live::load_recordings(&mut project, &path).unwrap();
+    let stem = fs::read(dir.join("together/stems/bus.wav")).unwrap();
+    let words = stem[44..]
+        .chunks(3)
+        .map(|b| i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8);
+    let bus = live::layer(&project, "bus").unwrap();
+    let got = bus
+        .iter()
+        .flatten()
+        .map(|x| (x * 8_388_608.).round() as i32);
+    assert!(got.eq(words));
+    for (id, why) in [("bus", "is a group"), ("under", "through the group bus")] {
+        let refused = live::LayerVoice::prepare(&project, id).err().unwrap();
+        assert!(refused.contains(why), "{refused}");
+    }
     // A recording that was changed is refused, as everywhere.
     let source = imported["source"].as_str().unwrap();
     fs::write(dir.join(format!("song.audio/{source}.wav")), b"other").unwrap();

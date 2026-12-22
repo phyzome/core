@@ -90,9 +90,11 @@ pub(crate) fn most_beats(bpm: f64) -> f64 {
 }
 pub(crate) const ID_PATTERN: &str = "^[a-z][a-z0-9_]{0,31}$";
 
-/// The 24-bit stereo WAV files of a print: a stem per layer, and the mix.
-pub(crate) fn print_bytes(layers: usize, frames: f64) -> u64 {
-    (layers as u64 + 1) * (44 + 6 * (frames.ceil() as u64 + 4 * 48_000))
+/// The 24-bit stereo WAV files of a print: its stems and the mix. A layer in a
+/// group has no stem of its own.
+pub(crate) fn print_bytes(layers: &[Layer], frames: f64) -> u64 {
+    let stems = layers.iter().filter(|l| l.group.is_none()).count();
+    (stems as u64 + 1) * (44 + 6 * (frames.ceil() as u64 + 4 * 48_000))
 }
 
 /// The limits of `name` in `table`. Panics on a name that is not there: the
@@ -1009,7 +1011,7 @@ impl Project {
                 self.layers.len()
             ));
         }
-        let print = print_bytes(self.layers.len(), clock.frames(self.beats));
+        let print = print_bytes(&self.layers, clock.frames(self.beats));
         if print > MAX_PRINT_BYTES {
             let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
             return Err(format!(

@@ -2535,8 +2535,11 @@ pub(crate) fn command(name: Option<&str>) -> Result<Value, String> {
 const OP_SUMMARIES: &[(&str, &str)] = &[
     ("set", "Set one layer param (value or by), or several."),
     ("clip", "Add or change an audio layer's clips."),
+    ("chop", "Cut a recording into slices from a line of text."),
     ("duck", "Dip a layer under another."),
     ("clear_duck", "Remove a layer's duck."),
+    ("group", "Send layers through a layer with voice group."),
+    ("clear_group", "Take layers out of their group."),
     ("voice_processing", "De-ess and limit an audio layer."),
     ("clear_voice_processing", "Remove that processing."),
     ("resonators", "Ring a layer through tuned modes."),

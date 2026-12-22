@@ -2,6 +2,24 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## Unreleased
+
+Longer and fuller songs, breaks cut from a line of text, and parts that share their effects. Nothing was removed, renamed or retyped, and existing scores render identically.
+
+### New
+
+- **Chopping.** The edit op `chop` cuts any recording into slices and writes them as clips from lines such as `0/4 4/4r 8/4*8^ 12/4t`: reverses, rolls, pitch steps and tape stops, from an even grid, a list of times or names. See `phyzome guide chop`.
+- **Groups.** A layer with the voice `group` plays the layers put in it (`group`, `clear_group`), so they share its compressor, drive, filters, level and duck. A print holds the group's stem in place of theirs. See `phyzome guide groups`.
+- **Filters on any layer.** The lanes `low_pass_hz`, `high_pass_hz` and `pass_resonance`, recordings included. See `phyzome guide filter`.
+- **Longer songs.** Up to six minutes instead of two, 32 layers instead of 16, 2,048 clips in a layer instead of 256 and 8,192 in a score. A print of more than 3 GiB is refused before any work.
+- **Loudest delivery.** `deliver` takes `loudest` for the highest level that fits under the ceiling.
+- **Shorter schema.** `schema edit` lists the operations in brief; `schema edit OP` gives one in full and `schema edit all` every one.
+
+### Good to know
+
+- Renders into one folder no longer refuse each other. Two to the same `DIR`: the one that finishes last stays.
+- The project format stays version 1, but 0.7.1 and earlier refuse a project that uses a group or a filter lane, or that is over their own limits.
+
 ## 0.7.1
 
 21 December 2026. New sounds: more ways to shape and move a synth note, a kit that can be tuned, and rougher or rhythmic effects. Nothing was removed, renamed or retyped, and existing scores render identically.

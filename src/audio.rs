@@ -451,7 +451,7 @@ fn print_words(
     let (beat, frames) = grid(project);
     let scheduled = project.scheduled();
     cache.leave_room(crate::model::print_bytes(
-        project.layers.len(),
+        &project.layers,
         project.clock().frames(project.beats),
     ));
     // Keep integer precision even if several hot stems cancel at the end.
