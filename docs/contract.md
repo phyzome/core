@@ -77,11 +77,11 @@ The project format stays version 1. Projects without these render identically.
 
 All optional; without them projects render identically:
 
-- Edit ops: `chop`, `group`, `clear_group`. The voice `group` and a layer's `group`; a print holds a group's stem in place of its layers' stems.
+- Edit ops: `chop`, `group`, `clear_group`. The voice `group` and a layer's `group`; a print holds the group's stem, not its layers'.
 - Lanes and gesture links: `low_pass_hz`, `high_pass_hz`, `pass_resonance`.
-- Higher limits (`limits`).
+- Higher `limits`.
 - `deliver` and `fit FILE JSON`: `loudest`; the reply says if the target was met.
-- `schema edit` prints an index; `schema edit full` the former output.
+- `schema edit` prints an index, `schema edit full` the former output.
 
 ## Project files
 
