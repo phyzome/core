@@ -45,7 +45,7 @@ On the synths, `lfo_hz` and `lfo_depth` cycle the filter, pitch, level, pan or p
 - `filter_octaves` with `filter_attack_ms`, `filter_decay_ms`, `filter_sustain`, `filter_release_ms` (synths): a filter envelope. `cutoff_tracking`: a set cutoff that follows the key (`phyzome guide filter`).
 - `mod_attack_ms`, `vel_mod_amount`, `fm_index`, `noise_level` and their companions (synths): a second envelope, velocity, bells and breath (`phyzome guide modulation`).
 - `drift` and `scoop` (synths): slow pitch drift and bend at the attack; `stack` (`poly`, `velvet`): level of the side oscillators and `velvet`'s lower octave.
-- `stable` (except `audio`): removes start-time variation. The LFOs still follow the piece's clock: identical repeats also need `lfo_restart` or no `lfo_depth`, and no `lfo2_depth`.
+- `stable` (except `audio`): removes start-time variation. The LFOs still follow the piece's clock: identical repeats also need `lfo_depth` and `lfo2_depth` at zero.
 - `gear_mix` blends synchronized sines. `gear_num` and `gear_den` set their ratio; `gear_phase` offsets the second in cycles.
 
 `clear_performance` returns to the defaults.

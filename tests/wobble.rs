@@ -474,13 +474,43 @@ fn a_tempo_a_slope_an_idle_rate_and_a_bed_that_never_strikes_are_said() {
     assert_eq!(
         said(json!({"op":"set","layer":"pad","param":"lfo_hz","value":9})),
         json!([
-            "op 0 (pad): lfo_hz has no effect here; lfo_sync_beats times this LFO; change or remove that lane"
+            "op 0 (pad): lfo_hz has no effect here; lfo_sync_beats times this LFO; change or remove what sets it"
         ])
     );
     let slope = |curve: &str| {
         json!({"op":"lane","layer":"pad","lane":{"param":"lfo_sync_beats","points":[
             {"beat":0,"value":0,"curve":curve},{"beat":4,"value":1}]}})
     };
+    // Neither a slower tempo, nor a fast one where the turns are long, nor one
+    // on the last barline is to blame; a change undone in the batch hides none.
+    let sync = |v: f64| json!({"op":"set","layer":"pad","param":"lfo_sync_beats","value":v});
+    let remove = || json!({"op":"remove_lane","layer":"pad","param":"lfo_sync_beats"});
+    let tempo = |bpm: f64, map: Value| json!({"op":"tempo","bpm":bpm,"tempo_map":map});
+    edit(dir, json!([remove(), sync(0.05)]));
+    assert_eq!(said(tempo(110., json!([]))), Value::Null);
+    edit(dir, json!([tempo(120., json!([])), sync(0.1)]));
+    assert_eq!(
+        said(tempo(120., json!([{"beat":16,"bpm":300}]))),
+        Value::Null
+    );
+    let batch = json!([sync(0.3), sync(0.1), tempo(200., json!([]))]);
+    assert!(said(batch)[0].as_str().unwrap().starts_with("op 2 (pad)"));
+    edit(dir, tempo(120., json!([])));
+    let two = json!({"op":"lane","layer":"pad","lane":{"param":"lfo_sync_beats","points":[
+        {"beat":0,"value":0.1,"curve":"hold"},{"beat":4,"value":1}]}});
+    edit(dir, two);
+    assert_eq!(
+        said(tempo(120., json!([{"beat":8,"bpm":200}]))),
+        Value::Null
+    );
+    edit(dir, json!([tempo(120., json!([])), remove()]));
+    let rate = json!({"op":"set","layer":"pad","param":"lfo_hz","value":7});
+    assert!(
+        said(json!([rate, sync(0.5)]))[0]
+            .as_str()
+            .unwrap()
+            .starts_with("op 0 (pad): lfo_hz")
+    );
     assert!(
         said(slope("linear"))[0]
             .as_str()
@@ -504,6 +534,12 @@ fn a_tempo_a_slope_an_idle_rate_and_a_bed_that_never_strikes_are_said() {
             .contains("no trigger has any")
     );
     assert_eq!(said(duck(json!(["kick"]))), Value::Null);
+    let mut by_sound = duck(json!([]));
+    by_sound["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("length_ms");
+    assert_eq!(said(json!([duck(json!([])), by_sound])), Value::Null);
 }
 
 #[test]

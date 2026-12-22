@@ -238,7 +238,10 @@ impl Target {
         let tracking = |l: &Layer| l.performance.map_or(0., |p| p.cutoff_tracking);
         match &self.source {
             Source::Tempo => true,
-            Source::Strikes => new.duck.is_some() && old.is_none_or(|l| l.duck != new.duck),
+            Source::Strikes => {
+                new.duck.as_ref().is_some_and(|d| d.length_ms.is_some())
+                    && old.is_none_or(|l| l.duck != new.duck)
+            }
             // Only beside a sync is the rate in hertz known to be idle.
             Source::Base if p == "lfo_hz" => {
                 let hz = |l: &Layer| l.synth.map(|s| s.lfo_hz);
@@ -320,7 +323,9 @@ impl Changes {
             let Some(new) = layer(after, &t.layer) else {
                 continue;
             };
-            if t.changed(layer(before, &t.layer), new) {
+            // A sync may still follow in this batch; `finish` looks again.
+            let rate = t.param == "lfo_hz" && t.source == Source::Base;
+            if rate || t.changed(layer(before, &t.layer), new) {
                 self.0.retain(|(_, old)| {
                     old.layer != t.layer || old.param != t.param || old.source != t.source
                 });
@@ -335,6 +340,9 @@ impl Changes {
             .0
             .iter()
             .filter(|(_, t)| t.param == "lfo_sync_beats" && t.source != Source::Tempo)
+            .filter(|(_, t)| {
+                layer(after, &t.layer).is_some_and(|l| t.changed(layer(before, &t.layer), l))
+            })
             .map(|(_, t)| t.layer.clone())
             .collect();
         self.0
@@ -343,6 +351,9 @@ impl Changes {
             .filter_map(|(index, t)| {
                 let l = layer(after, &t.layer)?;
                 if !t.changed(layer(before, &t.layer), l) {
+                    return None;
+                }
+                if t.source == Source::Tempo && !hurried(before, after, l) {
                     return None;
                 }
                 let at = format!("op {index} ({})", l.id);
@@ -461,13 +472,9 @@ fn lfo_sync(project: &Project, l: &Layer) -> Option<String> {
             "{PARAM} slopes to or from 0, which is off, through its fastest turns; use the hold curve there"
         ));
     }
-    let beats = turns.iter().map(|t| t.0).filter(|&v| v > 0.);
-    let beats = beats.fold(f64::INFINITY, f64::min);
     let (_, fastest) = model::limit(model::SYNTH_LIMITS, "lfo_hz");
-    let bpm = project.tempo_map.iter().map(|p| p.bpm);
-    let bpm = bpm.fold(project.bpm, f64::max);
-    let hz = bpm / (60. * beats);
-    (hz > fastest + 1e-9).then(|| {
+    let (hz, beats, bpm) = quickest(project, l)?;
+    (hz > fastest + 1e-6).then(|| {
         format!(
             "{PARAM} {} is {} Hz at {} BPM; an LFO turns at most {fastest} times a second",
             short(beats),
@@ -477,9 +484,47 @@ fn lfo_sync(project: &Project, l: &Layer) -> Option<String> {
     })
 }
 
+// Where in the song a synced LFO is asked to turn fastest: hertz, the length
+// of the turn and the tempo there. Lengths and tempos have their extremes at
+// the ends of the stretches between points; look just inside each.
+fn quickest(project: &Project, l: &Layer) -> Option<(f64, f64, f64)> {
+    let mut length = crate::control::follow(l, Param::LfoSyncBeats)?;
+    let clock = project.clock();
+    let points = lane(l, "lfo_sync_beats").map(|a| &a.points);
+    let points = points.or_else(|| link(l, "lfo_sync_beats").map(|(g, _)| &g.points))?;
+    let mut edges = vec![0., project.beats];
+    edges.extend(points.iter().map(|p| p.beat));
+    edges.extend(project.tempo_map.iter().map(|p| p.beat));
+    edges.retain(|&b| b <= project.beats);
+    edges.sort_by(f64::total_cmp);
+    edges.dedup();
+    let mut most: Option<(f64, f64, f64)> = None;
+    for edge in edges.windows(2) {
+        let step = (edge[1] - edge[0]) / 1000.;
+        for at in [0., 250., 500., 750., 999.] {
+            let from = edge[0] + at * step;
+            let beats = length(from + step / 2.);
+            let seconds = (clock.frames(from + step) - clock.frames(from)) / 48_000.;
+            let bpm = 60. * step / seconds;
+            let hz = bpm / (60. * beats);
+            if beats > 0. && most.is_none_or(|m| hz > m.0) {
+                most = Some((hz, beats, bpm));
+            }
+        }
+    }
+    most
+}
+
+// A tempo is told off only for what it made worse, and that can be heard.
+fn hurried(before: &Project, after: &Project, l: &Layer) -> bool {
+    let rate = |p: &Project| Some(quickest(p, layer(p, &l.id)?)?.0);
+    peak(l, "lfo_depth").or(fixed(l, "lfo_depth")) != Some(0.)
+        && rate(after) > rate(before).map(|hz| hz + 1e-6)
+}
+
 fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
     if param == "lfo_hz" && timed(l) {
-        return Some("lfo_sync_beats times this LFO; change or remove that lane");
+        return Some("lfo_sync_beats times this LFO; change or remove what sets it");
     }
     if base && lane(l, param).is_some() {
         return Some("a lane overrides the fixed value; edit or remove the lane");
