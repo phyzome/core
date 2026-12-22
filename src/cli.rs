@@ -541,7 +541,7 @@ fn dispatch(command: &str, rest: &[String]) -> Result<Option<Value>, String> {
             })))
         }
         ("import", [input, file]) => {
-            let project = midi::decode(&store::read(Path::new(input), 2 << 20)?)?;
+            let project = midi::decode(&store::read(Path::new(input), midi::MAX_BYTES)?)?;
             wrote(Path::new(file), &project).map(Some)
         }
         _ => Ok(None),

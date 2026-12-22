@@ -9,7 +9,10 @@ use midly::{
 };
 
 const PATCH: &[u8] = b"\x7dPHYZOME/1:";
-const PATCH_LIMIT: usize = 1536 * 1024;
+/// As much as a project file may hold, so every score can be exported.
+const PATCH_LIMIT: usize = crate::store::PROJECT_LIMIT;
+/// The patch, and room for the notes.
+pub(crate) const MAX_BYTES: usize = PATCH_LIMIT + (2 << 20);
 const DEFAULT_TEMPO: u32 = 500_000;
 
 fn micros(bpm: f64) -> u32 {
@@ -26,7 +29,7 @@ pub fn encode(project: &Project) -> Result<Vec<u8>, String> {
     let mut data = PATCH.to_vec();
     serde_json::to_writer(&mut data, &patch).map_err(|e| e.to_string())?;
     if data.len() > PATCH_LIMIT {
-        return Err("native MIDI patch exceeds 1536 KiB".into());
+        return Err("native MIDI patch exceeds 4 MiB".into());
     }
     let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(PPQ.into())));
     let end = tick(project.beats);
@@ -73,6 +76,11 @@ pub fn encode(project: &Project) -> Result<Vec<u8>, String> {
     smf.tracks.push(conductor);
     for (i, layer) in project.layers.iter().enumerate() {
         let mut track = vec![info(0, Meta::TrackName(layer.id.as_bytes()))];
+        // Sixteen channels to a port. The first port goes unsaid, so a score of
+        // up to 16 layers exports the bytes it always did.
+        if i >= 16 {
+            track.push(info(0, Meta::MidiPort(((i / 16) as u8).into())));
+        }
         let mut events = Vec::new();
         for n in &layer.notes {
             let key = n.key.into();
@@ -103,7 +111,7 @@ pub fn encode(project: &Project) -> Result<Vec<u8>, String> {
             track.push(TrackEvent {
                 delta: (at - last).into(),
                 kind: Midi {
-                    channel: (i as u8).into(),
+                    channel: ((i % 16) as u8).into(),
                     message,
                 },
             });
@@ -118,8 +126,8 @@ pub fn encode(project: &Project) -> Result<Vec<u8>, String> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Project, String> {
-    if bytes.len() > 2 * 1024 * 1024 || !bytes.starts_with(b"MThd\0\0\0\x06") {
-        return Err("expected standard MIDI header, at most 2 MiB".into());
+    if bytes.len() > MAX_BYTES || !bytes.starts_with(b"MThd\0\0\0\x06") {
+        return Err("expected standard MIDI header, at most 6 MiB".into());
     }
     let (header, tracks) = midly::parse(bytes).map_err(|e| e.to_string())?;
     let Timing::Metrical(ppq) = header.timing else {
@@ -144,6 +152,7 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
         count += 1;
         let mut at = 0u32;
         let mut ended = false;
+        let mut port = 0;
         for event in track.map_err(|e| e.to_string())?.bytemapped() {
             events += 1;
             if ended || events > 32768 {
@@ -160,13 +169,17 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
                 Info(Meta::TimeSignature(..)) if raw.len() != 7 => {
                     return Err("bad meter length".into());
                 }
+                Info(Meta::MidiPort(_)) if raw.len() != 4 => return Err("bad port length".into()),
                 _ => {}
             }
             at = at
                 .checked_add(event.delta.as_int())
                 .ok_or("MIDI tick overflow")?;
             match event.kind {
-                Midi { channel, message } => messages.push((at, channel.as_int(), message)),
+                Midi { channel, message } => {
+                    messages.push((at, port * 16 + usize::from(channel.as_int()), message));
+                }
+                Info(Meta::MidiPort(p)) => port = usize::from(p.as_int()),
                 Info(Meta::EndOfTrack) => ended = true,
                 Info(Meta::Tempo(us)) => {
                     let us = us.as_int();
@@ -209,7 +222,7 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
                     | Meta::MidiChannel(_),
                 ) => {}
                 Info(_) => {
-                    return Err("unsupported MIDI metadata (expected 4/4, single port)".into());
+                    return Err("unsupported MIDI metadata (expected 4/4)".into());
                 }
                 Kind::SysEx(_) | Kind::Escape(_) => {
                     return Err("system messages unsupported".into());
@@ -254,12 +267,10 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
         project.beats = beats(end);
     }
     messages.sort_by_key(|m| m.0);
-    for ch in 0..16 {
-        let mut stream = messages.iter().filter(|m| m.1 == ch).peekable();
-        if stream.peek().is_none() {
-            continue;
-        }
-        let layer = if let Some(l) = project.layers.get_mut(usize::from(ch)) {
+    let channels: std::collections::BTreeSet<_> = messages.iter().map(|m| m.1).collect();
+    for ch in channels {
+        let stream = messages.iter().filter(|m| m.1 == ch);
+        let layer = if let Some(l) = project.layers.get_mut(ch) {
             l
         } else {
             project.layers.push(Layer {

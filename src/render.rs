@@ -115,7 +115,7 @@ pub(crate) fn write_new(path: &Path, data: &[u8]) -> Result<(), String> {
 fn export_limit(name: &str) -> usize {
     match name {
         MANIFEST => 4096,
-        "song.mid" => 2 << 20,
+        "song.mid" => crate::midi::MAX_BYTES,
         _ => 104 << 20, // panned stereo 24-bit WAVs, including the tail
     }
 }
