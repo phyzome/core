@@ -23,7 +23,7 @@ fn variation(seed: u64, note: &Note, start: usize, stable: bool) -> u64 {
 // changes code layout only, never a sample.
 #[inline(never)]
 pub(super) fn perform(audio: &mut [Stereo], cc: &[f32], layer: &Layer, beat: f64, seed: u64) {
-    let mut cursor = Cursor::new(layer, beat);
+    let mut cursor = Cursor::new(layer, beat).follow_only(|p| !Cursor::effect(p));
     let p = layer.performance.unwrap_or_default();
     if needs_scheduler(layer) {
         return analog::perform(audio, cc, layer, beat, seed, cursor);

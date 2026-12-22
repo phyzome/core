@@ -161,7 +161,12 @@ fn layer_audio(
         }
     }
     if let Some(mut bed) = voices::Bed::new(layer, frames) {
-        let mut cursor = Cursor::new(layer, beat);
+        let mut cursor = Cursor::new(layer, beat).follow_only(|p| {
+            matches!(
+                p,
+                Param::NoiseLowpassHz | Param::NoiseHighpassHz | Param::NoiseResonance
+            )
+        });
         for (i, frame) in audio[..bed.end].iter_mut().enumerate() {
             cursor.advance();
             bed.tick(frame, i, &cursor);
