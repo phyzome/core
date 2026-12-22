@@ -31,7 +31,7 @@ What a script or an agent may rely on in PHYZOME, and what it may not.
 
 - **Outputs.** From 0.5.1 through 0.7.x no key of a success object is removed or renamed and no key changes its JSON type, at every depth: nested objects and the elements of arrays too (`candidates[].bpm`, `checks[].pass`, `stems[].file`, `windows[].audio.bands_dbfs`). Where `phyzome schema` declares a choice of types, that choice is the type: `levels` `layers[].gain_db` and `outline[].peak_dbfs` are a number or the string `silence`. New keys may be added: read what you need. Key order and spacing are not part of the contract.
 - **Keys that appear only on request or when they apply:** `cues` `export` (on request); `tempo_map` in `cues` and `fit FILE JSON` (when the project has a tempo map); `video` in `cues`, with video_ms on its bars, beats and notes (when the project names a video). The snapshot below does not hold them.
-- **The catalogs** `params`, `musician` and `schema` promise their top-level keys only: what lies below describes the binary and grows with it. Except `schema edit`, an index after 0.7.1: `schema edit full` prints the former output.
+- **The catalogs** `params`, `musician` and `schema` promise their top-level keys only: what lies below describes the binary and grows with it. Except `schema edit`, an index from 0.7.2: `schema edit full` prints the former output.
 - **Edit diagnostics.** Successful `diff` and `edit` may include `warnings`, an array of strings about ineffective controls. Ordinary invalid batches report failing operations in order in `error` and save nothing. Diagnostic wording is not a machine-readable format.
 - **Delivery.** Choose `gain` or `target_lufs`; neither means unity. `ceiling_dbtp` defaults to −1 even at unity. Limiting is opt-in. See `phyzome guide delivery`.
 - **Keys that can be null.** Present but null when inapplicable: `cache status` `reason` (null when the cache is usable); delivery peak values when silence prevents measurement; `deliver` target and sample ceiling values when not requested, and in `fit FILE JSON` the same in `checks[]` along with `checks[].reason` (null when nothing stops the check); `fit JSON` `candidates[].markers[].reason`; `diagnose` `loudness`, `bands`, `audio_alignment` and each window's `audio` and `rms_delta_db` (null without a WAV, or where nothing was measured), every level in a window's `audio`, `bands_dbfs` values included (null in a silent window), each `bands.score_dbfs` value (null for a silent score), `windows[].longest_rest_beats` and `windows[].harmony.pedal_candidate` (null when there is none); `preview` `first_changed_frame_pre_fade` and the wall-clock `timing` figures (null when not measured); `render` `stems[].peak_dbfs` (a silent stem) and `mix_peak_before_trim_dbfs` (no trim); `audition` `layer_peaks_dbfs` (no `solo` or `mute`) and its values (a layer silent there); `audio pitch` and `audio snap` `observations[].hz`, `midi`, `key` and `cents`, and `audio snap` `observations[].target_key` (where no pitch was found); `audio probe` `integrated_lufs`, `peak_dbfs` and each window's `integrated_lufs` and `rms_dbfs` (in silence); `summary` and `take list` `active_take` (no active take); `cues` video_ms (before the video starts). A level that cannot be measured is null, not a number.
@@ -73,9 +73,9 @@ Compared with 0.7.0, 0.7.1 added inputs only, all optional:
 
 The project format stays version 1. Projects without these render identically.
 
-## What is added after 0.7.1
+## What 0.7.2 added
 
-All optional; without them projects render identically:
+Compared with 0.7.1, all optional; without them projects render identically:
 
 - Edit ops: `chop`, `groove`, `group`, `clear_group`. The voice `group` and a layer's `group`; a print holds the group's stem, not its layers'.
 - Lanes and gesture links: `low_pass_hz`, `high_pass_hz`, `pass_resonance`, `dry`, `delay_level`, `room_level`.

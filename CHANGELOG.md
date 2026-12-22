@@ -2,9 +2,9 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
-## Unreleased
+## 0.7.2
 
-Longer and fuller songs, breaks cut from a line of text, and parts that share their effects. Existing scores render identically. One command prints something else: `schema edit`, below.
+22 December 2026. Longer and fuller songs, breaks cut from a line of text, and parts that share their effects. Existing scores render identically. One command prints something else: `schema edit`, below.
 
 ### New
 
@@ -31,7 +31,8 @@ Longer and fuller songs, breaks cut from a line of text, and parts that share th
 - Renders into one folder no longer refuse each other. Two to the same `DIR`: the one that finishes last stays.
 - `fit JSON` for more than 124 seconds proposes grids up to the new length, so its answers there differ. A delivery may last ten minutes instead of five.
 - MIDI export puts layers past the sixteenth on a second port.
-- The project format stays version 1, but 0.7.1 and earlier refuse a project that uses a group or a filter lane, or that is over their own limits.
+- Building the source as a library shows a new module, `audio::live`, for playing one layer block by block. It is experimental: the command line does not use it, and it may change or go in any release.
+- The project format stays version 1, but 0.7.1 and earlier refuse a project that uses a group or one of the new lanes, or that is over their own limits.
 
 ## 0.7.1
 
