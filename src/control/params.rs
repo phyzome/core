@@ -122,6 +122,9 @@ params! {
     PingPong: "ping_pong", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
     DelaySyncBeats: "delay_sync_beats", 0., 4., "beats", "linear", "mix", ALL, Fixed(0.);
     NoiseResonance: "noise_resonance", 0., 1., "fraction", "linear", "continuous", ANALOG, Fixed(0.);
+    LowPassHz: "low_pass_hz", 20., 20000., "Hz", "log", "mix", ALL, Fixed(20000.);
+    HighPassHz: "high_pass_hz", 20., 20000., "Hz", "log", "mix", ALL, Fixed(20.);
+    PassResonance: "pass_resonance", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
     PulseWidth: "pulse_width", 0.05, 0.95, "fraction", "linear", "held", PULSED, Source("synth.pulse_width");
 }
 

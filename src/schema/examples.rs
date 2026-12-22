@@ -229,6 +229,8 @@ fn edit_batch() -> Value {
         json!({"op": "lane", "layer": "keys", "lane": {"param": "delay_sync_beats", "points": [{"beat": 0, "value": 0.75}]}}),
         json!({"op": "lane", "layer": "keys", "lane": {"param": "ping_pong", "points": [{"beat": 0, "value": 1}]}}),
         json!({"op": "lane", "layer": "keys", "lane": {"param": "crush", "points": [{"beat": 0, "value": 0.3}]}}),
+        json!({"op": "lane", "layer": "keys", "lane": {"param": "low_pass_hz",
+               "points": [{"beat": 0, "value": 400}, {"beat": 16, "value": 20000}]}}),
         json!({"op": "gesture", "layer": "keys", "gesture": {"id": "swell",
                "points": [{"beat": 0, "value": 0, "curve": "bezier", "c1": 0.2, "c2": 0.8}, {"beat": 8, "value": 1}],
                "links": [{"param": "tone", "from": 0.3, "to": 0.6}]}}),

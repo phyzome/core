@@ -165,6 +165,7 @@ pub(super) fn finish(audio: &mut [Stereo], layer: &Layer, beat: f64) -> Meters {
 pub(super) struct Finish {
     len: usize,
     sends: returns::Sends,
+    pass: Option<inserts::Pass>,
     eq: Option<inserts::Bell>,
     comp: Option<inserts::Compressor>,
     crush: Option<inserts::Crush>,
@@ -181,6 +182,10 @@ impl Finish {
         Self {
             len,
             sends: returns::Sends::new(controls).at_tempo(beat),
+            pass: [HighPassHz, LowPassHz]
+                .into_iter()
+                .any(|p| controls.get(p).is_some())
+                .then(inserts::Pass::default),
             eq: controls.active(EqDb).then(inserts::Bell::default),
             comp: controls.active(CompMix).then(inserts::Compressor::default),
             crush: controls.active(Crush).then(inserts::Crush::default),
@@ -203,6 +208,14 @@ impl Finish {
             combined = [frame[0] + amount * wet[0], frame[1] + amount * wet[1]];
         }
         self.sends.add(*frame, &mut combined, controls, i);
+        if let Some(pass) = &mut self.pass {
+            combined = pass.process(
+                combined,
+                controls.get(HighPassHz).unwrap_or(20.),
+                controls.get(LowPassHz).unwrap_or(20000.),
+                controls.get(PassResonance).unwrap_or(0.),
+            );
+        }
         if let Some(eq) = &mut self.eq {
             combined = eq.process(
                 combined,

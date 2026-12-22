@@ -7,10 +7,10 @@ The mix sums all stems; limiting is for delivery only.
 ## The signal path of one layer
 
 1. The voice plays the notes. With `space` above zero, echoes and a room are added (`phyzome guide space`), and the sends add their returns.
-2. The inserts, all off by default: EQ (`eq_db`, `eq_hz`, `eq_q`), then a compressor (`comp_mix`, `threshold_db`, `ratio`, `comp_attack_ms`, `comp_release_ms`, `makeup_db`), then saturation (`color`), then `crush`, `fold` and `hard_clip`.
-3. `width` and `bass_mono_hz`, then `pan`, then `gain`, then the end fade.
+2. The inserts, all off by default: `high_pass_hz` and `low_pass_hz` (`phyzome guide filter`), EQ (`eq_db`, `eq_hz`, `eq_q`), then a compressor (`comp_mix`, `threshold_db`, `ratio`, `comp_attack_ms`, `comp_release_ms`, `makeup_db`), then saturation (`color`), `crush`, `fold` and `hard_clip`.
+3. `width` and `bass_mono_hz`, `pan`, `gain`, then the end fade.
 
-`gain`, `pan`, `width`, `bass_mono_hz`, `tone` and `space` are layer fields you `set`. The inserts and sends are lane controls: give them a one-point lane for a fixed value, for example `{"op":"lane","layer":"pad","lane":{"param":"eq_db","points":[{"beat":0,"value":-3}]}}`.
+`gain`, `pan`, `width`, `bass_mono_hz`, `tone` and `space` are layer fields you `set`. The inserts and sends are lane controls: give each a point for fixed values: `{"op":"lane","layer":"pad","lane":{"param":"eq_db","points":[{"beat":0,"value":-3}]}}`.
 
 ## Levels
 
@@ -38,7 +38,7 @@ The mix sums all stems; limiting is for delivery only.
 
 ## A balance in five steps
 
-1. Start with kick and bass, then harmony, lead and everything else.
+1. Start with kick and bass, then harmony, lead and the rest.
 2. Compare at the same loudness: an audition given `"compare":["before","after"]` (`phyzome audition FILE OUT.wav JSON`) matches two takes (`phyzome guide takes`).
 3. Solo a part in an audition to fix it, then judge it in the mix.
 4. Measure: `phyzome diagnose FILE MIX.wav` gives levels, five bands and the mono fold per window; to judge one layer, measure its stem (`phyzome guide measure`).

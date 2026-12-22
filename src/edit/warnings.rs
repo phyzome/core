@@ -375,6 +375,13 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
         "noise_resonance" => {
             Some("noise_lowpass_hz is 0 or absent, so there is nothing to resonate")
         }
+        "pass_resonance"
+            if ["low_pass_hz", "high_pass_hz"]
+                .iter()
+                .all(|p| lane(l, p).is_none() && link(l, p).is_none()) =>
+        {
+            Some("no low_pass_hz or high_pass_hz lane is there to resonate")
+        }
         "cutoff_hz" | "resonance" if l.continuous.is_some() && l.notes.is_empty() => {
             Some("the continuous bed has no notes; use noise_lowpass_hz or noise_highpass_hz")
         }
