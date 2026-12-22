@@ -80,7 +80,8 @@ All optional; projects without these render identically:
 - Edit ops: `chop`, `group`, `clear_group`. The voice `group` and a layer's `group`; a print holds a group's stem in place of its layers' stems.
 - Lanes and gesture links: `low_pass_hz`, `high_pass_hz`, `pass_resonance`.
 - Higher limits (`limits`).
-- `schema edit` prints an index of the ops; `schema edit OP` still gives each shape.
+- `deliver` and `fit FILE JSON`: `loudest`, which adds `target_met` to the reply.
+- `schema edit` prints an index; `schema edit full` the former output.
 
 ## Project files
 

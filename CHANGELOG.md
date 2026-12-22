@@ -4,7 +4,7 @@ What changed between public versions of PHYZOME. [The contract](docs/contract.md
 
 ## Unreleased
 
-Longer and fuller songs, breaks cut from a line of text, and parts that share their effects. Nothing was removed, renamed or retyped, and existing scores render identically.
+Longer and fuller songs, breaks cut from a line of text, and parts that share their effects. Existing scores render identically. One command prints something else: `schema edit`, below.
 
 ### New
 
@@ -12,8 +12,8 @@ Longer and fuller songs, breaks cut from a line of text, and parts that share th
 - **Groups.** A layer with the voice `group` plays the layers put in it (`group`, `clear_group`), so they share its compressor, drive, filters, level and duck. A print holds the group's stem in place of theirs. See `phyzome guide groups`.
 - **Filters on any layer.** The lanes `low_pass_hz`, `high_pass_hz` and `pass_resonance`, recordings included. See `phyzome guide filter`.
 - **Longer songs.** Up to six minutes instead of two, 32 layers instead of 16, 2,048 clips in a layer instead of 256 and 8,192 in a score. A print of more than 3 GiB is refused before any work.
-- **Loudest delivery.** `deliver` takes `loudest` for the highest level that fits under the ceiling.
-- **Shorter schema.** `schema edit` lists the operations in brief; `schema edit OP` gives one in full and `schema edit all` every one.
+- **Loudest delivery.** `deliver` takes `loudest` for the highest level that fits under the ceilings, without a target or instead of refusing one.
+- **Shorter schema.** `schema edit` prints an index of under 6 KB instead of the whole 157 KB document, which is now `schema edit full`. `schema edit OP` still gives one operation.
 
 ### Good to know
 
