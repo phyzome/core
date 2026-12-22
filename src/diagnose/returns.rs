@@ -48,7 +48,11 @@ pub(super) fn find(p: &Project) -> Value {
     let mut work = 0;
     let mut truncated = false;
     if let Some(memory) = &p.memory {
-        'search: for layer in p.layers.iter().filter(|l| !l.mute && !l.notes.is_empty()) {
+        'search: for layer in p
+            .layers
+            .iter()
+            .filter(|l| !p.muted(l) && !l.notes.is_empty())
+        {
             let notes = ordered(&layer.notes);
             let mut through = vec![0_f64];
             for (_, n) in &notes {

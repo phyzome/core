@@ -668,9 +668,9 @@ fn unreachable(frame: usize, score: usize, target: usize) -> Option<&'static str
     }
 }
 
-/// Whether the layer makes any sound: the renderer's own test.
-fn audible(layer: &Layer, fpb: f64) -> bool {
-    !crate::audio::silent(layer, fpb)
+/// Whether the layer is heard: the renderer's own test.
+fn audible(project: &Project, layer: &Layer, fpb: f64) -> bool {
+    !crate::audio::unheard(project, layer, fpb)
 }
 
 /// Note starts of the audible layers, sorted by frame, then score order.
@@ -681,7 +681,7 @@ fn starts(project: &Project, grid: &Grid<'_>) -> Vec<Start> {
     let mut all = vec![];
     for (l, layer) in project.layers.iter().enumerate() {
         // `silent` only needs a positive rate to see whether a gain lane is active.
-        if audible(layer, grid.fpb) {
+        if audible(project, layer, grid.fpb) {
             for (i, note) in layer.notes.iter().enumerate() {
                 all.push((grid.frame(note.beat), l, i));
             }

@@ -185,7 +185,7 @@ impl Finish {
         Self {
             len,
             plain: matches!(layer.voice.as_str(), "audio" | "group"),
-            fades: layer.voice != "audio",
+            fades: layer.voice != "audio" && !(layer.voice == "group" && super::dry(layer)),
             sends: returns::Sends::new(controls).at_tempo(beat),
             eq: controls.active(EqDb).then(inserts::Bell::default),
             comp: controls.active(CompMix).then(inserts::Compressor::default),

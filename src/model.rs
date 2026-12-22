@@ -945,6 +945,17 @@ pub(crate) fn at(items: &str, index: usize, id: &str) -> String {
 }
 
 impl Project {
+    /// The group a layer plays through.
+    pub(crate) fn group_of(&self, layer: &Layer) -> Option<&Layer> {
+        let id = layer.group.as_ref()?;
+        self.layers.iter().find(|l| l.id == *id)
+    }
+
+    /// Muted itself or with its group.
+    pub(crate) fn muted(&self, layer: &Layer) -> bool {
+        layer.mute || self.group_of(layer).is_some_and(|g| g.mute)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!(

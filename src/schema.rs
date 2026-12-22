@@ -1321,7 +1321,10 @@ fn edit_op() -> Value {
             vec![
                 (
                     "layers",
-                    list(id("an existing layer"), 1, Some(model::MAX_LAYERS)),
+                    doc(
+                        list(id("an existing layer"), 1, Some(model::MAX_LAYERS)),
+                        "The ids of the layers.",
+                    ),
                 ),
                 ("group", id("an existing layer with voice group")),
             ],
@@ -1331,7 +1334,10 @@ fn edit_op() -> Value {
             "clear_group",
             vec![(
                 "layers",
-                list(id("a layer in a group"), 1, Some(model::MAX_LAYERS)),
+                doc(
+                    list(id("a layer in a group"), 1, Some(model::MAX_LAYERS)),
+                    "The ids of the layers.",
+                ),
             )],
             &["layers"],
         ),

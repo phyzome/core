@@ -386,7 +386,8 @@ fn the_test_scores_cover_every_voice_both_render_paths_inserts_and_sends() {
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
-    assert!(voices.remove("audio"));
+    // tests/groups.rs covers groups.
+    assert!(voices.remove("audio") && voices.remove("group"));
     assert_eq!(voices.len(), 13);
     let mut played = BTreeSet::new();
     for (name, _) in SCORES {
