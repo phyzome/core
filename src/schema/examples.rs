@@ -137,7 +137,7 @@ fn edit_batch() -> Value {
         json!({"op": "duck", "layer": "bass", "settings": {
             "layer": "drums", "drop_db": 6, "attack_ms": 5, "release_ms": 180}}),
         json!({"op": "clear_duck", "layer": "bass"}),
-        json!({"op":"resonators","layer":"drums","modes":[{"frequency_hz":440,"amplitude":0.4,"decay_ms":700}]}),
+        json!({"op":"resonators","layer":"drums","modes":[{"frequency_hz":440,"amplitude":0.4,"decay_ms":700}],"resonator_key":36}),
         json!({"op":"clear_resonators","layer":"drums"}),
         json!({"op":"continuous","layer":"keys","settings":{"color":"pink","seed":7}}),
         json!({"op":"clear_continuous","layer":"keys"}),
@@ -185,6 +185,15 @@ fn edit_batch() -> Value {
         ("release_ms", json!(600)),
         ("thickness", json!(0.7)),
         ("pwm", json!(0.5)),
+        ("cutoff_hz", json!(1200)),
+        ("resonance", json!(0.6)),
+        ("filter_mode", json!("band")),
+        ("osc_wave", json!("pulse")),
+        ("pulse_width", json!(0.25)),
+        ("lfo2_hz", json!(3)),
+        ("lfo2_depth", json!(0.4)),
+        ("lfo2_wave", json!("smooth_random")),
+        ("lfo2_target", json!("level")),
     ] {
         ops.push(set("keys", param, value));
     }
@@ -195,6 +204,8 @@ fn edit_batch() -> Value {
         ("decay_ms", json!(300)),
         ("tune_semitones", json!(-2)),
         ("body", json!(0.9)),
+        ("sweep_semitones", json!(12)),
+        ("sweep_ms", json!(20)),
     ] {
         ops.push(set("drums", param, value));
     }
@@ -215,6 +226,9 @@ fn edit_batch() -> Value {
         json!({"op": "lane", "layer": "keys", "lane": {"param": "cutoff_hz",
                "points": [{"beat": 0, "value": 800, "curve": "smooth"}, {"beat": 16, "value": 2400}]}}),
         json!({"op": "remove_lane", "layer": "keys", "param": "cutoff_hz"}),
+        json!({"op": "lane", "layer": "keys", "lane": {"param": "delay_sync_beats", "points": [{"beat": 0, "value": 0.75}]}}),
+        json!({"op": "lane", "layer": "keys", "lane": {"param": "ping_pong", "points": [{"beat": 0, "value": 1}]}}),
+        json!({"op": "lane", "layer": "keys", "lane": {"param": "crush", "points": [{"beat": 0, "value": 0.3}]}}),
         json!({"op": "gesture", "layer": "keys", "gesture": {"id": "swell",
                "points": [{"beat": 0, "value": 0, "curve": "bezier", "c1": 0.2, "c2": 0.8}, {"beat": 8, "value": 1}],
                "links": [{"param": "tone", "from": 0.3, "to": 0.6}]}}),
@@ -223,6 +237,9 @@ fn edit_batch() -> Value {
                "glide_ms": 40, "decay_ms": 300, "sustain": 0.8, "filter_attack_ms": 12, "filter_decay_ms": 320,
                "filter_sustain": 0.2, "filter_release_ms": 220, "filter_octaves": 1, "drift": 0.5,
                "scoop": 0.5, "stack": 0.8, "gear_num": 7, "gear_den": 3, "gear_phase": 0.125, "gear_mix": 0.4}}),
+        json!({"op": "performance", "layer": "keys", "performance": {"decay_ms": 1500, "sustain": 0,
+               "mod_attack_ms": 1, "mod_decay_ms": 300, "mod_fm_index": 2, "mod_filter": 0.5,
+               "vel_mod_amount": 0.5, "noise_level": 0.2, "noise_attack_ms": 1, "noise_decay_ms": 40}}),
         json!({"op": "clear_performance", "layer": "keys"}),
         json!({"op": "pattern", "pattern": {"layer": "pad", "start": 0, "end": 32, "step": 16,
                "chord": [50, 57, 62], "gate": 1, "vel": 60}}),
