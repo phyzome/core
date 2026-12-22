@@ -11,7 +11,7 @@ Not released yet. Wobbles that keep time, ducks that keep their length, and vowe
 - **LFO in beats.** The lane `lfo_sync_beats` sets the length of one LFO turn in beats and follows a tempo map. With `hold` points each note can have its own speed. See `phyzome guide wobble`.
 - **LFO restarted by notes.** `lfo_restart` in `performance` starts the first LFO again on every new note, `lfo_start` says where in its cycle.
 - **Faster LFOs.** `lfo_hz` and `lfo2_hz` go up to 30 Hz instead of 12.
-- **Ducks with a length and more triggers.** `length_ms` in `duck` holds the layer down for a set time from the start of each trigger note, however long the drum rings. The dip is smooth and starts slightly early, so it is there on the hit and does not tick on a deep bass. `also` names up to seven more triggers.
+- **Ducks with a length and more triggers.** `length_ms` in `duck` holds the layer down for a set time from the start of each trigger note, however long the drum rings. The dip is smooth and starts slightly early, so with an `attack_ms` of 5 to 10 it is there on the hit and does not tick on a deep bass. `also` names up to seven more triggers.
 - **Vowels.** The lanes `vowel_sound` and `vowel_mix` send any layer through a mouth that says "a", "e", "i", "o" and "u" and what lies between.
 
 ### Fixed
@@ -20,7 +20,7 @@ Not released yet. Wobbles that keep time, ducks that keep their length, and vowe
 
 ### Good to know
 
-- A `duck` with `attack_ms` below 5 on very low notes can tick, and now gives a warning. What it sounds like has not changed.
+- A `duck` with a very short attack or release on very low notes can tick, and now gives a warning. What it sounds like has not changed.
 - The project format stays version 1, but 0.7.2 and earlier refuse a project that uses one of these, or an LFO above 12 Hz.
 
 ## 0.7.2

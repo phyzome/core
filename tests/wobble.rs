@@ -601,7 +601,7 @@ fn a_timed_duck_does_not_tick_on_a_deep_sine_and_a_fast_one_is_said() {
         dir,
         json!([{"op":"set","layer":"sub","values":{"osc_wave":"sine","lfo_depth":0,"drive":0,
                 "detune_cents":0,"release_ms":300}},
-        {"op":"notes","layer":"kick","rows":[[1,0.5,34,112],[2.1,0.5,34,112],[3.3,0.5,34,112],[4.45,0.5,34,112]]},
+        {"op":"notes","layer":"kick","rows":[[0,0.5,34,112],[1,0.5,34,112],[2.1,0.5,34,112],[3.3,0.5,34,112],[4.45,0.5,34,112]]},
         {"op":"notes","layer":"sub","rows":[[0,8,29,100]]}]),
     );
     let ducked = |attack: f64, length: bool| {
@@ -621,7 +621,7 @@ fn a_timed_duck_does_not_tick_on_a_deep_sine_and_a_fast_one_is_said() {
         said[0]
             .as_str()
             .unwrap()
-            .contains("attack_ms below 5 can tick")
+            .contains("attack_ms below 15 can tick")
     );
     // At least 60 dB under the tone, and 20 under what the fast fall leaves.
     assert!(highs(&soft) < level / 1000., "{} of {level}", highs(&soft));
@@ -635,8 +635,22 @@ fn a_timed_duck_does_not_tick_on_a_deep_sine_and_a_fast_one_is_said() {
     let at = (60. / 140. * RATE) as usize;
     let near = |x: &[f64]| rms(&x[at + 96..at + 1200]);
     assert!(
-        near(&soft) < near(&dry) * 0.4,
+        near(&soft) < near(&dry) * 0.3,
         "{}",
         near(&soft) / near(&dry)
+    );
+    let first = rms(&soft[240..1200]) / rms(&dry[240..1200]);
+    assert!(first < 0.3, "a hit at the very start: {first}");
+    // The notes may come after the duck in a batch, and a return can tick too.
+    let reply = edit(
+        dir,
+        json!([{"op":"add_layer","id":"low","voice":"round"},
+        {"op":"duck","layer":"low","settings":{"layer":"kick","drop_db":12,"attack_ms":5,
+            "release_ms":1,"length_ms":60}},
+        {"op":"notes","layer":"low","rows":[[0,4,30,90]]}]),
+    );
+    assert_eq!(
+        reply["warnings"],
+        json!(["op 1 (low): release_ms below 5 can tick on notes this low; use 5 or more"])
     );
 }

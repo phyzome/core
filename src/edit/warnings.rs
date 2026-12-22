@@ -241,7 +241,7 @@ impl Target {
         let tracking = |l: &Layer| l.performance.map_or(0., |p| p.cutoff_tracking);
         match &self.source {
             Source::Tempo => true,
-            Source::Ticks => ticks(new) && old.is_none_or(|l| l.duck != new.duck),
+            Source::Ticks => new.duck.is_some() && old.is_none_or(|l| l.duck != new.duck),
             Source::Strikes => {
                 new.duck.as_ref().is_some_and(|d| d.length_ms.is_some())
                     && old.is_none_or(|l| l.duck != new.duck)
@@ -357,10 +357,11 @@ impl Changes {
                 if !t.changed(layer(before, &t.layer), l) {
                     return None;
                 }
-                if t.source == Source::Tempo && !hurried(before, after, l) {
-                    return None;
-                }
                 let at = format!("op {index} ({})", l.id);
+                if t.source == Source::Tempo {
+                    let why = hurried(before, after, l).then(|| too_fast(after, l))??;
+                    return Some(format!("{at}: {why}"));
+                }
                 if t.param == "delay_sync_beats" {
                     return delay_sync(after, l).map(|why| format!("{at}: {why}"));
                 }
@@ -369,12 +370,10 @@ impl Changes {
                 {
                     return Some(format!("{at}: {why}"));
                 }
-                if t.source == Source::Tempo {
-                    return None;
-                }
                 if t.source == Source::Ticks {
+                    let (name, soft) = ticks(l)?;
                     return Some(format!(
-                        "{at}: attack_ms below {SOFT_MS} can tick on notes this low; use {SOFT_MS} or more"
+                        "{at}: {name} below {soft} can tick on notes this low; use {soft} or more"
                     ));
                 }
                 if t.source == Source::Strikes {
@@ -440,21 +439,26 @@ fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
     (!why.is_empty()).then(|| why.join("; "))
 }
 
-/// The fastest a duck should fall on a low tone.
-const SOFT_MS: f64 = 5.;
-
-// A fall this fast and deep is a tick of its own where a layer has little above
-// its low notes to hide it. Drums, recordings and groups are left to the ear.
-fn ticks(l: &Layer) -> bool {
+// A fall or return this fast and deep is a tick of its own where a layer has
+// little above its low notes to hide it. A duck with a length moves more
+// smoothly. Drums, recordings and groups are left to the ear.
+fn ticks(l: &Layer) -> Option<(&'static str, f64)> {
     const LOW: u8 = 40;
-    !matches!(
+    let d = l.duck.as_ref()?;
+    let soft = if d.length_ms.is_some() { 5. } else { 15. };
+    let drum = matches!(
         l.voice.as_str(),
         "kick" | "hat" | "snare" | "thump" | "rim" | "tick" | "audio" | "group"
-    ) && l
-        .duck
-        .as_ref()
-        .is_some_and(|d| d.attack_ms < SOFT_MS && d.drop_db >= 6.)
-        && l.notes.iter().any(|n| n.key < LOW)
+    );
+    if drum || d.drop_db < 6. || l.notes.iter().all(|n| n.key >= LOW) {
+        None
+    } else if d.attack_ms < soft {
+        Some(("attack_ms", soft))
+    } else if d.release_ms < soft {
+        Some(("release_ms", soft))
+    } else {
+        None
+    }
 }
 
 // Triggers that sound but have no start to count a duck's length from.
@@ -498,6 +502,11 @@ fn lfo_sync(project: &Project, l: &Layer) -> Option<String> {
             "{PARAM} slopes to or from 0, which is off, through its fastest turns; use the hold curve there"
         ));
     }
+    too_fast(project, l)
+}
+
+fn too_fast(project: &Project, l: &Layer) -> Option<String> {
+    const PARAM: &str = "lfo_sync_beats";
     let (_, fastest) = model::limit(model::SYNTH_LIMITS, "lfo_hz");
     let (hz, beats, bpm) = quickest(project, l)?;
     (hz > fastest + 1e-6).then(|| {

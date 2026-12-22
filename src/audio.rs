@@ -627,14 +627,16 @@ fn duck_for(bed: &mut [Stereo], strikes: &[usize], ms: f64, d: &crate::model::Du
     let attack = coefficient(d.attack_ms);
     let release = coefficient(d.release_ms);
     let floor = 10f64.powf(-d.drop_db / 20.);
-    let early = (d.attack_ms.min(EARLIEST_MS) * 48.).round() as usize;
+    // Twice the attack is nearly all of the way down.
+    let early = ((2. * d.attack_ms).min(EARLIEST_MS) * 48.).round() as usize;
     let length = (ms * 48.).round() as usize;
     let mut next = strikes.iter().copied().peekable();
     let mut stages = [1.; 3];
     let mut until = 0;
-    for (i, frame) in bed.iter_mut().enumerate() {
-        while let Some(at) = next.next_if(|&at| at <= i + early) {
-            until = at + length;
+    // `i` counts from `early` frames before the score, for a strike at its start.
+    let mut gain = |i: usize| {
+        while let Some(at) = next.next_if(|&at| at <= i) {
+            until = at + early + length;
         }
         let (mut toward, rate) = if i < until {
             (floor, attack)
@@ -645,8 +647,15 @@ fn duck_for(bed: &mut [Stereo], strikes: &[usize], ms: f64, d: &crate::model::Du
             *stage += rate * (toward - *stage);
             toward = *stage;
         }
+        toward as f32
+    };
+    (0..early).for_each(|i| {
+        gain(i);
+    });
+    for (i, frame) in bed.iter_mut().enumerate() {
+        let gain = gain(i + early);
         for x in frame {
-            *x *= toward as f32;
+            *x *= gain;
         }
     }
 }
