@@ -15,7 +15,7 @@ It also works in a native build, where `wav()` equals the file `render` writes.
 ## What is left out
 
 - **Recordings.** A score with clips is refused, and so is an edit that adds one.
-- **Files:** saving, undo, takes, the disk cache and exports. The audio of each part is kept in memory instead, so an edit synthesizes only the parts it changes, and the triggers of ducks.
+- **Files:** saving, undo, takes, the disk cache and exports. The audio of each part is kept in memory instead, so an edit synthesizes only the parts it changes.
 - **`harmony` edits**, which read a project file.
 - **Threads.** Parts are made one after another.
 
