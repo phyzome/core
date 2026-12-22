@@ -428,22 +428,22 @@ fn clip_set_persists_each_scalar_and_undo_restores_the_clip() {
 fn tempo_beat_and_clip_fades_accept_absolute_maxima() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    // A 120-second score and a 7.5-second source at 1/16x speed let
+    // A 360-second score and a 22.5-second source at 1/16x speed let
     // both fades reach the advertised absolute limit, not just 100 ms.
-    new_score(dir, "audio", 300, 600);
-    let asset = import_silence(dir, 360_000);
-    let mut tempo = json!({"op":"tempo","bpm":300,"tempo_map":[{"beat":600,"bpm":300}]});
+    new_score(dir, "audio", 300, 1800);
+    let asset = import_silence(dir, 1_080_000);
+    let mut tempo = json!({"op":"tempo","bpm":300,"tempo_map":[{"beat":1800,"bpm":300}]});
     apply_and_undo(dir, &[tempo.clone()], true);
-    tempo["tempo_map"][0]["beat"] = json!(600.01);
+    tempo["tempo_map"][0]["beat"] = json!(1800.01);
     reject(dir, &tempo, "tempo_map[0].beat must be in");
-    tempo["tempo_map"][0] = json!({"beat":599,"bpm":30});
-    reject(dir, &tempo, "tempo_map: score exceeds 120 seconds");
+    tempo["tempo_map"][0] = json!({"beat":1799,"bpm":30});
+    reject(dir, &tempo, "tempo_map: score exceeds 360 seconds");
     for id in ["fade_in", "fade_out"] {
-        let mut request = edit("clip", id, "audio", &json!(120), &asset);
-        request["change"]["clip"]["to"] = json!(7.5);
+        let mut request = edit("clip", id, "audio", &json!(360), &asset);
+        request["change"]["clip"]["to"] = json!(22.5);
         request["change"]["clip"]["speed"] = json!(0.0625);
         apply_and_undo(dir, &[request.clone()], true);
-        request["change"]["clip"][id] = json!(120.01);
+        request["change"]["clip"][id] = json!(360.01);
         reject(dir, &request, &domain_error("clip", id));
     }
 }

@@ -116,7 +116,7 @@ fn export_limit(name: &str) -> usize {
     match name {
         MANIFEST => 4096,
         "song.mid" => 2 << 20,
-        _ => 36 << 20, // panned stereo 24-bit WAVs, including the tail
+        _ => 104 << 20, // panned stereo 24-bit WAVs, including the tail
     }
 }
 

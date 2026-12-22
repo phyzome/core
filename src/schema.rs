@@ -69,9 +69,9 @@ const NOTES: [&str; 27] = [
     "Relative set: by changes the current base value after earlier ops. Tone must stay in 0..=1. A gain_db step preserves silence; positive gain must stay representable in (0,2].",
     "Harmony: standalone edit on an unlocked project. Use an unsplit forward clip without motion except optional snap. Require min_midi <= max_midi, 1..=256 usable notes and shifts within ±48 semitones. Skipped notes leave gaps.",
     "Voice processing: only on audio layers. Supply at least one threshold or ceiling. Replacing settings bypasses omitted processors; clear_voice_processing bypasses both.",
-    "Clips: only audio layers may have clips; audio takes no notes, synth, drum or performance. Place each clip with exactly one of start (seconds) or beat; optional beat_offset_frames (beat only) adds 48 kHz frames after the beat. Source from < to. Round source endpoints to 48 kHz frames, divide their span by the integral of speed(t) / stretch(t) over normalized output time t from 0 to 1, then round to frames. Pitch does not affect duration. Playback must span at least one frame and fit the score. Each fade is at most the playback duration. Total playback per layer is at most 600 seconds.",
+    "Clips: only audio layers may have clips; audio takes no notes, synth, drum or performance. Place each clip with exactly one of start (seconds) or beat; optional beat_offset_frames (beat only) adds 48 kHz frames after the beat. Source from < to. Round source endpoints to 48 kHz frames, divide their span by the integral of speed(t) / stretch(t) over normalized output time t from 0 to 1, then round to frames. Pitch does not affect duration. Playback must span at least one frame and fit the score. Each fade is at most the playback duration. Total playback per layer is at most 1800 seconds.",
     "Clip curves: [] disables the curve and uses the corresponding scalar. Otherwise 2..=64 points override the scalar with linear interpolation. The at fractions of output time must increase strictly from 0 to 1.",
-    "Clip edits: index names an existing clip after earlier edits. Move uses exactly one of start or beat and clears beat_offset_frames. Split strictly inside playback, outside fades. Split and repeat keep a beat-placed clip's beat and set beat_offset_frames, so the pieces stay joined when the tempo changes. Add, split and repeat must leave at most 256 clips. Set changes at least one property.",
+    "Clip edits: index names an existing clip after earlier edits. Move uses exactly one of start or beat and clears beat_offset_frames. Split strictly inside playback, outside fades. Split and repeat keep a beat-placed clip's beat and set beat_offset_frames, so the pieces stay joined when the tempo changes. Add, split and repeat must leave at most 2048 clips on the layer and 8192 in the project. Set changes at least one property.",
     "Duck: the sidechain must name a different existing layer; its signal is taken pre-duck.",
     "Continuous: only on poly, round or velvet. Each noise stream counts the full score against the combined gate budget.",
     "Integers: every field of type integer must be written as an integer literal (1, not 1.0 or 1e0). A standard JSON Schema validator accepts 1.0 as an integer; PHYZOME does not.",
@@ -79,18 +79,18 @@ const NOTES: [&str; 27] = [
     "maxLength counts characters; the title is limited to 256 UTF-8 bytes and must contain something other than whitespace and no control characters. Reference titles in preferences: 1..=128 bytes, no outer spaces or control characters, distinct.",
     "Ids are unique within their list: layers, gestures of a layer, sections, motifs, locks, preference tags (across prefer and avoid), markers.",
     "References must exist: a layer named by an edit, lock, pattern held, recipe or request; a note index; a lane, gesture, section, motif or lock to remove; a take name.",
-    "Length: at most 120 seconds on the tempo map (2 × bpm beats at constant tempo). Every note ends by beats (beat + len, on MIDI ticks of 1/480 beat, at least one tick long); automation, lane and gesture points, sections, motifs and lock windows lie within it. Notes on one layer may not overlap on the same key. Summed note lengths are at most 1800 seconds, before and after rounding to ticks.",
+    "Length: at most 360 seconds on the tempo map (6 × bpm beats at constant tempo). A print writes one stem per layer and the mix, 288000 bytes a second each; more than 3 GiB together is refused. Every note ends by beats (beat + len, on MIDI ticks of 1/480 beat, at least one tick long); automation, lane and gesture points, sections, motifs and lock windows lie within it. Notes on one layer may not overlap on the same key. Summed note lengths are at most 10800 seconds, before and after rounding to ticks.",
     "Voice: a synth patch only on poly, round or velvet (thickness and pwm on velvet only, and then required; pulse_width on poly and velvet only); a drum patch only on thump, rim or tick. Look up (op,id) in `phyzome params` controls for set fields, lane targets (including gesture links) and non-default performance fields. Audio takes no performance settings.",
     "Curves: automation (CC1) points increase on distinct MIDI ticks; lane and gesture points increase on distinct 48 kHz frames, the last point is linear (curve omitted), c1 and c2 come with bezier only and bezier needs both. CC1, lanes and gestures use beat anchors and interpolate in elapsed frames between mapped anchors. One writer (lane or gesture link) per parameter per layer. A link's from and to differ.",
     "Totals per project: 8192 notes, 8192 automation points, 8192 lane and gesture points, 1024 motif notes.",
     "Locks: time locks need start and end and may omit layer; layer locks take no start or end; other kinds take both or neither. A lock blocks tempo, length and seed changes and adding or removing layers.",
     "Preferences: at least one of references, prefer or avoid is nonempty.",
-    "new: exactly one of beats or bars; beats_per_bar only with bars; bars × beats_per_bar at most 2 × bpm.",
+    "new: exactly one of beats or bars; beats_per_bar only with bars; bars × beats_per_bar at most 6 × bpm.",
     "pattern: exactly one source (key, chord or held, held naming another layer); key takes octaves 1; range low <= high and at least one source pitch inside it; start < end <= beats, step and both ends on the 480 PPQ grid, at most 8192 slots; gate × step at least one tick; vary < vel <= 127 - vary; with X in rhythm, accent > vel + vary; euclid hits <= steps, steps >= 1; custom order indexes below the number of sounding keys.",
     "velocity, replay: the resulting vel stays in 1..=127 and transposed keys in 0..=127; replay omit indexes are distinct and leave at least one note.",
     "Windows: start < end in velocity, capture, sections, suggest (from < at < beats), audition and preview (end at most the score's beats); fit bpm_min <= bpm_max; marker at and fade_seconds at most seconds; seconds at least one frame (1/48000 s); preview window 0.1..16 s and at most 32 s with loops, edits in frame order inside the capture, live only with paced.",
     "audition: match, aligned and gap_seconds only with compare; omit gap_seconds when aligned. Solo and mute name layers of the score once each and leave one to hear.",
-    "recipes: layer, start, end, values only with an id; start and end only for timed recipes, 0 <= start < end <= 600; values names depend on the recipe; bpm, ranges and points only for gain_ranges, which also needs layer and either values.gain or points. The query is at most 4096 bytes without points.",
+    "recipes: layer, start, end, values only with an id; start and end only for timed recipes, 0 <= start < end <= 1800; values names depend on the recipe; bpm, ranges and points only for gain_ranges, which also needs layer and either values.gain or points. The query is at most 4096 bytes without points.",
     "take mix: layers maps layer ids of the base to take names (or @current) of the same tempo, length and seed.",
     "@PATH (reading a JSON argument from a file): the path must name a plain file with exactly one link, not a symbolic link.",
 ];
@@ -163,7 +163,7 @@ fn bass_mono() -> Value {
 fn beats() -> Value {
     cross(
         num(1. / f64::from(model::PPQ), model::MAX_BEATS),
-        "at most 120 seconds before the tail, including tempo changes",
+        "at most 360 seconds before the tail, including tempo changes",
     )
 }
 fn video_props() -> Vec<(&'static str, Value)> {
@@ -202,7 +202,7 @@ fn tempo_map() -> Value {
                 "bpm",
                 cross(
                     num(model::BPM[0], model::BPM[1]),
-                    "must match base bpm at beat zero; score at most 120 seconds",
+                    "must match base bpm at beat zero; score at most 360 seconds",
                 ),
             ),
             (
@@ -618,8 +618,8 @@ fn defs() -> Map<String, Value> {
                 (
                     "clips",
                     cross(
-                        list(rf("clip"), 0, Some(256)),
-                        "nonempty only on audio; at most 600 seconds of combined playback",
+                        list(rf("clip"), 0, Some(model::MAX_LAYER_CLIPS)),
+                        "nonempty only on audio; at most 1800 seconds of combined playback; 8192 clips in the whole project",
                     ),
                 ),
                 (
@@ -952,21 +952,21 @@ fn clip_def() -> Value {
         (
             "split_frames",
             cross(
-                int(1, 5760000),
+                int(1, model::MAX_FRAME + 1),
                 "must agree with the source trim and fit the score",
             ),
         ),
         (
             "tape_offset",
             cross(
-                int(0, 5759999),
-                "requires split_frames on tape; sum at most 5760000",
+                int(0, model::MAX_FRAME),
+                "requires split_frames on tape; sum at most 17280000",
             ),
         ),
         (
             "beat_offset_frames",
             cross(
-                int(0, 5759999),
+                int(0, model::MAX_FRAME),
                 "requires beat, not start; playback from the beat's frame plus this offset must fit the score",
             ),
         ),
@@ -1011,7 +1011,7 @@ fn clip_edit_def() -> Value {
     let mut repeat = indexed("repeat");
     repeat.push((
         "count",
-        cross(int(1, 255), "at most 256 clips after repeating"),
+        cross(int(1, 255), "at most 2048 clips after repeating"),
     ));
     let mut set = indexed("set");
     set.extend(clip_controls());
@@ -1718,15 +1718,15 @@ fn raw_inputs() -> Vec<Input> {
                             "bpm",
                             cross(
                                 num(model::BPM[0], model::BPM[1]),
-                                "the length is at most 2 × bpm beats",
+                                "the length is at most 6 × bpm beats",
                             ),
                         ),
                         ("beats", cross(beats(), "exactly one of beats or bars")),
                         (
                             "bars",
                             cross(
-                                int(1, (2. * model::BPM[1]) as u64),
-                                "exactly one of beats or bars; bars × beats_per_bar at most 2 × bpm",
+                                int(1, model::MAX_BEATS as u64),
+                                "exactly one of beats or bars; bars × beats_per_bar at most 6 × bpm",
                             ),
                         ),
                         (
@@ -2125,8 +2125,10 @@ fn limits_report() -> Value {
     json!({
         "format_version": 1,
         "layers": model::MAX_LAYERS,
-        "clips_per_layer": 256,
-        "clip_seconds_per_layer": 600,
+        "clips": model::MAX_CLIPS,
+        "clips_per_layer": model::MAX_LAYER_CLIPS,
+        "clip_seconds_per_layer": model::MAX_CLIP_SECONDS,
+        "print_bytes": model::MAX_PRINT_BYTES,
         "points_per_clip_curve": MAX_CLIP_POINTS,
         "notes": model::MAX_NOTES,
         "automation_points": model::MAX_AUTOMATION,
@@ -2316,7 +2318,7 @@ fn levels_output() -> Value {
     let layer = required(json!({
         "id":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"},
         "gain":num(0.,2.),"gain_db":{"oneOf":[num(min,max),silence]},
-        "mute":boolean(),"outline":list(window,0,Some(124))
+        "mute":boolean(),"outline":list(window,0,Some(model::MAX_SCORE_SECONDS as usize + 4))
     }));
     with(
         required(json!({
@@ -3596,7 +3598,7 @@ mod tests {
     #[test]
     fn levels_outline_fits_the_longest_print() {
         let mut p = crate::testing::ensemble();
-        p.beats = p.bpm * 2.;
+        p.beats = model::most_beats(p.bpm);
         p.validate().unwrap();
         let (_, frames) = crate::audio::grid(&p);
         let props = &levels_output()["properties"];

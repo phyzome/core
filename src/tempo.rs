@@ -231,13 +231,13 @@ mod tests {
             bpm: 300.,
             curve: Curve::Step,
         }];
-        // 0.2 seconds at 30 BPM, then 599 beats in 119.8 seconds.
-        p.beats = 599.1;
+        // 0.2 seconds at 30 BPM, then 1799 beats in 359.8 seconds.
+        p.beats = 1799.1;
         p.validate().unwrap();
-        assert_eq!(p.clock().frame(p.beats), 5_760_000);
-        assert_eq!(p.scheduled().beats, 60.);
+        assert_eq!(p.clock().frame(p.beats), 17_280_000);
+        assert_eq!(p.scheduled().beats, 180.);
         p.beats += 1. / f64::from(PPQ);
-        assert!(p.validate().unwrap_err().contains("120 seconds"));
+        assert!(p.validate().unwrap_err().contains("360 seconds"));
     }
 
     #[test]

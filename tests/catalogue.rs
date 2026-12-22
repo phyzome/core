@@ -232,7 +232,7 @@ fn check_duck_clip_tempo(
                     "gain" => (0., 4., "amplitude", "linear", 1),
                     "speed" | "stretch" => (1. / 16., 16., "factor", "log", 1),
                     "pitch" => (-48., 48., "semitones", "linear", 0),
-                    "fade_in" | "fade_out" => (0., 120., "seconds", "linear", 0),
+                    "fade_in" | "fade_out" => (0., 360., "seconds", "linear", 0),
                     _ => unreachable!(),
                 };
                 check_range(row, min, max, unit, scale);
@@ -288,14 +288,14 @@ fn check_duck_clip_tempo(
         assert_eq!(row["replaces"], "tempo_map", "{row}");
         let (kind, constraint) = match id {
             "beat" => {
-                check_range(row, 0., 600., "beats", "linear");
+                check_range(row, 0., 1800., "beats", "linear");
                 ("number", "strictly increasing within the score")
             }
             "bpm" => {
                 check_range(row, 30., 300., "BPM", "linear");
                 (
                     "number",
-                    "match base bpm at beat zero; score at most 120 seconds",
+                    "match base bpm at beat zero; score at most 360 seconds",
                 )
             }
             "curve" => {
