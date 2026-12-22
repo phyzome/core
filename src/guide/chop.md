@@ -27,9 +27,8 @@ Each token says which slice, and after the slash for how many steps it plays; wi
     0/4*8     a roll: eight even hits from the start of the slice
     0/4*8^    the roll climbs an octave; with _ it falls
     0/4*8<    the roll swells; with > it fades
-    S/16*32^< a snare roll that rises and swells through a bar
 
-A stutter is the same token twice, or a short roll.
+A stutter is the same token twice, or a short roll. The bend and the swell of a roll combine, bend first: a long snare roll with both leads into a drop.
 
 ## Working with it
 
