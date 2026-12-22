@@ -3,8 +3,10 @@ use crate::audio::voices;
 use crate::control::{Cursor, Curve, Gesture, Lane, Link, Param, Point};
 use crate::model::Drum;
 
+mod edge;
 mod filter;
 mod lfo;
+mod movement;
 mod osc;
 
 const BEAT: usize = 12_000;
