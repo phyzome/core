@@ -453,7 +453,10 @@ impl Voice {
     fn sample<const EXTENDED: bool>(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
         let t = i as f32 * DT;
         let env = c.amp.at(i, self.gate);
-        let moves = (EXTENDED && c.routed).then(|| c.note_moves(i, self.gate));
+        let moves = (EXTENDED && c.routed).then(|| {
+            let velocity = self.velocity.at(i);
+            c.note_moves(i, self.gate, velocity)
+        });
         let mut ratio = c.pitch_ratio;
         let mut sweep = c.sweep;
         if let Some(moves) = &moves {

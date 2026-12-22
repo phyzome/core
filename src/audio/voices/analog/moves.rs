@@ -1,5 +1,5 @@
 //! What everything that moves a note adds up to: the LFOs, once for the whole
-//! layer, and on top of them each note's own envelopes.
+//! layer, and on top of them each note's own envelopes and velocity.
 use super::{Controls, Performance, Stereo, lfo};
 use crate::audio::effects::pan_gains;
 use crate::model::Target;
@@ -60,7 +60,7 @@ impl Moves {
     }
 }
 
-/// Whether the modulation envelope moves anything, so that each
+/// Whether the modulation envelope or velocity moves anything, so that each
 /// note has moves of its own.
 pub(super) fn routed(p: &Performance) -> bool {
     [
@@ -68,6 +68,7 @@ pub(super) fn routed(p: &Performance) -> bool {
         p.mod_cutoff_octaves,
         p.mod_resonance,
         p.mod_level_db,
+        p.vel_cutoff_octaves,
     ]
     .iter()
     .any(|&amount| amount != 0.)
@@ -76,12 +77,14 @@ pub(super) fn routed(p: &Performance) -> bool {
 impl Controls {
     /// The layer's moves and those of one note, `i` frames after its strike.
     #[inline(never)]
-    pub(super) fn note_moves(&self, i: usize, gate: usize) -> Moves {
+    pub(super) fn note_moves(&self, i: usize, gate: usize, velocity: f32) -> Moves {
         let p = &self.p;
-        let e = self.contour.at(i, gate);
+        // Velocity can have a say in how far the envelope reaches.
+        let say = p.vel_mod_amount as f32;
+        let e = self.contour.at(i, gate) * (1. - say + say * velocity);
         let mut moves = self.moves;
         moves.pitch += p.mod_pitch_semitones as f32 * e / 12.;
-        moves.cutoff += p.mod_cutoff_octaves as f32 * e;
+        moves.cutoff += p.mod_cutoff_octaves as f32 * e + p.vel_cutoff_octaves as f32 * velocity;
         if p.filter_octaves != 0. {
             moves.cutoff += p.filter_octaves as f32 * self.filter.at(i, gate);
         }
