@@ -80,7 +80,7 @@ pub(crate) const MAX_FRAME: u64 = MAX_SCORE_SECONDS as u64 * 48_000 - 1;
 /// each is at its limit in a sensible score, but not both.
 pub(crate) const MAX_PRINT_BYTES: u64 = 3 << 30;
 pub(crate) const MAX_LAYER_CLIPS: usize = 2048;
-pub(crate) const MAX_CLIPS: usize = 8192;
+pub(crate) const MAX_CLIPS: usize = 4096;
 /// Summed clip playback per layer, in seconds.
 pub(crate) const MAX_CLIP_SECONDS: usize = 1800;
 

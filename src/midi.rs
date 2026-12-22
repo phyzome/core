@@ -46,7 +46,7 @@ pub fn encode(project: &Project) -> Result<Vec<u8>, String> {
     let mut last = 0;
     let clock = project.clock();
     if clock.variable() {
-        // MIDI has steps only. Sample ramps every 10 ticks (at most 28,800
+        // MIDI has steps only. Sample ramps every 10 ticks (at most 86,400
         // intervals) plus marker ticks. Carry rounding error across intervals.
         let mut stops: Vec<_> = (10..end).step_by(10).collect();
         stops.extend(project.tempo_map.iter().map(|p| tick(p.beat)));

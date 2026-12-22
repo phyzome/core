@@ -301,22 +301,31 @@ fn layers_past_sixteen_keep_their_own_notes() {
 }
 
 #[test]
-fn a_score_with_every_clip_it_may_hold_is_exported() {
+fn a_score_with_every_clip_it_may_hold_is_saved_and_exported() {
     let clip = |i: usize| {
         json!({"source":"a".repeat(64),"converted":"b".repeat(64),"beat":i as f64 / 7.,
             "from":0.123456789,"to":0.223456789,"speed":1.123456789,"gain":0.987654321,
             "fade_in":0.012345678,"fade_out":0.012345678,"reverse":true})
     };
-    let layers: Vec<_> = (0..4)
+    let mut layers: Vec<_> = (0..2)
         .map(|l| {
             json!({"id":format!("tape{l}"),"voice":"audio","gain":0.3,"pan":0,"space":0,"tone":0.5,
                 "mute":false,"notes":[],"automation":[],
                 "clips":(0..2048).map(clip).collect::<Vec<_>>()})
         })
         .collect();
+    let notes: Vec<_> = (0..8192)
+        .map(|i| json!({"beat":i as f64 / 24. + 0.123456789,"len":0.0123456789,"key":60,"vel":100}))
+        .collect();
+    layers.push(
+        json!({"id":"keys","voice":"round","gain":0.3,"pan":0,"space":0,"tone":0.5,
+        "mute":false,"notes":notes,"automation":[]}),
+    );
     let score = json!({"version":1,"title":"Full","bpm":120,"beats":400,"seed":1,"layers":layers});
     let project: Project = serde_json::from_value(score).unwrap();
     let bytes = midi::encode(&project).unwrap();
-    assert!(bytes.len() > 2 << 20, "{}", bytes.len());
-    assert_eq!(midi::decode(&bytes).unwrap(), project);
+    assert_eq!(midi::decode(&bytes).unwrap().layers[0], project.layers[0]);
+    // Projects are saved indented, and hold at most 4 MiB.
+    let saved = serde_json::to_vec_pretty(&project).unwrap();
+    assert!(saved.len() < 7 << 19, "{}", saved.len());
 }

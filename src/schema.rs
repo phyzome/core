@@ -72,7 +72,7 @@ const NOTES: [&str; 28] = [
     "Voice processing: only on audio layers. Supply at least one threshold or ceiling. Replacing settings bypasses omitted processors; clear_voice_processing bypasses both.",
     "Clips: only audio layers may have clips; audio takes no notes, synth, drum or performance. Place each clip with exactly one of start (seconds) or beat; optional beat_offset_frames (beat only) adds 48 kHz frames after the beat. Source from < to. Round source endpoints to 48 kHz frames, divide their span by the integral of speed(t) / stretch(t) over normalized output time t from 0 to 1, then round to frames. Pitch does not affect duration. Playback must span at least one frame and fit the score. Each fade is at most the playback duration. Total playback per layer is at most 1800 seconds.",
     "Clip curves: [] disables the curve and uses the corresponding scalar. Otherwise 2..=64 points override the scalar with linear interpolation. The at fractions of output time must increase strictly from 0 to 1.",
-    "Clip edits: index names an existing clip after earlier edits. Move uses exactly one of start or beat and clears beat_offset_frames. Split strictly inside playback, outside fades. Split and repeat keep a beat-placed clip's beat and set beat_offset_frames, so the pieces stay joined when the tempo changes. Add, split and repeat must leave at most 2048 clips on the layer and 8192 in the project. Set changes at least one property.",
+    "Clip edits: index names an existing clip after earlier edits. Move uses exactly one of start or beat and clears beat_offset_frames. Split strictly inside playback, outside fades. Split and repeat keep a beat-placed clip's beat and set beat_offset_frames, so the pieces stay joined when the tempo changes. Add, split and repeat must leave at most 2048 clips on the layer and 4096 in the project. Set changes at least one property.",
     "Duck: the sidechain must name a different existing layer; its signal is taken pre-duck.",
     "Continuous: only on poly, round or velvet. Each noise stream counts the full score against the combined gate budget.",
     "Integers: every field of type integer must be written as an integer literal (1, not 1.0 or 1e0). A standard JSON Schema validator accepts 1.0 as an integer; PHYZOME does not.",
@@ -628,7 +628,7 @@ fn defs() -> Map<String, Value> {
                     "clips",
                     cross(
                         list(rf("clip"), 0, Some(model::MAX_LAYER_CLIPS)),
-                        "nonempty only on audio; at most 1800 seconds of combined playback; 8192 clips in the whole project",
+                        "nonempty only on audio; at most 1800 seconds of combined playback; 4096 clips in the whole project",
                     ),
                 ),
                 (
