@@ -11,7 +11,7 @@
 //! renderer's stem file is `round(x * 8_388_608.)` of each sample compared here,
 //! and one test checks that threshold is not reached for this fixture.
 
-use super::LayerVoice;
+use super::{LayerVoice, Setting, layer};
 use crate::audio::{grid, layer_audio};
 use crate::model::Project;
 
@@ -329,4 +329,124 @@ fn a_performed_layer_matches_the_renderer() {
         let got = in_blocks(&project, "lead", &sizes);
         same(&expected, &got, "performed layer");
     }
+}
+
+/// The score's layer with this setting in the file itself.
+fn with(project: &Project, setting: Setting, value: f64) -> Project {
+    let mut json = serde_json::to_value(project).unwrap();
+    let layer = &mut json["layers"][0];
+    match setting {
+        Setting::Tone | Setting::Space => layer[setting.id()] = value.into(),
+        _ => {
+            if layer.get("synth").is_none_or(|s| s.is_null()) {
+                let voice = layer["voice"].as_str().unwrap().to_string();
+                layer["synth"] =
+                    serde_json::to_value(crate::model::Synth::for_voice(&voice)).unwrap();
+            }
+            layer["synth"][setting.id()] = value.into();
+        }
+    }
+    serde_json::from_value(json).unwrap()
+}
+
+const TURNS: [(Setting, f64); 8] = [
+    (Setting::Tone, 0.9),
+    (Setting::DetuneCents, 21.),
+    (Setting::Drive, 0.85),
+    (Setting::LfoDepth, 0.7),
+    (Setting::LfoHz, 3.5),
+    (Setting::AttackMs, 180.),
+    (Setting::ReleaseMs, 900.),
+    (Setting::Space, 0.6),
+];
+
+fn velvet() -> Project {
+    let mut p = score();
+    p.layers[0].voice = "velvet".into();
+    p
+}
+
+#[test]
+fn a_setting_changed_before_the_first_frame_is_the_edited_score() {
+    for project in [score(), velvet()] {
+        // An LFO that is there, so that its rate says something.
+        let project = with(&project, Setting::LfoDepth, 0.4);
+        for (setting, value) in TURNS {
+            let edited = with(&project, setting, value);
+            let expected = oracle(&edited, "lead");
+            let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
+            voice.set(setting, value as f32);
+            let mut got = vec![[0.; 2]; voice.frames()];
+            voice.process(&mut got);
+            let worst = expected
+                .iter()
+                .flatten()
+                .zip(got.iter().flatten())
+                .fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+            let changed = oracle(&project, "lead")
+                .iter()
+                .flatten()
+                .zip(expected.iter().flatten())
+                .fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(changed > 1e-3, "{setting:?} changes nothing here");
+            // The rate's phase is summed up instead of multiplied out.
+            assert!(worst < 2e-5, "{setting:?} on {}: {worst}", project.layers[0].voice);
+        }
+    }
+}
+
+#[test]
+fn every_setting_can_be_swept_while_notes_sound() {
+    for project in [score(), velvet()] {
+        let step = |x: &[[f32; 2]]| {
+            x.windows(2).fold(0f32, |m, w| m.max((w[1][0] - w[0][0]).abs()))
+        };
+        let quiet = step(&oracle(&with(&project, Setting::Drive, 1.), "lead"));
+        for (setting, value) in TURNS {
+            let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
+            let mut out = vec![[0.; 2]; voice.frames()];
+            // Up and down in 200 ms, in steps of 32 frames.
+            for (n, block) in out.chunks_mut(32).enumerate() {
+                let up = 1. - ((n % 300) as f32 / 150. - 1.).abs();
+                voice.set(setting, value as f32 * up);
+                voice.process(block);
+            }
+            assert!(out.iter().flatten().all(|x| x.is_finite() && x.abs() < 1.), "{setting:?}");
+            assert!(step(&out) < 3. * quiet, "{setting:?} clicks: {} {quiet}", step(&out));
+        }
+    }
+}
+
+#[test]
+fn a_lane_keeps_its_control_and_nonsense_is_ignored() {
+    let mut project = score();
+    project.layers[0].lanes = serde_json::from_value(serde_json::json!([
+        {"param":"tone","points":[{"beat":0,"value":0.3}]}
+    ]))
+    .unwrap();
+    let expected = oracle(&project, "lead");
+    let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
+    voice.set(Setting::Tone, 0.9);
+    voice.set(Setting::Drive, f32::NAN);
+    let mut got = vec![[0.; 2]; voice.frames()];
+    voice.process(&mut got);
+    same(&expected, &got, "a written control");
+}
+
+#[test]
+fn a_whole_layer_is_the_renderers_ducking_included() {
+    let mut project = score();
+    let mut key = project.layers[0].clone();
+    key.id = "key".into();
+    project.layers.push(key);
+    same(&oracle(&project, "lead"), &layer(&project, "lead").unwrap(), "one layer");
+    project.layers[0].duck =
+        Some(serde_json::from_value(serde_json::json!({"layer":"key","drop_db":12.0,"attack_ms":5.0,"release_ms":120.0})).unwrap());
+    project.validate().unwrap();
+    let (beat, frames) = grid(&project);
+    let mut ducked = layer_audio(&project.layers[0], frames, beat, project.seed).0;
+    let side = layer_audio(&project.layers[1], frames, beat, project.seed).0;
+    crate::audio::duck(&mut ducked, &side, project.layers[0].duck.as_ref().unwrap());
+    same(&ducked, &layer(&project, "lead").unwrap(), "a ducked layer");
+    assert!(layer(&project, "nobody").is_err());
 }

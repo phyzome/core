@@ -163,6 +163,12 @@ impl Cursor {
         self.noise_wet
     }
 
+    /// Holds a control nothing in the score writes at this value from the next
+    /// frame on, as a lane with one point would. Allocates nothing.
+    pub(crate) fn hold(&mut self, param: Param, value: f32) {
+        self.values[param as usize] = Some(value);
+    }
+
     pub fn advance(&mut self) {
         for track in &mut self.tracks {
             let mut value = track.sample(self.frame);

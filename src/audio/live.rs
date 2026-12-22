@@ -34,8 +34,87 @@
 use super::effects::Finish;
 use super::voices::Scheduler;
 use super::{grid, layer_seed};
-use crate::control::Cursor;
+use crate::control::{Cursor, Param};
 use crate::model::{Layer, Project};
+
+/// One layer's whole audio, computed in one piece by the offline renderer's own
+/// code: after its effects and its ducking, before the common trim and before
+/// rounding to PCM words. For layers [`LayerVoice`] cannot produce in blocks.
+///
+/// Takes a moment and allocates: never call it where audio is produced.
+pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String> {
+    project.validate()?;
+    let (beat, frames) = grid(project);
+    let scheduled = project.scheduled();
+    let find = |id: &str| {
+        let found = scheduled.layers.iter().find(|l| l.id == id);
+        found.ok_or_else(|| format!("no layer with id {id}"))
+    };
+    let of = |layer: &Layer| {
+        if layer.clips.iter().any(|c| c.bounds(0.).2 > c.samples.len()) {
+            return Err(format!("the recordings of layer {} are not loaded", layer.id));
+        }
+        Ok(super::layer_audio(layer, frames, beat, scheduled.seed).0)
+    };
+    let layer = find(layer_id)?;
+    let mut audio = of(layer)?;
+    if let Some(d) = &layer.duck {
+        super::duck(&mut audio, &of(find(&d.layer)?)?, d);
+    }
+    Ok(audio)
+}
+
+/// A setting [`LayerVoice::set`] can change while the layer plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Tone,
+    DetuneCents,
+    Drive,
+    LfoDepth,
+    LfoHz,
+    AttackMs,
+    ReleaseMs,
+    Space,
+}
+
+impl Setting {
+    pub const ALL: [Setting; 8] = [
+        Setting::Tone,
+        Setting::DetuneCents,
+        Setting::Drive,
+        Setting::LfoDepth,
+        Setting::LfoHz,
+        Setting::AttackMs,
+        Setting::ReleaseMs,
+        Setting::Space,
+    ];
+
+    /// Its name in a score and in an edit.
+    pub fn id(self) -> &'static str {
+        match self {
+            Setting::Tone => "tone",
+            Setting::DetuneCents => "detune_cents",
+            Setting::Drive => "drive",
+            Setting::LfoDepth => "lfo_depth",
+            Setting::LfoHz => "lfo_hz",
+            Setting::AttackMs => "attack_ms",
+            Setting::ReleaseMs => "release_ms",
+            Setting::Space => "space",
+        }
+    }
+
+    /// The control a lane would write; the others are fixed for a whole score.
+    fn param(self) -> Option<Param> {
+        match self {
+            Setting::Tone => Some(Param::Tone),
+            Setting::DetuneCents => Some(Param::DetuneCents),
+            Setting::Drive => Some(Param::Drive),
+            Setting::LfoDepth => Some(Param::LfoDepth),
+            Setting::LfoHz => Some(Param::LfoHz),
+            Setting::AttackMs | Setting::ReleaseMs | Setting::Space => None,
+        }
+    }
+}
 
 /// One layer of a score, prepared once and then produced in blocks.
 ///
@@ -142,7 +221,8 @@ impl LayerVoice {
         let finish_cursor = Cursor::new(layer, beat);
         // The effects stage is given the layer's true total length, never a
         // block length: its ending depends on it.
-        let finish = Finish::new(layer, beat, &finish_cursor, frames);
+        let mut finish = Finish::new(layer, beat, &finish_cursor, frames);
+        finish.spare_space(beat);
         Ok(LayerVoice {
             layer: layer.clone(),
             frames,
@@ -164,6 +244,42 @@ impl LayerVoice {
     /// Frames not yet produced.
     pub fn remaining(&self) -> usize {
         self.frames - self.at
+    }
+
+    /// Changes a setting from the next frame on, notes already sounding
+    /// included. A control the score itself moves is left alone. The caller
+    /// eases: a large step in one call can be heard as a click.
+    ///
+    /// What is heard after a change is not, sample for sample, the edited score:
+    /// the oscillators, the filter and the LFO carry on from where they are.
+    ///
+    /// Values outside the score's own range are brought into it; one that is not
+    /// a number is ignored. Allocates nothing and cannot block.
+    pub fn set(&mut self, setting: Setting, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        if let Some(param) = setting.param() {
+            let lanes = self.layer.lanes.iter().map(|l| l.param);
+            let links = self.layer.gestures.iter().flat_map(|g| g.links.iter().map(|l| l.param));
+            if lanes.chain(links).any(|p| p == param) {
+                return;
+            }
+            let spec = param.spec();
+            self.cursor.hold(param, value.clamp(spec.min as f32, spec.max as f32));
+            return;
+        }
+        let (attack, release) = self.scheduler.shaped();
+        match setting {
+            Setting::AttackMs => self.scheduler.shape(value.clamp(1., 2500.), release),
+            Setting::ReleaseMs => self.scheduler.shape(attack, value.clamp(10., 3000.)),
+            _ => {
+                self.layer.space = f64::from(value.clamp(0., 1.));
+                if self.layer.space > 0. {
+                    self.finish.open_space();
+                }
+            }
+        }
     }
 
     /// Fills `out` with the next frames and returns how many were written.

@@ -178,6 +178,23 @@ impl Scheduler {
         }
     }
 
+    /// Another attack and release from this frame on, for sounding notes too. A
+    /// jump in either would be a jump in level: the caller moves them in small
+    /// steps. Allocates nothing.
+    pub(in crate::audio) fn shape(&mut self, attack_ms: f32, release_ms: f32) {
+        let amp = &mut self.c.amp;
+        amp.rise = attack_ms * RATE as f32 / 1000.;
+        amp.tail = (release_ms * RATE as f32 / 1000.).round() as usize;
+        for v in self.active.iter_mut().filter(|v| v.fade.is_none()) {
+            v.stop = v.start + v.voice.gate + amp.tail;
+        }
+    }
+
+    pub(in crate::audio) fn shaped(&self) -> (f32, f32) {
+        let ms = 1000. / RATE as f32;
+        (self.c.amp.rise * ms, self.c.amp.tail as f32 * ms)
+    }
+
     // Vec::clone retains length but not spare capacity. Restore the bound
     // before the paced loop, even if the snapshot starts in a rest.
     pub(in crate::audio) fn reserve(&mut self, notes: usize) {
