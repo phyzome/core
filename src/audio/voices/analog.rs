@@ -178,6 +178,8 @@ struct Controls {
     sweep: f32,
     /// See `extended`.
     extended: bool,
+    /// What the LFOs do to the two sides of each note.
+    place: Option<Stereo>,
 }
 
 // Whether the layer asks for more than the voice's own oscillators and one
@@ -223,6 +225,7 @@ impl Controls {
             modulation: modulation::Settings::default(),
             sweep: 1.,
             extended: extended(layer),
+            place: None,
         };
         controls.set_filter(None, None);
         controls
@@ -270,6 +273,7 @@ impl Controls {
         }
         self.pitch_ratio = lfo::cents(moves.pitch);
         self.sweep = lfo::octaves(moves.filter);
+        self.place = moves.gains();
     }
 }
 
@@ -374,10 +378,15 @@ impl Voice {
     }
 
     // `tick` for a layer that is `extended`. Out of line, and `sample` compiled
-    // twice, so that its choices cost the others nothing.
+    // twice, so that its choices cost the others nothing. It is always
+    // scheduled, so the scratch frame holds this voice alone.
     #[inline(never)]
     fn tick_extended(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
         self.sample::<true>(frame, i, m, c);
+        if let Some([left, right]) = c.place {
+            frame[0] *= left;
+            frame[1] *= right;
+        }
     }
 
     #[inline(always)]
