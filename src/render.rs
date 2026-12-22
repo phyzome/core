@@ -1,6 +1,6 @@
 use crate::{
     audio, midi,
-    model::{MAX_LAYERS, valid_id},
+    model::{MAX_LAYERS, Project, valid_id},
     store::{self, MANIFEST, Output},
 };
 use rustix::{
@@ -332,14 +332,15 @@ fn refuse_working_dir(path: &Path) -> Result<(), String> {
 }
 
 /// Render to `path`. Returns the meter report, where each layer's audio came
-/// from (`synthesized`, `reused`, `silent`) and whether an earlier export was
-/// replaced; `cli` builds the response from them. The response is assembled
+/// from (`synthesized`, `reused`, `silent`), whether an earlier export was
+/// replaced and the project that was rendered; `cli` builds the response from
+/// them, never from the file, which may have changed since. The response is assembled
 /// there on purpose: building it here changed how the compiler laid out the
 /// synthesis code and slowed every render by about a tenth (measured).
 pub fn render(
     input: &Path,
     path: &Path,
-) -> Result<(serde_json::Value, serde_json::Value, bool), String> {
+) -> Result<(serde_json::Value, serde_json::Value, bool, Project), String> {
     // Synthesis takes no lock, so renders into one folder run side by side;
     // only publication below holds it.
     let out = Output::open(path)?;
@@ -359,7 +360,7 @@ pub fn render(
         out.unlock()?;
     }
     let stage = tempfile::Builder::new()
-        .prefix(".phyzome-stage-")
+        .prefix(store::STAGE)
         .tempdir_in(&out.parent)
         .map_err(|e| e.to_string())?;
     let dir = stage.path();
@@ -453,7 +454,7 @@ pub fn render(
         .collect::<Vec<_>>()
         .into();
     meters["mix_peak_before_trim_dbfs"] = serde_json::json!(mix_peak);
-    Ok((meters, sources, replace))
+    Ok((meters, sources, replace, project))
 }
 
 #[cfg(test)]

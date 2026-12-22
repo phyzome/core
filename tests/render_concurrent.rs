@@ -11,8 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BUSY: &str = "cannot lock output parent";
-
 fn score(dir: &Path, file: &str, layer: &str) {
     let mut p = common::project("ensemble");
     p.layers.retain(|l| l.id == layer);
@@ -153,19 +151,12 @@ fn foreign_folder_is_refused_and_left_alone() {
     assert!(stages(dir).is_empty());
 }
 
-#[test]
-fn a_lock_held_past_the_wait_refuses_the_render() {
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
-    score(dir, "a", "bass");
-    let lock = fs::File::open(dir).unwrap();
-    lock.try_lock().unwrap();
-    let begun = Instant::now();
-    let error = refusal(&finish(start(dir, "a", "out")));
-    assert!(error.starts_with(BUSY), "{error}");
-    assert!(begun.elapsed() >= Duration::from_secs(5), "did not wait");
-    assert!(!dir.join("out").exists());
-    assert!(stages(dir).is_empty());
+/// The reply lists the files, stems and length of the export in `dir/out`.
+fn describes(reply: &serde_json::Value, of: &serde_json::Value) {
+    for key in ["stems", "frames", "seconds", "tail_seconds"] {
+        let text = of[key].to_string().replace("ref/", "out/");
+        assert_eq!(reply[key].to_string(), text, "{key}");
+    }
 }
 
 #[test]
@@ -173,15 +164,53 @@ fn a_lock_released_during_the_wait_lets_the_render_publish() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     score(dir, "a", "bass");
-    success(&finish(start(dir, "a", "ref")));
+    let reference = success(&finish(start(dir, "a", "ref")));
     let (lock, child) = waiting(dir, "a", "out");
     assert!(!dir.join("out").exists());
-    // An edit made meanwhile does not reach the render already under way.
-    score(dir, "a", "kick");
+    // An edit made meanwhile reaches neither the export nor the reply: one
+    // layer removed, another added and the score made longer.
+    let mut edited = common::project("ensemble");
+    edited.layers.retain(|l| l.id == "kick");
+    edited.beats += 4.;
+    fs::write(dir.join("a"), serde_json::to_vec(&edited).unwrap()).unwrap();
     drop(lock);
-    assert_eq!(success(&finish(child))["replaced"], false);
+    let reply = success(&finish(child));
+    assert_eq!(reply["replaced"], false);
+    describes(&reply, &reference);
     assert_eq!(intact(&dir.join("out")), intact(&dir.join("ref")));
     assert!(stages(dir).is_empty());
+}
+
+#[test]
+fn a_score_moved_during_the_render_does_not_fail_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    score(dir, "a", "bass");
+    let reference = success(&finish(start(dir, "a", "ref")));
+    let (lock, child) = waiting(dir, "a", "out");
+    fs::rename(dir.join("a"), dir.join("moved")).unwrap();
+    drop(lock);
+    describes(&success(&finish(child)), &reference);
+    assert_eq!(intact(&dir.join("out")), intact(&dir.join("ref")));
+}
+
+#[test]
+fn a_stage_name_is_refused_as_a_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    score(dir, "a", "bass");
+    // A finished export, as another render's stage is just before it publishes.
+    success(&finish(start(dir, "a", "ref")));
+    let stage = dir.join(".phyzome-stage-other");
+    fs::rename(dir.join("ref"), &stage).unwrap();
+    let before = intact(&stage);
+    score(dir, "a", "kick");
+    for name in [".phyzome-stage-other", ".PHYZOME-STAGE-new/"] {
+        let error = refusal(&finish(start(dir, "a", name)));
+        assert!(error.contains("reserved output path"), "{error}");
+    }
+    assert_eq!(intact(&stage), before);
+    assert_eq!(stages(dir), [stage]);
 }
 
 #[test]

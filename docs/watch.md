@@ -44,4 +44,4 @@ A poll takes the same exclusive, non-blocking lock as a writer, on the
 project's folder, not the file. So polls and writers on any project in
 that folder can refuse each other, and each other's polls: the poll or
 the writer that arrives second exits 1 with `cannot lock output parent`
-and writes nothing (`render` first waits up to five seconds). Retry with the same cursor.
+and writes nothing (`render` first waits up to sixty seconds). Retry with the same cursor.

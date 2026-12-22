@@ -144,7 +144,11 @@ fn snapshot_refuses_size_changes_after_metadata() {
 }
 
 /// How long `render` waits for a busy writer before it gives up publishing.
-const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// Long, because giving up throws away a finished synthesis, and a writer
+/// copying a large export to a drive without rename holds the lock for long.
+const LOCK_WAIT: Duration = Duration::from_secs(60);
+/// What a command's private staging folder beside its output is named.
+pub(crate) const STAGE: &str = ".phyzome-stage-";
 
 /// Hold the lock until after sync. Rebuild the path without trailing slashes
 /// so they cannot turn a final symlink into a followed directory.
@@ -166,6 +170,15 @@ impl Output {
     /// before it publishes. It must call `wait` before it writes `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
         let out = Self::pin(path)?;
+        // A replacing command must not swap itself into another one's stage.
+        // Any spelling: some volumes ignore case.
+        let name = out.path.file_name().unwrap().as_encoded_bytes();
+        if name
+            .get(..STAGE.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(STAGE.as_bytes()))
+        {
+            return Err("unsafe or reserved output path".into());
+        }
         out.refuse_inside()?;
         Ok(out)
     }
@@ -173,11 +186,15 @@ impl Output {
     /// Lock an opened parent, waiting a short while for a busy writer, then
     /// repeat the checks that could have changed in the meantime.
     pub(crate) fn wait(&self) -> Result<(), String> {
+        self.wait_for(LOCK_WAIT)
+    }
+
+    fn wait_for(&self, limit: Duration) -> Result<(), String> {
         let start = Instant::now();
         loop {
             match self.dir.try_lock() {
                 Ok(()) => break,
-                Err(TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                Err(TryLockError::WouldBlock) if start.elapsed() < limit => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => return Err(busy(e)),
@@ -464,6 +481,21 @@ fn reserve_fresh(
         ));
     }
     Ok(file)
+}
+
+#[test]
+fn a_lock_held_past_the_wait_is_reported_as_busy() {
+    let temp = tempfile::tempdir().unwrap();
+    let held = File::open(temp.path()).unwrap();
+    held.try_lock().unwrap();
+    let out = Output::open(&temp.path().join("out")).unwrap();
+    let limit = Duration::from_millis(50);
+    let start = Instant::now();
+    let error = out.wait_for(limit).unwrap_err();
+    assert!(error.starts_with("cannot lock output parent"), "{error}");
+    assert!(start.elapsed() >= limit);
+    held.unlock().unwrap();
+    out.wait_for(limit).unwrap();
 }
 
 #[cfg(test)]
