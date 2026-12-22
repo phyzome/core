@@ -367,3 +367,42 @@ fn cut_ends_an_earlier_note_where_its_key_is_struck_again() {
         ],
     );
 }
+
+#[test]
+fn a_melody_whose_keys_return_keeps_its_joins() {
+    let tmp = setup(json!([
+        [0, 0.5, 60, 80],
+        [0.5, 0.5, 62, 80],
+        [1, 0.5, 60, 80],
+        [1.5, 0.5, 62, 80],
+        [15, 0.5, 60, 80],
+        [15.5, 0.5, 62, 80]
+    ]));
+    let dir = tmp.path();
+    let start = fs::read(dir.join("p")).unwrap();
+    edit(dir, groove(json!({"end":2,"swing":0.62})));
+    near(
+        &times(dir)[..4],
+        &[(0., 0.62), (0.62, 1.), (1., 1.62), (1.62, 2.)],
+    );
+    // A long fraction does not run past the end of the score.
+    fs::write(dir.join("p"), &start).unwrap();
+    edit(dir, groove(json!({"swing":0.5333333333})));
+    near(&times(dir)[4..], &[(15., 15.533333), (15.533333, 16.)]);
+}
+
+#[test]
+fn cut_reaches_legato_lines_and_the_smallest_overlap() {
+    for (len, legato) in [(4., true), (2.0005, false)] {
+        let tmp = setup(json!([[0, len, 60, 80]]));
+        let dir = tmp.path();
+        edit(
+            dir,
+            json!({"op":"performance","layer":"line","performance":{"legato":legato}}),
+        );
+        let pattern = json!({"op":"pattern","pattern":{"layer":"line","start":2,"end":4,
+            "step":1,"key":60,"gate":0.5,"cut":true}});
+        edit(dir, pattern);
+        near(&times(dir), &[(0., 2.), (2., 2.5), (3., 3.5)]);
+    }
+}

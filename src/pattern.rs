@@ -534,7 +534,12 @@ pub(crate) fn apply(project: &mut Project, pattern: Pattern) -> Result<(), Strin
             .iter()
             .take_while(|n| tick(n.beat) <= tick(old.beat + old.len))
         {
-            if mono
+            // A note just cut ends exactly where the next on its key starts.
+            let cut = pattern.cut
+                && n.key == old.key
+                && (tick(old.beat + old.len) == tick(n.beat)
+                    || tick(n.beat + n.len) == tick(old.beat));
+            if (mono && !cut)
                 || (n.key == old.key
                     && ticks(n.beat) < ticks(old.beat + old.len)
                     && ticks(old.beat) < ticks(n.beat + n.len))

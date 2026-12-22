@@ -47,6 +47,11 @@ fn draw(seed: u64, layer: &str, beat: f64, key: u8) -> f64 {
     (half(0) + half(4)) / 4294967296. - 1.
 }
 
+/// To a millionth of a beat, so that the score stays readable.
+fn micro(beat: f64) -> f64 {
+    (beat * 1e6).round() / 1e6
+}
+
 pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
     let beats = project.beats;
     let end = t.end.unwrap_or(beats);
@@ -85,8 +90,7 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
         if ms == 0. {
             return beat;
         }
-        let moved = clock.beat((clock.frames(beat) + ms * 48.).max(0.));
-        (moved * 1e6).round() / 1e6
+        micro(clock.beat((clock.frames(beat) + ms * 48.).max(0.)))
     };
 
     let old: Vec<(f64, f64)> = layer
@@ -107,9 +111,9 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
         let pair = (on / (2. * step)).floor() * 2. * step;
         if (on - pair - step).abs() <= step / 10. {
             let shift = (swing - 0.5) * 2. * step;
-            on += shift;
+            on = micro(on + shift);
             if tick(off) <= tick(pair + 2. * step) {
-                off = (off + shift).min(pair + 2. * step);
+                off = micro(off + shift).min(pair + 2. * step);
             }
         }
         let ms = t.late_ms + t.spread_ms * draw(seed, &t.layer, n.beat, n.key);
@@ -138,23 +142,20 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
         let off = tick(old[i].1);
         let rest = &order[at + 1..];
         let after = |j: &&usize| tick(old[**j].0) > tick(old[i].0);
-        let next = rest
-            .iter()
-            .filter(after)
-            .find(|&&j| legato || layer.notes[j].key == layer.notes[i].key);
+        let same = |&&j: &&usize| legato || layer.notes[j].key == layer.notes[i].key;
+        let next = rest.iter().filter(after).find(same);
+        let touching = rest.iter().filter(|&&j| tick(old[j].0) == off);
+        if let Some(to) = touching.map(|&j| new[j].0).min_by(f64::total_cmp) {
+            new[i].1 = to;
+        }
         if let Some(&j) = next {
             let (from, to) = (tick(old[j].0), new[j].0);
             if off < from {
                 let gap = (old[j].0 - old[i].1).min(2. / f64::from(PPQ));
                 new[i].1 = new[i].1.min(if legato { to - gap } else { to });
-                continue;
+            } else {
+                new[i].1 = if off == from { to } else { new[i].1.max(to) };
             }
-            new[i].1 = if off == from { to } else { new[i].1.max(to) };
-            continue;
-        }
-        let touching = rest.iter().filter(|&&j| tick(old[j].0) == off);
-        if let Some(to) = touching.map(|&j| new[j].0).min_by(f64::total_cmp) {
-            new[i].1 = to;
         }
     }
     for (i, &(on, off)) in new.iter().enumerate() {
@@ -168,7 +169,13 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
     for ((note, old), new) in project.layers[index].notes.iter_mut().zip(old).zip(new) {
         if new != old {
             note.beat = new.0;
-            note.len = ((new.1 - new.0) * 1e6).round() / 1e6;
+            // Rounded only to drop floating-point noise, never past the end.
+            let len = new.1 - new.0;
+            note.len = if (micro(len) - len).abs() < 1e-9 {
+                micro(len)
+            } else {
+                len
+            };
         }
     }
     Ok(())

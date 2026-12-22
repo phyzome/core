@@ -9,11 +9,11 @@ use midly::{
 };
 
 const PATCH: &[u8] = b"\x7dPHYZOME/1:";
+/// Every note of a full score twice, and its CC1 points.
+const MAX_EVENTS: usize = 65536;
 /// As much as a project file may hold, so every score can be exported.
 const PATCH_LIMIT: usize = crate::store::PROJECT_LIMIT;
 /// The patch, and room for the notes.
-/// Every note of a full score twice, and its CC1 points.
-const MAX_EVENTS: usize = 65536;
 pub(crate) const MAX_BYTES: usize = PATCH_LIMIT + (2 << 20);
 const DEFAULT_TEMPO: u32 = 500_000;
 

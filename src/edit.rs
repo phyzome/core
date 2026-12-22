@@ -1048,8 +1048,8 @@ pub(crate) fn cut_earlier(mut notes: Vec<&mut Note>) {
     for i in 1..notes.len() {
         let (key, beat) = (notes[i].key, notes[i].beat);
         let old = &mut *notes[i - 1];
-        let on = model::tick(beat);
-        if old.key == key && model::tick(old.beat) < on && model::tick(old.beat + old.len) > on {
+        let before = model::tick(old.beat) < model::tick(beat);
+        if old.key == key && before && old.beat + old.len > beat + 1e-12 {
             old.len = beat - old.beat;
             while old.beat + old.len > beat {
                 old.len = old.len.next_down();

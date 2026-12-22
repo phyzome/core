@@ -3691,7 +3691,7 @@ const MEANINGS: &[(&str, &str)] = &[
     ("vary", "Random ± velocity on x hits."),
     (
         "cut",
-        "Where a new note starts while an earlier one holds the same key, end the earlier note there instead of refusing.",
+        "Where a new note starts while an earlier one holds the same key, end the earlier note there instead of refusing. A new note that runs into a later one ends there too.",
     ),
     (
         "pattern.seed",
