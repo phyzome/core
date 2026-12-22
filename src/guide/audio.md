@@ -49,4 +49,4 @@ phyzome edit song.json '{"op":"duck","layer":"pad","settings":{"layer":"speech",
 
 Add the speech clip as above. The key is the other layer before ducking. It triggers at −30 dBFS with a ten-millisecond hold. Drop is 0–60 dB. Attack and recovery are time constants in milliseconds, from 0.1 up to 5000 and 10000 respectively. Remove with {"op":"clear_duck","layer":"pad"}. Measure with `phyzome fit FILE JSON` before `phyzome deliver FILE OUT.wav JSON`. For example, pass {"seconds":10,"target_lufs":-18,"ceiling_dbfs":-1} to both. If it fails, rebalance or lower the target rather than clip. See `phyzome guide delivery`.
 
-If the key is quieter than the trigger, raise clip gain before balancing the bed. Compare the same passage of the music stem with and without ducking. The whole-file peak can stay the same when the loudest hit falls in a pause.
+If the key is quieter than the trigger, raise clip gain before balancing the bed. Compare the same passage with and without ducking. The whole-file peak can stay the same when the loudest hit falls in a pause.
