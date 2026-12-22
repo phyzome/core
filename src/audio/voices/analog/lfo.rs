@@ -1,6 +1,6 @@
-//! The LFO: where it stands, and its shape.
+//! The LFOs: where each stands, its shape, and what all movement adds up to.
 use super::{Noise, SLEW, smooth};
-use crate::model::Wave;
+use crate::model::{Target, Wave};
 use std::f32::consts::TAU;
 
 /// Where an LFO is: whole cycles since the song began, how far into this one,
@@ -35,8 +35,8 @@ impl Clock {
     }
 }
 
-// The levels are drawn apart from the notes' draws.
-const SEED: u64 = 0x6c66_6f31_9d2c_5681;
+// Each LFO of a layer draws its own levels, apart from the notes' draws.
+const SEEDS: [u64; 2] = [0x6c66_6f31_9d2c_5681, 0x6c66_6f32_43a9_b5f7];
 
 // The random level of one cycle, evenly over -1..1.
 fn level(seed: u64, cycle: u64) -> f32 {
@@ -53,10 +53,10 @@ pub(super) fn turning(shape: Wave, p: f32) -> f32 {
     }
 }
 
-/// Any shape, -1..1.
-pub(super) fn value(shape: Wave, clock: &Clock, seed: u64) -> f32 {
+/// Any shape, -1..1. `which` LFO of the layer this is decides its levels.
+pub(super) fn value(shape: Wave, clock: &Clock, seed: u64, which: usize) -> f32 {
     let p = clock.phase as f32;
-    let level = |cycle| level(seed ^ SEED, cycle);
+    let level = |cycle| level(seed ^ SEEDS[which], cycle);
     // A jump takes 3 ms at any rate, so that level and filter don't click.
     let jump = |from: f32, to: f32| from + (to - from) * smooth(clock.since as f32 / SLEW as f32);
     let first_half = clock.phase < 0.5;
@@ -71,6 +71,30 @@ pub(super) fn value(shape: Wave, clock: &Clock, seed: u64) -> f32 {
         Wave::SmoothRandom => {
             let from = level(clock.cycle);
             from + (level(clock.cycle + 1) - from) * smooth(p)
+        }
+    }
+}
+
+/// What every source together asks of each target.
+pub(super) struct Moves {
+    pub(super) pitch: f32,
+    pub(super) filter: f32,
+}
+
+impl Moves {
+    pub(super) const NONE: Self = Self {
+        pitch: 0.,
+        filter: 0.,
+    };
+
+    #[inline(always)]
+    pub(super) fn add(&mut self, target: Target, value: f32, depth: f32) {
+        let swing = value * depth;
+        match target {
+            Target::Pitch => self.pitch += swing,
+            Target::Filter => self.filter += swing,
+            // Declared only: these targets sound as if the LFO were off.
+            Target::Level | Target::Pan | Target::PulseWidth => {}
         }
     }
 }

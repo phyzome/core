@@ -160,7 +160,7 @@ pub(in crate::audio) struct Scheduler {
     phase: Option<f64>,
     cycles: f64,
     // Followed only for a layer that is `extended`.
-    clock: lfo::Clock,
+    clocks: [lfo::Clock; 2],
 }
 
 impl Scheduler {
@@ -172,7 +172,7 @@ impl Scheduler {
             active: Vec::with_capacity(layer.notes.len()),
             cycles: c.patch.lfo_hz / RATE as f64,
             phase: None,
-            clock: lfo::Clock::START,
+            clocks: [lfo::Clock::START; 2],
             c,
             seed,
         }
@@ -208,7 +208,9 @@ impl Scheduler {
             self.phase = Some((lfo + f64::from(hz) / RATE as f64).fract());
         }
         if c.extended {
-            self.clock.follow(lfo);
+            let second = (c.patch.lfo2_hz / RATE as f64 * now as f64).fract();
+            self.clocks[0].follow(lfo);
+            self.clocks[1].follow(second);
         }
         while events.peek().is_some_and(|e| e.at == now) {
             let event = events.next().unwrap();
@@ -247,7 +249,7 @@ impl Scheduler {
             .get(Param::LfoDepth)
             .unwrap_or(c.patch.lfo_depth as f32);
         if c.extended {
-            c.lfo_extended(&self.clock, depth, self.seed);
+            c.lfos(&self.clocks, depth, self.seed);
         } else {
             c.lfo(lfo as f32, depth);
         }

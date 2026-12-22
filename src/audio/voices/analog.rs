@@ -188,6 +188,7 @@ fn extended(layer: &Layer) -> bool {
         s.osc_wave != OscWave::Default
             || !matches!(s.lfo_wave, Wave::Sine | Wave::Triangle)
             || !matches!(s.lfo_target, Target::Filter | Target::Pitch)
+            || s.lfo2_depth != 0.
     })
 }
 
@@ -249,18 +250,26 @@ impl Controls {
         }
     }
 
-    // The LFO of an `extended` layer.
+    // Both LFOs of an `extended` layer. Lanes move only the first one's depth.
     #[inline(never)]
-    fn lfo_extended(&mut self, clock: &lfo::Clock, depth: f32, seed: u64) {
-        let value = lfo::value(self.patch.lfo_wave, clock, seed) * depth;
-        self.pitch_ratio = 1.;
-        self.sweep = 1.;
-        match self.patch.lfo_target {
-            Target::Pitch => self.pitch_ratio = lfo::cents(value),
-            Target::Filter => self.sweep = lfo::octaves(value),
-            // Declared only: these targets sound as if the LFO were off.
-            Target::Level | Target::Pan | Target::PulseWidth => {}
+    fn lfos(&mut self, clocks: &[lfo::Clock; 2], depth: f32, seed: u64) {
+        let patch = &self.patch;
+        let depth2 = patch.lfo2_depth as f32;
+        let mut moves = lfo::Moves::NONE;
+        for (which, (wave, target, depth)) in [
+            (patch.lfo_wave, patch.lfo_target, depth),
+            (patch.lfo2_wave, patch.lfo2_target, depth2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if depth != 0. {
+                let value = lfo::value(wave, &clocks[which], seed, which);
+                moves.add(target, value, depth);
+            }
         }
+        self.pitch_ratio = lfo::cents(moves.pitch);
+        self.sweep = lfo::octaves(moves.filter);
     }
 }
 
