@@ -189,17 +189,14 @@ fn key(engine: &[u8; 32], layer: &Layer, frames: usize, beat: f64, seed: u64) ->
     // tells `None` from `Some(default)` and -0.0 from 0.0. It prints floats with
     // the shortest digits that read back to the same bits. Its format may change
     // with the compiler, whose version is part of the engine.
-    let layer = if layer.clips.is_empty() {
-        format!("{layer:?}")
-    } else {
-        // The verified conversion hash already identifies every sample.
-        // Never expand the shared PCM buffers as decimal text.
-        let mut key_layer = layer.clone();
-        for clip in &mut key_layer.clips {
-            clip.samples = Default::default();
-        }
-        format!("{key_layer:?}")
-    };
+    // The verified conversion hash already identifies every sample. Never
+    // expand the shared PCM buffers as decimal text. The group comes after this.
+    let mut key_layer = layer.clone();
+    key_layer.group = None;
+    for clip in &mut key_layer.clips {
+        clip.samples = Default::default();
+    }
+    let layer = format!("{key_layer:?}");
     let mut hash = blake3::Hasher::new();
     hash.update(b"phyzome stem key\0");
     hash.update(&FORMAT.to_le_bytes());

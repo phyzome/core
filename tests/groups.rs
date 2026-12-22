@@ -281,3 +281,76 @@ fn refusals_say_what_to_do() {
         assert_eq!(before, fs::read(dir.join("p")).unwrap());
     }
 }
+
+#[test]
+fn a_muted_group_silences_its_layers_in_the_reports_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    setup(dir);
+    group(dir);
+    let heard = |dir: &Path| {
+        let cues = cli(dir, &["cues", "p"], true).to_string();
+        let read = cli(dir, &["diagnose", "p"], true);
+        (cues.matches("\"audible\":false").count(), read.to_string())
+    };
+    let (before, read) = heard(dir);
+    edit(
+        dir,
+        json!({"op":"set","layer":"drums","param":"mute","value":true}),
+    );
+    let (after, muted) = heard(dir);
+    assert!(after > before, "{before} {after}");
+    assert_ne!(read, muted);
+}
+
+#[test]
+fn a_group_adds_no_tail_or_fade_to_recordings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let new = json!({"title":"Tape","bpm":120,"beats":4,"layers":[{"id":"tape","voice":"audio"}]});
+    cli(dir, &["new", "p", &new.to_string()], true);
+    let mut wav =
+        b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data"
+            .to_vec();
+    let data: Vec<u8> = (0..96_000)
+        .flat_map(|i| {
+            ((i as f64 * 0.05).sin() * 9000.)
+                .round()
+                .to_string()
+                .parse::<i16>()
+                .unwrap()
+                .to_le_bytes()
+        })
+        .collect();
+    wav.extend((data.len() as u32).to_le_bytes());
+    wav.extend(&data);
+    let size = (wav.len() as u32 - 8).to_le_bytes();
+    wav[4..8].copy_from_slice(&size);
+    fs::write(dir.join("a.wav"), wav).unwrap();
+    let asset = cli(dir, &["audio", "import", "p", "a.wav"], true);
+    edit(
+        dir,
+        json!({"op":"clip","layer":"tape","change":{"action":"add","clip":{"source":asset["source"],
+            "converted":asset["converted"],"start":0,"to":2}}}),
+    );
+    cli(dir, &["render", "p", "plain"], true);
+    edit(
+        dir,
+        json!({"op":"add_layer","id":"bus","voice":"group","gain":0.5}),
+    );
+    edit(dir, json!({"op":"group","layers":["tape"],"group":"bus"}));
+    cli(dir, &["render", "p", "half"], true);
+    let words = |name: &str| -> Vec<i32> {
+        fs::read(dir.join(name)).unwrap()[44..]
+            .chunks(3)
+            .map(|b| i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8)
+            .collect()
+    };
+    let (plain, half) = (words("plain/mix.wav"), words("half/mix.wav"));
+    assert_eq!(plain.len(), half.len());
+    let end = plain.len() - 2000;
+    assert!(plain[end..].iter().any(|x| x.abs() > 1000));
+    for (a, b) in plain.iter().zip(&half) {
+        assert!((a - 2 * b).abs() <= 2, "{a} {b}");
+    }
+}

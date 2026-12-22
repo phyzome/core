@@ -64,6 +64,16 @@ pub(crate) fn silent(layer: &Layer, beat: f64) -> bool {
         || (layer.gain == 0. && !Cursor::new(layer, beat).active(Param::Gain))
 }
 
+/// Recordings, or a group, without echoes or lanes: nothing rings on.
+fn dry(layer: &Layer) -> bool {
+    layer.space == 0. && layer.lanes.is_empty() && layer.gestures.is_empty()
+}
+
+/// Whether a layer is not heard in the mix, through its group's fault or its own.
+pub(crate) fn unheard(project: &Project, layer: &Layer, beat: f64) -> bool {
+    silent(layer, beat) || project.group_of(layer).is_some_and(|g| silent(g, beat))
+}
+
 fn layer_audio(
     layer: &Layer,
     frames: usize,
@@ -404,9 +414,10 @@ fn trim_db(gain: f32) -> f32 {
 
 pub(crate) fn tail_seconds(project: &Project) -> usize {
     let dry_audio = !project.layers.is_empty()
-        && project.layers.iter().all(|l| {
-            l.voice == "audio" && l.space == 0. && l.lanes.is_empty() && l.gestures.is_empty()
-        });
+        && project
+            .layers
+            .iter()
+            .all(|l| matches!(l.voice.as_str(), "audio" | "group") && dry(l));
     if dry_audio {
         0
     } else {

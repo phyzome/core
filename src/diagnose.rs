@@ -203,7 +203,7 @@ fn window(
     let mut held = 0;
     let mut layers = json!({});
     let mut lost = vec![];
-    for (i, l) in p.layers.iter().enumerate().filter(|(_, l)| !l.mute) {
+    for (i, l) in p.layers.iter().enumerate().filter(|(_, l)| !p.muted(l)) {
         let mut attacks = BTreeSet::new();
         let mut count = 0_usize;
         for (index, &note) in l.notes.iter().enumerate() {

@@ -183,7 +183,7 @@ fn sheet(project: &Project, beats_per_bar: u32) -> Value {
                     v
                 })
                 .collect();
-            json!({"id": layer.id, "voice": layer.voice, "audible": audible(layer, fpb), "notes": notes})
+            json!({"id": layer.id, "voice": layer.voice, "audible": audible(project, layer, fpb), "notes": notes})
         })
         .collect();
     let mut sheet = json!({

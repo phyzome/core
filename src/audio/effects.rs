@@ -202,7 +202,7 @@ impl Finish {
         Self {
             len,
             plain: matches!(layer.voice.as_str(), "audio" | "group"),
-            fades: layer.voice != "audio",
+            fades: layer.voice != "audio" && !(layer.voice == "group" && super::dry(layer)),
             sends: returns::Sends::new(controls).at_tempo(beat),
             pass: [HighPassHz, LowPassHz]
                 .into_iter()
