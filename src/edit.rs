@@ -1041,17 +1041,36 @@ fn apply_values(layer: &mut Layer, input: ValuesInput, here: Option<&str>) -> Re
     Ok(())
 }
 
-/// Ends each note where the next on its key starts, if it would still sound.
-/// Two that start together stay an overlap, for the caller to refuse.
-pub(crate) fn cut_earlier(mut notes: Vec<&mut Note>) {
-    notes.sort_by_key(|n| (n.key, model::tick(n.beat)));
+/// Ends a note where the next on its key starts, if it would still sound and
+/// one of the two is new. On a legato layer it ends just before, since a note
+/// that joins another is not struck. Two that start together stay an overlap,
+/// for the caller to refuse.
+pub(crate) fn cut_earlier<'a>(
+    old: &'a mut [Note],
+    new: impl Iterator<Item = &'a mut Note>,
+    legato: bool,
+) {
+    let mut notes: Vec<(bool, &mut Note)> = old.iter_mut().map(|n| (false, n)).collect();
+    notes.extend(new.map(|n| (true, n)));
+    notes.sort_by_key(|(_, n)| (n.key, model::tick(n.beat)));
     for i in 1..notes.len() {
-        let (key, beat) = (notes[i].key, notes[i].beat);
-        let old = &mut *notes[i - 1];
-        let before = model::tick(old.beat) < model::tick(beat);
-        if old.key == key && before && old.beat + old.len > beat + 1e-12 {
-            old.len = beat - old.beat;
-            while old.beat + old.len > beat {
+        let (fresh, key, beat) = (notes[i].0, notes[i].1.key, notes[i].1.beat);
+        let (new, old) = &mut notes[i - 1];
+        if old.key != key || !(fresh || *new) || model::tick(old.beat) >= model::tick(beat) {
+            continue;
+        }
+        let gap = if legato {
+            (2. / f64::from(model::PPQ)).min((beat - old.beat) / 2.)
+        } else {
+            0.
+        };
+        // Two new notes may join on purpose; anything else is struck.
+        let joins = fresh && *new;
+        let from = if joins { beat } else { beat - gap };
+        if old.beat + old.len > from + 1e-12 {
+            let to = beat - gap;
+            old.len = to - old.beat;
+            while old.beat + old.len > to {
                 old.len = old.len.next_down();
             }
         }
@@ -1197,8 +1216,9 @@ fn apply_notes(layer: &mut Layer, beats: f64, rows: Vec<Value>, cut: bool) -> Re
         }
     }
     if cut {
+        let legato = layer.performance.is_some_and(|p| p.legato);
         let added = new.iter_mut().map(|(_, note)| note);
-        cut_earlier(layer.notes.iter_mut().chain(added).collect());
+        cut_earlier(&mut layer.notes, added, legato);
     }
     // Overlap, against the layer's existing notes and against each other;
     // the other side of an overlap is named `notes[N]` if it already
