@@ -188,17 +188,11 @@ fn prepare_refuses_what_it_says_it_refuses() {
 
     let mut other_voice = score();
     other_voice.layers[0].voice = "pad".into();
-    assert!(refusal(&other_voice, "lead").contains("round and velvet"));
+    assert!(refusal(&other_voice, "lead").contains("round, poly and velvet"));
 
     let mut muted = score();
     muted.layers[0].mute = true;
     assert!(refusal(&muted, "lead").contains("makes no sound"));
-
-    let mut bedded = score();
-    bedded.layers[0].continuous =
-        Some(serde_json::from_str(r#"{"color": "pink", "seed": 1}"#).expect("a bed parses"));
-    let why = refusal(&bedded, "lead");
-    assert!(why.contains("continuous bed"), "unexpected refusal: {why}");
 
     // Voice processing cannot be reached: the score validator allows it only on
     // an `audio` layer, which this module refuses for its voice anyway. The
@@ -349,7 +343,7 @@ fn with(project: &Project, setting: Setting, value: f64) -> Project {
     serde_json::from_value(json).unwrap()
 }
 
-const TURNS: [(Setting, f64); 8] = [
+const TURNS: [(Setting, f64); 10] = [
     (Setting::Tone, 0.9),
     (Setting::DetuneCents, 21.),
     (Setting::Drive, 0.85),
@@ -358,6 +352,8 @@ const TURNS: [(Setting, f64); 8] = [
     (Setting::AttackMs, 180.),
     (Setting::ReleaseMs, 900.),
     (Setting::Space, 0.6),
+    (Setting::CutoffHz, 2400.),
+    (Setting::Resonance, 0.8),
 ];
 
 fn velvet() -> Project {
@@ -366,9 +362,15 @@ fn velvet() -> Project {
     p
 }
 
+fn poly() -> Project {
+    let mut p = score();
+    p.layers[0].voice = "poly".into();
+    p
+}
+
 #[test]
 fn a_setting_changed_before_the_first_frame_is_the_edited_score() {
-    for project in [score(), velvet()] {
+    for project in [score(), velvet(), poly()] {
         // An LFO that is there, so that its rate says something.
         let project = with(&project, Setting::LfoDepth, 0.4);
         for (setting, value) in TURNS {
@@ -390,16 +392,21 @@ fn a_setting_changed_before_the_first_frame_is_the_edited_score() {
                 .fold(0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(changed > 1e-3, "{setting:?} changes nothing here");
             // The rate's phase is summed up instead of multiplied out.
-            assert!(worst < 2e-5, "{setting:?} on {}: {worst}", project.layers[0].voice);
+            assert!(
+                worst < 2e-5,
+                "{setting:?} on {}: {worst}",
+                project.layers[0].voice
+            );
         }
     }
 }
 
 #[test]
 fn every_setting_can_be_swept_while_notes_sound() {
-    for project in [score(), velvet()] {
+    for project in [score(), velvet(), poly()] {
         let step = |x: &[[f32; 2]]| {
-            x.windows(2).fold(0f32, |m, w| m.max((w[1][0] - w[0][0]).abs()))
+            x.windows(2)
+                .fold(0f32, |m, w| m.max((w[1][0] - w[0][0]).abs()))
         };
         let quiet = step(&oracle(&with(&project, Setting::Drive, 1.), "lead"));
         for (setting, value) in TURNS {
@@ -411,8 +418,15 @@ fn every_setting_can_be_swept_while_notes_sound() {
                 voice.set(setting, value as f32 * up);
                 voice.process(block);
             }
-            assert!(out.iter().flatten().all(|x| x.is_finite() && x.abs() < 1.), "{setting:?}");
-            assert!(step(&out) < 3. * quiet, "{setting:?} clicks: {} {quiet}", step(&out));
+            assert!(
+                out.iter().flatten().all(|x| x.is_finite() && x.abs() < 1.),
+                "{setting:?}"
+            );
+            assert!(
+                step(&out) < 3. * quiet,
+                "{setting:?} clicks: {} {quiet}",
+                step(&out)
+            );
         }
     }
 }
@@ -426,7 +440,8 @@ fn space_raised_in_the_middle_of_a_note_has_no_edge() {
     project.layers[0].notes[0].key = 36;
     project.layers[0].notes[0].len = project.beats - project.layers[0].notes[0].beat;
     let bend = |x: &[[f32; 2]]| {
-        x.windows(3).fold(0f32, |m, w| m.max((w[2][0] - 2. * w[1][0] + w[0][0]).abs()))
+        x.windows(3)
+            .fold(0f32, |m, w| m.max((w[2][0] - 2. * w[1][0] + w[0][0]).abs()))
     };
     let from = 24_000;
     let run = |space: Option<f32>| {
@@ -444,7 +459,12 @@ fn space_raised_in_the_middle_of_a_note_has_no_edge() {
     // The echoes alone: what the change of level at once does is not the point.
     let echo = |out: &[[f32; 2]]| bend(&out[from + 200..]);
     assert!(wet != dry);
-    assert!(echo(&wet) < 2. * echo(&dry), "{} against {}", echo(&wet), echo(&dry));
+    assert!(
+        echo(&wet) < 2. * echo(&dry),
+        "{} against {}",
+        echo(&wet),
+        echo(&dry)
+    );
 }
 
 #[test]
@@ -469,9 +489,17 @@ fn a_whole_layer_is_the_renderers_ducking_included() {
     let mut key = project.layers[0].clone();
     key.id = "key".into();
     project.layers.push(key);
-    same(&oracle(&project, "lead"), &layer(&project, "lead").unwrap(), "one layer");
-    project.layers[0].duck =
-        Some(serde_json::from_value(serde_json::json!({"layer":"key","drop_db":12.0,"attack_ms":5.0,"release_ms":120.0})).unwrap());
+    same(
+        &oracle(&project, "lead"),
+        &layer(&project, "lead").unwrap(),
+        "one layer",
+    );
+    project.layers[0].duck = Some(
+        serde_json::from_value(
+            serde_json::json!({"layer":"key","drop_db":12.0,"attack_ms":5.0,"release_ms":120.0}),
+        )
+        .unwrap(),
+    );
     project.validate().unwrap();
     let (beat, frames) = grid(&project);
     let mut ducked = layer_audio(&project.layers[0], frames, beat, project.seed).0;
@@ -479,4 +507,269 @@ fn a_whole_layer_is_the_renderers_ducking_included() {
     crate::audio::duck(&mut ducked, &side, project.layers[0].duck.as_ref().unwrap());
     same(&ducked, &layer(&project, "lead").unwrap(), "a ducked layer");
     assert!(layer(&project, "nobody").is_err());
+}
+
+/// The score on this voice, with these fields in the layer's own objects.
+fn sounding(voice: &str, extra: serde_json::Value) -> Project {
+    let mut json = serde_json::to_value(score()).unwrap();
+    let layer = &mut json["layers"][0];
+    layer["voice"] = voice.into();
+    layer["synth"] = serde_json::to_value(crate::model::Synth::for_voice(voice)).unwrap();
+    for (key, value) in extra.as_object().unwrap() {
+        match value.as_object() {
+            Some(fields) if layer[key].is_object() => {
+                for (field, value) in fields {
+                    layer[key][field] = value.clone();
+                }
+            }
+            _ => layer[key] = value.clone(),
+        }
+    }
+    let project: Project = serde_json::from_value(json).unwrap();
+    project.validate().unwrap();
+    project
+}
+
+fn every_shape_matches(voice: &str) {
+    let lane = |param: &str, from: f64, to: f64| {
+        serde_json::json!({"lanes":[{"param":param,"points":[
+            {"beat":0,"value":from,"curve":"smooth"},{"beat":5,"value":to}]}]})
+    };
+    let mut shapes = vec![
+        serde_json::json!({"space":0.4}),
+        serde_json::json!({"continuous":{"color":"pink","seed":7}}),
+        serde_json::json!({"continuous":{"color":"brown","seed":7},"space":0.3,"notes":[]}),
+        serde_json::json!({"synth":{"cutoff_hz":900,"resonance":0.9,"filter_mode":"band"}}),
+        serde_json::json!({"synth":{"filter_mode":"high"},
+            "performance":{"cutoff_tracking":0.5}}),
+        serde_json::json!({"synth":{"lfo2_depth":0.8,"lfo2_hz":3.3,"lfo2_wave":"smooth_random",
+            "lfo2_target":"pan"}}),
+        serde_json::json!({"performance":{"mod_filter":0.6,"fm_index":1.2,"noise_level":0.4}}),
+        serde_json::json!({"performance":{"mod_pitch_semitones":7,"mod_cutoff_octaves":2,
+            "mod_resonance":0.5,"mod_level_db":-9,"mod_fm_index":1.1,"vel_cutoff_octaves":1,
+            "vel_fm_index":0.5,"vel_mod_amount":0.5,"filter_octaves":1.5}}),
+        serde_json::json!({"performance":{"legato":true,"glide_ms":60,"mod_cutoff_octaves":3},
+            "synth":{"osc_wave":"pulse","lfo_wave":"sample_hold","lfo_depth":0.7}}),
+        lane("crush", 0., 1.),
+        lane("fold", 0., 1.),
+        lane("hard_clip", 0., 1.),
+        lane("color", 0., 1.),
+        lane("pitch_semitones", -5., 7.),
+        lane("noise_resonance", 0., 1.),
+        serde_json::json!({"lanes":[
+            {"param":"delay_send","points":[{"beat":0,"value":0.7}]},
+            {"param":"delay_sync_beats","points":[{"beat":0,"value":0.75}]},
+            {"param":"ping_pong","points":[{"beat":0,"value":1}]}]}),
+    ];
+    shapes[14]["continuous"] = serde_json::json!({"color":"white","seed":3});
+    for wave in ["sine", "triangle", "square", "sample_hold", "smooth_random"] {
+        for target in ["filter", "pitch", "level", "pan"] {
+            shapes.push(
+                serde_json::json!({"synth":{"lfo_wave":wave,"lfo_target":target,
+                "lfo_depth":0.6,"lfo_hz":2.7}}),
+            );
+        }
+    }
+    for wave in ["saw", "pulse", "triangle", "sine"] {
+        shapes.push(serde_json::json!({"synth":{"osc_wave":wave}}));
+    }
+    if voice != "round" {
+        shapes.push(lane("pulse_width", 0.1, 0.9));
+        shapes.push(serde_json::json!({"synth":{"pulse_width":0.2,
+            "lfo_target":"pulse_width","lfo_depth":0.5}}));
+    }
+    for shape in shapes {
+        let mut project = sounding(voice, shape.clone());
+        project.bpm = 200.;
+        project.beats = 6.;
+        project.layers[0].notes.retain(|n| n.beat + n.len <= 6.);
+        project.validate().unwrap();
+        let expected = oracle(&project, "lead");
+        assert!(
+            expected.iter().flatten().any(|x| *x != 0.),
+            "{voice} {shape} is silent"
+        );
+        let got = in_blocks(&project, "lead", &[128]);
+        same(&expected, &got, &format!("{voice} {shape}"));
+    }
+}
+
+// One test a voice, so that they run side by side.
+#[test]
+fn every_way_to_shape_round_matches_the_renderer() {
+    every_shape_matches("round");
+}
+
+#[test]
+fn every_way_to_shape_poly_matches_the_renderer() {
+    every_shape_matches("poly");
+}
+
+#[test]
+fn every_way_to_shape_velvet_matches_the_renderer() {
+    every_shape_matches("velvet");
+}
+
+/// How far two buffers are apart at most.
+fn apart(a: &[[f32; 2]], b: &[[f32; 2]]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    let pairs = a.iter().flatten().zip(b.iter().flatten());
+    pairs.fold(0f32, |m, (a, b)| m.max((a - b).abs()))
+}
+
+fn turned(project: &Project, setting: Setting, value: f32) -> Vec<[f32; 2]> {
+    let mut voice = LayerVoice::prepare(project, "lead").unwrap();
+    voice.set(setting, value);
+    let mut out = vec![[0.; 2]; voice.frames()];
+    voice.process(&mut out);
+    out
+}
+
+/// An LFO that is at rest in the score can sway a pulse as soon as it is given
+/// a depth, with the edge rounded by the speed it then has.
+#[test]
+fn a_resting_lfo_on_the_pulse_width_wakes_up_as_the_edited_score() {
+    for voice in ["poly", "velvet"] {
+        let of = |depth: f64| {
+            sounding(
+                voice,
+                serde_json::json!({"synth":{"lfo_target":"pulse_width","lfo_hz":5,"lfo_depth":depth}}),
+            )
+        };
+        let (rest, moving) = (of(0.), oracle(&of(0.9), "lead"));
+        assert!(apart(&oracle(&rest, "lead"), &moving) > 1e-3);
+        let got = turned(&rest, Setting::LfoDepth, 0.9);
+        assert!(
+            apart(&moving, &got) < 2e-5,
+            "{voice}: {}",
+            apart(&moving, &got)
+        );
+    }
+}
+
+/// The score has no field for the pitch: a lane with one point is what sets it.
+#[test]
+fn pitch_is_a_setting_that_a_lane_with_one_point_keeps() {
+    let bent = |voice: &str, st: f64| {
+        sounding(
+            voice,
+            serde_json::json!({"lanes":[{"param":"pitch_semitones","points":[{"beat":0,"value":st}]}]}),
+        )
+    };
+    for voice in ["round", "poly", "velvet"] {
+        let plain = sounding(voice, serde_json::json!({}));
+        let expected = oracle(&bent(voice, 7.), "lead");
+        assert!(apart(&oracle(&plain, "lead"), &expected) > 1e-3);
+        same(
+            &expected,
+            &turned(&plain, Setting::PitchSemitones, 7.),
+            "from no lane",
+        );
+        same(
+            &expected,
+            &turned(&bent(voice, -3.), Setting::PitchSemitones, 7.),
+            "from a lane",
+        );
+        let home = turned(&bent(voice, 7.), Setting::PitchSemitones, 0.);
+        same(
+            &oracle(&bent(voice, 0.), "lead"),
+            &home,
+            "back at the written pitch",
+        );
+        // An LFO on the pitch goes around it.
+        let with_lfo = |p: Project| {
+            let mut p = p;
+            let synth = p.layers[0].synth.as_mut().unwrap();
+            synth.lfo_target = crate::model::Target::Pitch;
+            synth.lfo_depth = 0.8;
+            p
+        };
+        same(
+            &oracle(&with_lfo(bent(voice, 7.)), "lead"),
+            &turned(&with_lfo(plain), Setting::PitchSemitones, 7.),
+            "under an LFO",
+        );
+    }
+    let moving = sounding(
+        "round",
+        serde_json::json!({"lanes":[{"param":"pitch_semitones","points":[
+            {"beat":0,"value":0},{"beat":8,"value":5}]}]}),
+    );
+    same(
+        &oracle(&moving, "lead"),
+        &turned(&moving, Setting::PitchSemitones, 7.),
+        "a pitch the score moves",
+    );
+}
+
+#[test]
+fn the_filter_says_where_it_stands() {
+    let read = |project: &Project, frames: usize| {
+        let mut voice = LayerVoice::prepare(project, "lead").unwrap();
+        assert!(voice.filter().is_none(), "before the first note");
+        voice.process(&mut vec![[0.; 2]; frames]);
+        voice.filter()
+    };
+    for voice in ["round", "poly", "velvet"] {
+        // A set cutoff stands where it was set.
+        let set = |synth: serde_json::Value| sounding(voice, serde_json::json!({"synth":synth}));
+        let at = |project: &Project| read(project, 9_000).unwrap();
+        let still = at(&set(serde_json::json!({"cutoff_hz":1000,"lfo_depth":0})));
+        assert!(
+            (still.hz - 1000.).abs() < 0.5 && still.lfo_octaves == 0.,
+            "{voice} {still:?}"
+        );
+        // A triangle LFO is at its top a half cycle in: 1.65 octaves up. Beside
+        // a second one that is as far down, they cancel.
+        let hz = 0.5 * 48_000. / 8_999.;
+        let up =
+            serde_json::json!({"cutoff_hz":1000,"lfo_wave":"triangle","lfo_hz":hz,"lfo_depth":1});
+        let top = at(&set(up.clone()));
+        assert!((top.lfo_octaves - 1.65).abs() < 1e-3, "{voice} {top:?}");
+        assert!(
+            (top.hz - 1000. * 1.65f32.exp2()).abs() < 5.,
+            "{voice} {top:?}"
+        );
+        let mut both = up;
+        for (key, value) in [
+            ("lfo2_wave", "triangle".into()),
+            ("lfo2_hz", hz.into()),
+            ("lfo2_depth", 1.0.into()),
+            ("lfo2_target", "pitch".into()),
+        ] {
+            let value: serde_json::Value = value;
+            both[key] = value;
+        }
+        let beside = at(&set(both));
+        assert!(
+            (beside.lfo_octaves - 1.65).abs() < 1e-3,
+            "{voice} {beside:?}"
+        );
+        // The voice's own cutoff follows the tone.
+        let toned = |tone: f64| at(&sounding(voice, serde_json::json!({"tone":tone}))).hz;
+        assert!(toned(0.9) > 1.3 * toned(0.1), "{voice}");
+        // The limits of the filter are the limits of what is said.
+        let wide = at(&set(
+            serde_json::json!({"cutoff_hz":16000,"lfo_wave":"triangle",
+            "lfo_hz":hz,"lfo_depth":1}),
+        ));
+        assert_eq!(wide.hz, 16_000.);
+    }
+    // Nothing sounds in the tail.
+    let project = score();
+    let frames = LayerVoice::prepare(&project, "lead").unwrap().frames();
+    assert!(read(&project, frames).is_none());
+}
+
+/// Asking changes nothing.
+#[test]
+fn a_filter_that_is_read_sounds_the_same() {
+    let project = velvet();
+    let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
+    let mut out = vec![[0.; 2]; voice.frames()];
+    for block in out.chunks_mut(100) {
+        voice.process(block);
+        voice.filter();
+    }
+    same(&oracle(&project, "lead"), &out, "read");
 }

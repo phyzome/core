@@ -32,8 +32,8 @@
 //! ```
 
 use super::effects::Finish;
-use super::voices::Scheduler;
-use super::{grid, layer_seed};
+use super::voices::{Bed, Scheduler, chorus_tick};
+use super::{Stereo, grid, layer_seed};
 use crate::control::{Cursor, Param};
 use crate::model::{Layer, Project};
 
@@ -52,7 +52,10 @@ pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String>
     };
     let of = |layer: &Layer| {
         if layer.clips.iter().any(|c| c.bounds(0.).2 > c.samples.len()) {
-            return Err(format!("the recordings of layer {} are not loaded", layer.id));
+            return Err(format!(
+                "the recordings of layer {} are not loaded",
+                layer.id
+            ));
         }
         Ok(super::layer_audio(layer, frames, beat, scheduled.seed).0)
     };
@@ -75,10 +78,15 @@ pub enum Setting {
     AttackMs,
     ReleaseMs,
     Space,
+    /// Takes the place of the cutoff the voice chooses for itself.
+    CutoffHz,
+    Resonance,
+    /// A score keeps it as a `pitch_semitones` lane with one point.
+    PitchSemitones,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 8] = [
+    pub const ALL: [Setting; 11] = [
         Setting::Tone,
         Setting::DetuneCents,
         Setting::Drive,
@@ -87,6 +95,9 @@ impl Setting {
         Setting::AttackMs,
         Setting::ReleaseMs,
         Setting::Space,
+        Setting::CutoffHz,
+        Setting::Resonance,
+        Setting::PitchSemitones,
     ];
 
     /// Its name in a score and in an edit.
@@ -100,6 +111,9 @@ impl Setting {
             Setting::AttackMs => "attack_ms",
             Setting::ReleaseMs => "release_ms",
             Setting::Space => "space",
+            Setting::CutoffHz => "cutoff_hz",
+            Setting::Resonance => "resonance",
+            Setting::PitchSemitones => "pitch_semitones",
         }
     }
 
@@ -111,9 +125,21 @@ impl Setting {
             Setting::Drive => Some(Param::Drive),
             Setting::LfoDepth => Some(Param::LfoDepth),
             Setting::LfoHz => Some(Param::LfoHz),
+            Setting::CutoffHz => Some(Param::CutoffHz),
+            Setting::Resonance => Some(Param::Resonance),
+            Setting::PitchSemitones => Some(Param::PitchSemitones),
             Setting::AttackMs | Setting::ReleaseMs | Setting::Space => None,
         }
     }
+}
+
+/// Where the filter of the newest sounding note stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Filter {
+    /// Its cutoff, with everything that moves it, within the filter's limits.
+    pub hz: f32,
+    /// How far the LFOs move it, in octaves.
+    pub lfo_octaves: f32,
 }
 
 /// One layer of a score, prepared once and then produced in blocks.
@@ -151,6 +177,9 @@ pub struct LayerVoice {
     /// The scheduler's own control cursor.
     cursor: Cursor,
     scheduler: Scheduler,
+    bed: Option<Bed>,
+    /// Only `poly` has one, heard as far as `space` is up.
+    chorus: Option<Box<[Stereo; 1024]>>,
     /// The effects stage's control cursor, which the renderer keeps separate.
     finish_cursor: Cursor,
     finish: Finish,
@@ -168,10 +197,9 @@ impl LayerVoice {
     /// time in the same way the offline renderer does:
     ///
     /// - an unknown layer id;
-    /// - a voice other than `round` or `velvet`;
+    /// - a voice other than `round`, `poly` or `velvet`;
     /// - a layer that makes no sound at all (muted, empty, or at zero gain);
-    /// - audio clips, a continuous bed, ducking by another layer, or voice
-    ///   processing.
+    /// - audio clips, ducking by another layer, or voice processing.
     ///
     /// A refusal is a plain sentence, suitable to show a person.
     pub fn prepare(project: &Project, layer_id: &str) -> Result<Self, String> {
@@ -186,9 +214,9 @@ impl LayerVoice {
             .find(|l| l.id == layer_id)
             .ok_or_else(|| format!("no layer with id {layer_id}"))?;
 
-        if layer.voice != "round" && layer.voice != "velvet" {
+        if !matches!(layer.voice.as_str(), "round" | "poly" | "velvet") {
             return Err(format!(
-                "live block playing covers the round and velvet voices so far, not {}",
+                "live block playing covers the round, poly and velvet voices so far, not {}",
                 layer.voice
             ));
         }
@@ -197,9 +225,6 @@ impl LayerVoice {
         }
         if !layer.clips.is_empty() {
             return Err(format!("layer {layer_id} has audio clips"));
-        }
-        if layer.continuous.is_some() {
-            return Err(format!("layer {layer_id} has a continuous bed"));
         }
         if layer.duck.is_some() {
             return Err(format!("layer {layer_id} is ducked by another layer"));
@@ -229,6 +254,8 @@ impl LayerVoice {
             curve,
             cursor,
             scheduler,
+            bed: Bed::new(layer, frames),
+            chorus: (layer.voice == "poly").then(|| Box::new([[0.; 2]; 1024])),
             finish_cursor,
             finish,
             at: 0,
@@ -260,13 +287,27 @@ impl LayerVoice {
             return;
         }
         if let Some(param) = setting.param() {
-            let lanes = self.layer.lanes.iter().map(|l| l.param);
-            let links = self.layer.gestures.iter().flat_map(|g| g.links.iter().map(|l| l.param));
-            if lanes.chain(links).any(|p| p == param) {
+            // The pitch has no field: a lane that stays put is its setting.
+            let fixed = |points: usize| param == Param::PitchSemitones && points == 1;
+            let written = |p: Param, points: usize| p == param && !fixed(points);
+            let gestures = &self.layer.gestures;
+            if self
+                .layer
+                .lanes
+                .iter()
+                .any(|l| written(l.param, l.points.len()))
+                || gestures
+                    .iter()
+                    .any(|g| g.links.iter().any(|l| written(l.param, g.points.len())))
+            {
                 return;
             }
+            if param == Param::LfoDepth && value > 0. {
+                self.scheduler.wake_lfo();
+            }
             let spec = param.spec();
-            self.cursor.hold(param, value.clamp(spec.min as f32, spec.max as f32));
+            self.cursor
+                .hold(param, value.clamp(spec.min as f32, spec.max as f32));
             return;
         }
         let (attack, release) = self.scheduler.shaped();
@@ -280,6 +321,13 @@ impl LayerVoice {
                 }
             }
         }
+    }
+
+    /// Where the filter stood in the last frame produced; `None` while no note
+    /// sounds. Allocates nothing and changes nothing.
+    pub fn filter(&self) -> Option<Filter> {
+        let (hz, lfo_octaves) = self.scheduler.filter()?;
+        Some(Filter { hz, lfo_octaves })
     }
 
     /// Fills `out` with the next frames and returns how many were written.
@@ -302,6 +350,17 @@ impl LayerVoice {
             self.cursor.advance();
             self.scheduler
                 .tick(frame, now, self.curve[now], &self.layer, &self.cursor, 0.);
+            if let Some(bed) = &mut self.bed {
+                bed.tick(frame, now, &self.cursor);
+            }
+            if let Some(line) = &mut self.chorus {
+                if self.layer.space > 0. {
+                    chorus_tick(line, frame, now, self.layer.space as f32);
+                } else {
+                    // It listens on, so that it can be raised under a note.
+                    line[now % 1024] = *frame;
+                }
+            }
             self.finish_cursor.advance();
             self.finish
                 .tick(frame, now, &self.layer, &self.finish_cursor);
