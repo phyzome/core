@@ -1,4 +1,4 @@
-//! Controls that are accepted and saved before any sound reads them.
+//! How the controls new in this format are saved, refused and warned about.
 mod common;
 
 use serde_json::{Value, json};
@@ -312,6 +312,29 @@ fn declared_controls_warn_where_they_cannot_act() {
     assert!(warnings(&reply)[0].contains("not tempo_map"), "{reply}");
 }
 
+#[test]
+fn tone_is_not_called_idle_while_the_filter_has_something_to_pass() {
+    for field in ["mod_filter", "noise_level"] {
+        let tmp = score();
+        let d = tmp.path();
+        edit(
+            d,
+            json!({"op":"lane","layer":"poly","lane":{"param":"fm_index",
+                "points":[{"beat":0,"value":1.5}]}}),
+        );
+        let tone = |value: f64| json!({"op":"set","layer":"poly","param":"tone","value":value});
+        assert!(warnings(&edit(d, tone(0.2)))[0].contains("keeps the FM mix full"));
+        edit(
+            d,
+            json!({"op":"performance","layer":"poly","performance":{field:1}}),
+        );
+        let before = print(d, "before");
+        let reply = edit(d, tone(0.9));
+        assert!(warnings(&reply).is_empty(), "{field}: {reply}");
+        assert!(before != print(d, "after"), "{field}");
+    }
+}
+
 fn print(d: &Path, name: &str) -> Vec<Vec<u8>> {
     run(d, &["render", "p", name], true);
     std::iter::once("mix".to_string())
@@ -320,16 +343,28 @@ fn print(d: &Path, name: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
-// The pieces that add sound replace this as they land.
 #[test]
-fn no_declared_control_is_heard_yet() {
+fn a_control_with_nothing_to_act_on_is_not_heard() {
     let tmp = score();
     let d = tmp.path();
     let plain = print(d, "plain");
     let mut ops = vec![];
+    // Times, scales and shares with nothing to act on.
+    let idle = [
+        "mod_attack_ms",
+        "mod_decay_ms",
+        "mod_sustain",
+        "mod_release_ms",
+        "mod_filter",
+        "cutoff_tracking",
+        "vel_mod_amount",
+        "noise_attack_ms",
+        "noise_decay_ms",
+    ];
     for layer in ["poly", "velvet"] {
         let performance: serde_json::Map<_, _> = PERFORMANCE
             .iter()
+            .filter(|(f, ..)| idle.contains(f))
             .map(|&(f, v, _)| (f.to_string(), json!(v)))
             .collect();
         ops.push(json!({"op":"performance","layer":layer,"performance":performance}));
