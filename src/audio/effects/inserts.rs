@@ -82,6 +82,60 @@ pub(super) fn color(input: Stereo, mix: f32) -> Stereo {
     input.map(|x| (1. - mix) * x + mix * (3.5 * x).tanh() / 3.5)
 }
 
+/// Fewer bits and a lower sample rate together: 16 bits at the full rate near
+/// zero, 4 bits at a sixteenth of it at one.
+#[derive(Clone, Default)]
+pub(super) struct Crush {
+    held: Stereo,
+    /// The part of the current hold still to run, shared by both channels.
+    due: f32,
+}
+
+impl Crush {
+    pub(super) fn process(&mut self, input: Stereo, amount: f32) -> Stereo {
+        if amount <= 0. {
+            self.due = 0.;
+            return input;
+        }
+        if self.due <= 0. {
+            // Rounding to a step with a level at zero keeps silence silent.
+            let step = (12. * amount - 15.).exp2();
+            self.held = input.map(|x| (x / step).round() * step);
+            self.due += 1.;
+        }
+        self.due -= (-4. * amount).exp2();
+        self.held
+    }
+}
+
+/// A wavefolder with up to 18 dB of drive. A triangle at first, its corners
+/// round early into a sine, which colours material too quiet to fold.
+pub(super) fn fold(input: Stereo, amount: f32) -> Stereo {
+    if amount <= 0. {
+        return input;
+    }
+    // Wider than the input, so that no finite sample can overflow.
+    let amount = f64::from(amount);
+    let drive = (1.5 * amount * (1. + amount)).exp2();
+    let round = 1. - (1. - amount).powi(3);
+    input.map(|x| {
+        let v = drive * f64::from(x.abs());
+        let triangle = 1. - ((v + 1.) % 4. - 2.).abs();
+        let sine = (std::f64::consts::FRAC_PI_2 * v).sin();
+        (triangle + round * (sine - triangle)) as f32 * x.signum()
+    })
+}
+
+/// Up to 24 dB of drive into a flat ceiling at full scale. The drive rises
+/// faster at first, so that quiet material reaches the ceiling by the middle.
+pub(super) fn hard_clip(input: Stereo, amount: f32) -> Stereo {
+    if amount <= 0. {
+        return input;
+    }
+    let drive = 10f32.powf(0.6 * amount * (3. - amount));
+    input.map(|x| (drive * x).clamp(-1., 1.))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
