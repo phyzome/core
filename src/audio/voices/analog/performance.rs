@@ -249,20 +249,15 @@ impl Scheduler {
             .get(Param::LfoDepth)
             .unwrap_or(c.patch.lfo_depth as f32);
         if c.extended {
-            c.lfos(
-                &self.clocks,
-                depth,
-                self.seed,
-                cursor.get(Param::PulseWidth),
-            );
+            c.lfos(&self.clocks, depth, self.seed, cursor);
         } else {
             c.lfo(lfo as f32, depth);
+            // The ratio was set afresh, even for a filter LFO.
+            if let Some(st) = cursor.get(Param::PitchSemitones) {
+                c.pitch_ratio *= (st / 12.).exp2();
+            }
         }
         c.modulation.update(cursor);
-        // Both initialize the ratio afresh, even for a filter LFO.
-        if let Some(st) = cursor.get(Param::PitchSemitones) {
-            c.pitch_ratio *= (st / 12.).exp2();
-        }
         c.tone = (cursor.get(Param::Tone).unwrap_or(layer.tone as f32) + tone_offset).clamp(0., 1.);
         c.drive = cursor.get(Param::Drive).unwrap_or(c.drive);
         c.pwm = cursor.get(Param::Pwm).unwrap_or(c.pwm);

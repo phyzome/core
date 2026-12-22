@@ -1,8 +1,7 @@
-//! The LFOs: where each stands, its shape, and what all movement adds up to.
-use super::{Noise, SLEW, Stereo, smooth};
-use crate::audio::effects::pan_gains;
-use crate::model::{Target, Wave};
-use std::f32::consts::{FRAC_1_SQRT_2, TAU};
+//! The LFOs: where each stands, its shape and how far it reaches.
+use super::{Noise, SLEW, smooth};
+use crate::model::Wave;
+use std::f32::consts::TAU;
 
 /// Where an LFO is: whole cycles since the song began, how far into this one,
 /// and the frames since it last passed a half cycle, where a shape may jump.
@@ -76,53 +75,11 @@ pub(super) fn value(shape: Wave, clock: &Clock, seed: u64, which: usize) -> f32 
     }
 }
 
-/// What every source together asks of each target: sources add up, and
-/// levels multiply.
-pub(super) struct Moves {
-    pub(super) pitch: f32,
-    pub(super) filter: f32,
-    pub(super) width: f32,
-    level: f32,
-    pan: f32,
+/// How far an LFO moves the pitch, and the cutoff, in octaves.
+pub(super) fn pitch(value: f32) -> f32 {
+    value * 45. / 1200.
 }
 
-impl Moves {
-    pub(super) const NONE: Self = Self {
-        pitch: 0.,
-        filter: 0.,
-        width: 0.,
-        level: 1.,
-        pan: 0.,
-    };
-
-    #[inline(always)]
-    pub(super) fn add(&mut self, target: Target, value: f32, depth: f32) {
-        let swing = value * depth;
-        match target {
-            Target::Pitch => self.pitch += swing,
-            Target::Filter => self.filter += swing,
-            // Only ever quieter: 1 at the top, 1 - depth at the bottom.
-            Target::Level => self.level *= 1. - depth * (1. - value) * 0.5,
-            Target::Pan => self.pan += swing,
-            Target::PulseWidth => self.width += swing * 0.45,
-        }
-    }
-
-    /// What each side of a note is multiplied by, if anything moves it.
-    pub(super) fn gains(&self) -> Option<Stereo> {
-        (self.level != 1. || self.pan != 0.).then(|| {
-            // The pan law, made 1 at the centre.
-            pan_gains(f64::from(self.pan.clamp(-1., 1.)))
-                .map(|gain| self.level * (gain / FRAC_1_SQRT_2))
-        })
-    }
-}
-
-/// The ratio of frequency for an LFO on pitch, and on the filter.
-pub(super) fn cents(value: f32) -> f32 {
-    (value * 45. / 1200.).exp2()
-}
-
-pub(super) fn octaves(value: f32) -> f32 {
-    (value * 1.65).exp2()
+pub(super) fn cutoff(value: f32) -> f32 {
+    value * 1.65
 }

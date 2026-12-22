@@ -1,12 +1,13 @@
 //! Oscillator bank and resonant low-pass shared by poly, velvet and round.
 use super::{DT, Layer, Noise, Note, RATE, Stereo, decay, smooth};
-use crate::control::{Param, Performance};
+use crate::control::{Cursor, Param, Performance};
 use crate::model::{FilterMode, OscWave, Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
 mod gear;
 mod lfo;
 mod modulation;
+mod moves;
 mod performance;
 mod shape;
 #[cfg(test)]
@@ -175,6 +176,8 @@ struct Controls {
     damping: Option<f32>,
     pitch_ratio: f32,
     modulation: modulation::Settings,
+    /// The modulation envelope.
+    contour: Envelope,
     sweep: f32,
     /// See `extended`.
     extended: bool,
@@ -185,6 +188,9 @@ struct Controls {
     follows: bool,
     /// What the LFOs do to the two sides of each note.
     place: Option<Stereo>,
+    /// All that moves the whole layer, and whether each note adds to it.
+    moves: moves::Moves,
+    routed: bool,
 }
 
 // Whether a lane or gesture of the layer writes this param.
@@ -196,18 +202,20 @@ fn moved(layer: &Layer, param: Param) -> bool {
             .any(|g| g.links.iter().any(|link| link.param == param))
 }
 
-// Whether the layer asks for more than the voice's own oscillators and one
-// sine or triangle LFO on pitch or filter. Settled once for a whole layer, so
-// that one which does not pays nothing for what it leaves alone.
+// Whether the layer asks for more than the voice's own oscillators, an operator
+// and one sine or triangle LFO on pitch or filter. Settled
+// once for a whole layer, so that one which does not pays nothing for what it
+// leaves alone.
 fn extended(layer: &Layer) -> bool {
-    layer.synth.is_some_and(|s| {
-        s.osc_wave != OscWave::Default
-            || s.pulse_width.is_some()
-            || moved(layer, Param::PulseWidth)
-            || !matches!(s.lfo_wave, Wave::Sine | Wave::Triangle)
-            || !matches!(s.lfo_target, Target::Filter | Target::Pitch)
-            || s.lfo2_depth != 0.
-    })
+    layer.performance.is_some_and(|p| moves::routed(&p))
+        || layer.synth.is_some_and(|s| {
+            s.osc_wave != OscWave::Default
+                || s.pulse_width.is_some()
+                || moved(layer, Param::PulseWidth)
+                || !matches!(s.lfo_wave, Wave::Sine | Wave::Triangle)
+                || !matches!(s.lfo_target, Target::Filter | Target::Pitch)
+                || s.lfo2_depth != 0.
+        })
 }
 
 impl Controls {
@@ -247,12 +255,20 @@ impl Controls {
             damping: None,
             pitch_ratio: 1.,
             modulation: modulation::Settings::default(),
+            contour: Envelope::new(
+                p.mod_attack_ms,
+                p.mod_decay_ms,
+                p.mod_sustain,
+                p.mod_release_ms,
+            ),
             sweep: 1.,
             extended: extended(layer),
             width: 0.,
             sway: if asked { 0.115 * p.drift as f32 } else { 0.115 },
             follows: asked || swung,
             place: None,
+            moves: moves::Moves::NONE,
+            routed: moves::routed(&p),
         };
         controls.set_filter(None, None);
         controls.set_width(None, 0.);
@@ -286,18 +302,19 @@ impl Controls {
         let value = lfo::turning(self.patch.lfo_wave, p) * depth;
         self.pitch_ratio = 1.;
         if self.patch.lfo_target == Target::Pitch {
-            self.pitch_ratio = lfo::cents(value);
+            self.pitch_ratio = lfo::pitch(value).exp2();
         } else {
-            self.sweep = lfo::octaves(value);
+            self.sweep = lfo::cutoff(value).exp2();
         }
     }
 
-    // Both LFOs of an `extended` layer. Lanes move only the first one's depth.
+    // Both LFOs of an `extended` layer, and its pitch lane. Lanes move only the
+    // first one's depth.
     #[inline(never)]
-    fn lfos(&mut self, clocks: &[lfo::Clock; 2], depth: f32, seed: u64, width: Option<f32>) {
+    fn lfos(&mut self, clocks: &[lfo::Clock; 2], depth: f32, seed: u64, cursor: &Cursor) {
         let patch = &self.patch;
         let depth2 = patch.lfo2_depth as f32;
-        let mut moves = lfo::Moves::NONE;
+        let mut moves = moves::Moves::NONE;
         for (which, (wave, target, depth)) in [
             (patch.lfo_wave, patch.lfo_target, depth),
             (patch.lfo2_wave, patch.lfo2_target, depth2),
@@ -307,13 +324,20 @@ impl Controls {
         {
             if depth != 0. {
                 let value = lfo::value(wave, &clocks[which], seed, which);
-                moves.add(target, value, depth);
+                moves.add_lfo(target, value, depth);
             }
         }
-        self.pitch_ratio = lfo::cents(moves.pitch);
-        self.sweep = lfo::octaves(moves.filter);
-        self.place = moves.gains();
-        self.set_width(width, moves.width);
+        if let Some(st) = cursor.get(Param::PitchSemitones) {
+            moves.pitch += st / 12.;
+        }
+        self.set_width(cursor.get(Param::PulseWidth), moves.width);
+        self.moves = moves;
+        // Notes with moves of their own work these out from the sum.
+        if !self.routed {
+            self.pitch_ratio = moves.pitch.exp2();
+            self.sweep = moves.cutoff.exp2();
+            self.place = moves.gains();
+        }
     }
 }
 
@@ -423,18 +447,19 @@ impl Voice {
     #[inline(never)]
     fn tick_extended(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
         self.sample::<true>(frame, i, m, c);
-        if let Some([left, right]) = c.place {
-            frame[0] *= left;
-            frame[1] *= right;
-        }
     }
 
     #[inline(always)]
     fn sample<const EXTENDED: bool>(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
         let t = i as f32 * DT;
         let env = c.amp.at(i, self.gate);
+        let moves = (EXTENDED && c.routed).then(|| c.note_moves(i, self.gate));
+        let mut ratio = c.pitch_ratio;
         let mut sweep = c.sweep;
-        if c.p.filter_octaves != 0. {
+        if let Some(moves) = &moves {
+            ratio = moves.pitch.exp2();
+            sweep = moves.cutoff.exp2();
+        } else if c.p.filter_octaves != 0. {
             sweep *= (c.p.filter_octaves as f32 * c.filter.at(i, self.gate)).exp2();
         }
         let base = if i < self.key.start + self.key.duration {
@@ -449,8 +474,8 @@ impl Voice {
         };
         // A full upward bend on MIDI 127 would cross Nyquist. Leave room
         // for detune and scoop; the unbent range never reaches this ceiling.
-        let hz = (base * c.pitch_ratio).min(16_000.);
-        let tracked = (tracking * c.pitch_ratio).min(16_000.);
+        let hz = (base * ratio).min(16_000.);
+        let tracked = (tracking * ratio).min(16_000.);
         let vel = self.velocity.at(i);
         // Only a set or laned cutoff is tracked: the voice's own follows the key.
         let fixed = c.cutoff.map(|hz| match c.p.cutoff_tracking {
@@ -461,6 +486,7 @@ impl Voice {
         let tone = c.tone;
         let color = 0.48 * tone + 0.45 * m + 0.07 * vel;
         let gain = level * vel * env;
+        let damped = |damping: f32| moves.as_ref().map_or(damping, |of| of.damping(damping));
         // Only scheduled voices have modulation controls. Their scratch frame
         // contains this voice alone; crossfade after its nonlinear processing.
         let wet = self.operator.tick(hz, &c.modulation);
@@ -512,7 +538,7 @@ impl Voice {
             let cutoff =
                 fixed.unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
-            let damping = c.damping.unwrap_or(1.39 - 0.43 * color);
+            let damping = damped(c.damping.unwrap_or(1.39 - 0.43 * color));
             let x = filters[0].pass(source, g, damping, mode);
             let y = gain * warm(x) * (0.88 + 0.12 * bite);
             frame[0] += y;
@@ -555,7 +581,7 @@ impl Voice {
                 _ => 16_000.,
             };
             let g2 = (PI * DT * second_hz).tan();
-            let damping = c.damping.unwrap_or(1.32 - 0.53 * color);
+            let damping = damped(c.damping.unwrap_or(1.32 - 0.53 * color));
             for ch in 0..2 {
                 let stack = outer[ch] * (0.27 + 0.49 * mass) + inside[ch] * (0.53 * mass);
                 let source = center + weight * stack;
@@ -581,7 +607,7 @@ impl Voice {
             let sheen = color + 0.065 * slow_wave + 0.17 * bite + 0.08 * held * smooth(t * 0.49);
             let cutoff = fixed.unwrap_or(tracked * 1.45 + 105. + 3380. * sheen * sheen);
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
-            let damping = c.damping.unwrap_or(1.39 - 0.61 * color);
+            let damping = damped(c.damping.unwrap_or(1.39 - 0.61 * color));
             let level = gain * (0.85 + 0.19 * m + 0.19 * bite);
             for (ch, osc) in [a, b].into_iter().enumerate() {
                 let source = center + sides * osc;
@@ -597,9 +623,14 @@ impl Voice {
         if c.p.gear_mix > 0. {
             let mix = c.p.gear_mix as f32;
             let pair = gain * self.gear.tick(hz, &c.p);
-            for channel in frame {
+            for channel in &mut *frame {
                 *channel = (1. - mix) * *channel + mix * pair;
             }
+        }
+        // Last, so that the operator and the gear tone move too.
+        if EXTENDED && let Some([left, right]) = moves.map_or(c.place, |of| of.gains()) {
+            frame[0] *= left;
+            frame[1] *= right;
         }
     }
 }
