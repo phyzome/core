@@ -5,6 +5,7 @@ use crate::model::{FilterMode, OscWave, Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
 mod gear;
+mod lfo;
 mod modulation;
 mod performance;
 mod shape;
@@ -179,10 +180,15 @@ struct Controls {
     extended: bool,
 }
 
-// Whether the layer asks for more than the voice's own oscillators. Settled
-// once for a whole layer, so that one which does not pays nothing for it.
+// Whether the layer asks for more than the voice's own oscillators and one
+// sine or triangle LFO on pitch or filter. Settled once for a whole layer, so
+// that one which does not pays nothing for what it leaves alone.
 fn extended(layer: &Layer) -> bool {
-    layer.synth.is_some_and(|s| s.osc_wave != OscWave::Default)
+    layer.synth.is_some_and(|s| {
+        s.osc_wave != OscWave::Default
+            || !matches!(s.lfo_wave, Wave::Sine | Wave::Triangle)
+            || !matches!(s.lfo_target, Target::Filter | Target::Pitch)
+    })
 }
 
 impl Controls {
@@ -231,36 +237,30 @@ impl Controls {
             .map(|r| 1.6 - 1.35 * r);
     }
 
+    // The LFO of a layer that is not `extended`. It writes one ratio and stops:
+    // working out both costs every sample an exponential.
     fn lfo(&mut self, p: f32, depth: f32) {
-        let value = wave(self.patch.lfo_wave, p) * depth;
-        self.modulate(self.patch.lfo_target, value);
-    }
-
-    // This assigns rather than accumulates. A second source aimed at the same
-    // target has to be combined with the first, not applied after it.
-    fn modulate(&mut self, target: Target, value: f32) {
-        match target {
-            Target::Pitch => self.pitch_ratio = (value * 45. / 1200.).exp2(),
-            Target::Filter => {
-                self.pitch_ratio = 1.;
-                self.sweep = (value * 1.65).exp2();
-            }
-            // Declared only: these targets sound as if the LFO were off.
-            Target::Level | Target::Pan | Target::PulseWidth => {
-                self.pitch_ratio = 1.;
-                self.sweep = 1.;
-            }
+        let value = lfo::turning(self.patch.lfo_wave, p) * depth;
+        self.pitch_ratio = 1.;
+        if self.patch.lfo_target == Target::Pitch {
+            self.pitch_ratio = lfo::cents(value);
+        } else {
+            self.sweep = lfo::octaves(value);
         }
     }
-}
 
-// An LFO's value, -1..1, at a phase given in cycles.
-fn wave(shape: Wave, p: f32) -> f32 {
-    match shape {
-        Wave::Sine => (TAU * p).sin(),
-        Wave::Triangle => 1. - 4. * (p - 0.5).abs(),
-        // Declared only: these shapes sound as if the LFO were off.
-        Wave::Square | Wave::SampleHold | Wave::SmoothRandom => 0.,
+    // The LFO of an `extended` layer.
+    #[inline(never)]
+    fn lfo_extended(&mut self, clock: &lfo::Clock, depth: f32, seed: u64) {
+        let value = lfo::value(self.patch.lfo_wave, clock, seed) * depth;
+        self.pitch_ratio = 1.;
+        self.sweep = 1.;
+        match self.patch.lfo_target {
+            Target::Pitch => self.pitch_ratio = lfo::cents(value),
+            Target::Filter => self.sweep = lfo::octaves(value),
+            // Declared only: these targets sound as if the LFO were off.
+            Target::Level | Target::Pan | Target::PulseWidth => {}
+        }
     }
 }
 

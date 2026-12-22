@@ -1,0 +1,85 @@
+//! The LFO: where it stands, and its shape.
+use super::{Noise, SLEW, smooth};
+use crate::model::Wave;
+use std::f32::consts::TAU;
+
+/// Where an LFO is: whole cycles since the song began, how far into this one,
+/// and the frames since it last passed a half cycle, where a shape may jump.
+/// They are counted, so a rate that moves can't replay a jump or shorten it.
+#[derive(Clone)]
+pub(super) struct Clock {
+    cycle: u64,
+    phase: f64,
+    since: usize,
+}
+
+impl Clock {
+    /// The end of the cycle before the first, which so begins like any other.
+    pub(super) const START: Self = Self {
+        cycle: u64::MAX,
+        phase: 1.,
+        since: 0,
+    };
+
+    /// Once a frame, in rests too.
+    pub(super) fn follow(&mut self, phase: f64) {
+        let wrapped = phase < self.phase;
+        let halfway = self.phase < 0.5 && phase >= 0.5;
+        self.cycle = self.cycle.wrapping_add(u64::from(wrapped));
+        self.since = if wrapped || halfway {
+            0
+        } else {
+            self.since + 1
+        };
+        self.phase = phase;
+    }
+}
+
+// The levels are drawn apart from the notes' draws.
+const SEED: u64 = 0x6c66_6f31_9d2c_5681;
+
+// The random level of one cycle, evenly over -1..1.
+fn level(seed: u64, cycle: u64) -> f32 {
+    Noise(seed.wrapping_add(cycle.wrapping_mul(0x9e37_79b9_7f4a_7c15))).next()
+}
+
+/// The two shapes that need no more than a phase, -1..1.
+#[inline(always)]
+pub(super) fn turning(shape: Wave, p: f32) -> f32 {
+    if shape == Wave::Triangle {
+        1. - 4. * (p - 0.5).abs()
+    } else {
+        (TAU * p).sin()
+    }
+}
+
+/// Any shape, -1..1.
+pub(super) fn value(shape: Wave, clock: &Clock, seed: u64) -> f32 {
+    let p = clock.phase as f32;
+    let level = |cycle| level(seed ^ SEED, cycle);
+    // A jump takes 3 ms at any rate, so that level and filter don't click.
+    let jump = |from: f32, to: f32| from + (to - from) * smooth(clock.since as f32 / SLEW as f32);
+    let first_half = clock.phase < 0.5;
+    match shape {
+        Wave::Sine | Wave::Triangle => turning(shape, p),
+        Wave::Square if first_half => jump(-1., 1.),
+        Wave::Square => jump(1., -1.),
+        Wave::SampleHold if first_half => {
+            jump(level(clock.cycle.wrapping_sub(1)), level(clock.cycle))
+        }
+        Wave::SampleHold => level(clock.cycle),
+        Wave::SmoothRandom => {
+            let from = level(clock.cycle);
+            from + (level(clock.cycle + 1) - from) * smooth(p)
+        }
+    }
+}
+
+/// The ratio of frequency for an LFO on pitch, and on the filter.
+pub(super) fn cents(value: f32) -> f32 {
+    (value * 45. / 1200.).exp2()
+}
+
+pub(super) fn octaves(value: f32) -> f32 {
+    (value * 1.65).exp2()
+}

@@ -1,5 +1,5 @@
 //! One time-ordered scheduler for held controls, including during release.
-use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, extended, smooth};
+use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, extended, lfo, smooth};
 use crate::control::{Cursor, Param};
 
 pub(in crate::audio::voices) const HELD: [Param; 15] = [
@@ -159,6 +159,8 @@ pub(in crate::audio) struct Scheduler {
     active: Vec<Playing>,
     phase: Option<f64>,
     cycles: f64,
+    // Followed only for a layer that is `extended`.
+    clock: lfo::Clock,
 }
 
 impl Scheduler {
@@ -170,6 +172,7 @@ impl Scheduler {
             active: Vec::with_capacity(layer.notes.len()),
             cycles: c.patch.lfo_hz / RATE as f64,
             phase: None,
+            clock: lfo::Clock::START,
             c,
             seed,
         }
@@ -203,6 +206,9 @@ impl Scheduler {
             && (self.phase.is_some() || hz != c.patch.lfo_hz as f32)
         {
             self.phase = Some((lfo + f64::from(hz) / RATE as f64).fract());
+        }
+        if c.extended {
+            self.clock.follow(lfo);
         }
         while events.peek().is_some_and(|e| e.at == now) {
             let event = events.next().unwrap();
@@ -240,9 +246,13 @@ impl Scheduler {
         let depth = cursor
             .get(Param::LfoDepth)
             .unwrap_or(c.patch.lfo_depth as f32);
-        c.lfo(lfo as f32, depth);
+        if c.extended {
+            c.lfo_extended(&self.clock, depth, self.seed);
+        } else {
+            c.lfo(lfo as f32, depth);
+        }
         c.modulation.update(cursor);
-        // lfo() initializes the ratio afresh, even for a filter LFO.
+        // Both initialize the ratio afresh, even for a filter LFO.
         if let Some(st) = cursor.get(Param::PitchSemitones) {
             c.pitch_ratio *= (st / 12.).exp2();
         }
