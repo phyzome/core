@@ -255,7 +255,7 @@ fn refusals_name_the_line_and_the_token() {
     for (fields, why) in [
         (
             json!({"bpm":120,"pattern":["0/4","0/4 9x/2"]}),
-            "pattern[1] token 1 (9x/2): \"9x\" is neither a slice number nor in names",
+            "pattern[1] token 1 (9x/2): \"9x\" is neither a slice number nor in names; marks such as r come after a length",
         ),
         (
             json!({"bpm":120,"pattern":["99"]}),
