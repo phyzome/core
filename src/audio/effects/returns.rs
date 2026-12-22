@@ -41,8 +41,19 @@ impl Sends {
             } else {
                 c.get(DelayMs).unwrap_or(375.)
             };
+            let mut input = dry.map(|x| x * send);
+            let ping_pong = c.get(PingPong).unwrap_or(0.);
+            if ping_pong > 0. {
+                // Toward the power sum on the left alone: the cross-fed line
+                // then alternates, and a centred source keeps its echo energy.
+                let both = (input[0] + input[1]) * std::f32::consts::FRAC_1_SQRT_2;
+                input = [
+                    input[0] + ping_pong * (both - input[0]),
+                    input[1] * (1. - ping_pong),
+                ];
+            }
             let wet = delay.process(
-                dry.map(|x| x * send),
+                input,
                 ms,
                 c.get(DelayFeedback).unwrap_or(0.32),
                 c.get(DelayHz).unwrap_or(6000.),
