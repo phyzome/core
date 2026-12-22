@@ -359,6 +359,7 @@ pub fn render(
     let mut stems: Vec<_> = project
         .layers
         .iter()
+        .filter(|l| l.group.is_none())
         .map(|layer| format!("{}.wav", layer.id))
         .collect();
     stems.sort();
@@ -424,6 +425,7 @@ pub fn render(
     meters["stem_peak_dbfs"] = project
         .layers
         .iter()
+        .filter(|l| l.group.is_none())
         .map(|l| {
             (
                 l.id.clone(),

@@ -608,6 +608,13 @@ fn defs() -> Map<String, Value> {
                 ("performance", rf("performance")),
                 ("duck", rf("duck")),
                 (
+                    "group",
+                    cross(
+                        id("an existing layer with voice group"),
+                        "not on a layer with voice group itself",
+                    ),
+                ),
+                (
                     "voice_processing",
                     cross(rf("voice_processing"), "only on audio"),
                 ),
@@ -1309,6 +1316,25 @@ fn edit_op() -> Value {
             &["layer", "settings"],
         ),
         op("clear_duck", vec![layer()], &["layer"]),
+        op(
+            "group",
+            vec![
+                (
+                    "layers",
+                    list(id("an existing layer"), 1, Some(model::MAX_LAYERS)),
+                ),
+                ("group", id("an existing layer with voice group")),
+            ],
+            &["layers", "group"],
+        ),
+        op(
+            "clear_group",
+            vec![(
+                "layers",
+                list(id("a layer in a group"), 1, Some(model::MAX_LAYERS)),
+            )],
+            &["layers"],
+        ),
         op(
             "voice_processing",
             vec![
@@ -2656,6 +2682,10 @@ const MEANINGS: &[(&str, &str)] = &[
     ("clip.count", "Number of additional consecutive copies."),
     ("duck", "Sidechain attenuation of this layer."),
     (
+        "group",
+        "The voice group layer this layer plays through; a print then holds the group's stem instead of this layer's.",
+    ),
+    (
         "continuous",
         "Optional score-length noise on poly, round or velvet.",
     ),
@@ -3814,7 +3844,7 @@ mod tests {
         );
         assert_eq!(
             say("edit", r#"{"op":"sett"}"#),
-            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\", \"harmony\""
+            "op 0 (sett): op: unknown variant \"sett\"; allowed: \"set\", \"clip\", \"duck\", \"clear_duck\", \"group\", \"clear_group\", \"voice_processing\", \"clear_voice_processing\", \"resonators\", \"clear_resonators\", \"continuous\", \"clear_continuous\", \"insert\", \"notes\", \"modify\", \"remove\", \"automation\", \"lane\", \"remove_lane\", \"gesture\", \"remove_gesture\", \"performance\", \"clear_performance\", \"velocity\", \"tempo\", \"video\", \"clear_video\", \"length\", \"section\", \"remove_section\", \"capture\", \"replay\", \"remove_motif\", \"lock\", \"unlock\", \"preferences\", \"reset_preferences\", \"pattern\", \"add_layer\", \"remove_layer\", \"harmony\""
         );
         assert_eq!(
             say(

@@ -225,6 +225,13 @@ pub(crate) enum Edit {
     ClearDuck {
         layer: String,
     },
+    Group {
+        layers: Vec<String>,
+        group: String,
+    },
+    ClearGroup {
+        layers: Vec<String>,
+    },
     Set(SetOp),
     Insert {
         layer: String,
@@ -370,6 +377,8 @@ impl Edit {
             Self::Clip { .. } => "clip",
             Self::Duck { .. } => "duck",
             Self::ClearDuck { .. } => "clear_duck",
+            Self::Group { .. } => "group",
+            Self::ClearGroup { .. } => "clear_group",
             Self::VoiceProcessing { .. } => "voice_processing",
             Self::ClearVoiceProcessing { .. } => "clear_voice_processing",
             Self::Resonators { .. } => "resonators",
@@ -484,6 +493,25 @@ pub fn diff(before: &Project, after: &Project) -> Vec<Value> {
     let mut out = vec![];
     walk("", &json!(before), &json!(after), &mut out);
     out
+}
+
+/// Put each listed layer into `group`, or take it out of the one it is in.
+fn regroup(project: &mut Project, layers: &[String], group: Option<&str>) -> Result<(), String> {
+    if layers.is_empty() || layers.len() > model::MAX_LAYERS {
+        return Err(format!(
+            "layers: expected 1..={} layer ids, got {}",
+            model::MAX_LAYERS,
+            layers.len()
+        ));
+    }
+    for id in layers {
+        let layer = target(project, id)?;
+        if group.is_none() && layer.group.is_none() {
+            return Err(format!("layers: {id} is in no group"));
+        }
+        layer.group = group.map(str::to_owned);
+    }
+    Ok(())
 }
 
 fn target<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut Layer, String> {
@@ -1181,6 +1209,11 @@ impl Edit {
             }
             Self::Duck { layer, settings } => target(project, &layer)?.duck = Some(settings),
             Self::ClearDuck { layer } => target(project, &layer)?.duck = None,
+            Self::Group { layers, group } => {
+                target(project, &group)?;
+                regroup(project, &layers, Some(&group))?;
+            }
+            Self::ClearGroup { layers } => regroup(project, &layers, None)?,
             Self::VoiceProcessing { layer, settings } => {
                 target(project, &layer)?.voice_processing = Some(settings)
             }

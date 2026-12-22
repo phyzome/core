@@ -497,6 +497,7 @@ fn every_wire_control_has_one_complete_row() {
     assert_eq!(correction["default"], "bypass");
     let mut instruments = all.clone();
     assert!(instruments.remove("audio"));
+    assert!(instruments.remove("group"));
     assert_eq!(
         voices(&params["performance"]["stable"]["voices"]),
         instruments

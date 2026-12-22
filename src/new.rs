@@ -23,8 +23,9 @@ pub(crate) const MAX_REQUEST: usize = 64 << 10;
 /// balance, not rules. Pan is not a property of a voice: finished pieces
 /// spread parts around each other, which a new piece cannot know yet, so
 /// every layer starts in the centre.
-pub(crate) const VOICE_DEFAULTS: [(&str, [f64; 3]); 14] = [
+pub(crate) const VOICE_DEFAULTS: [(&str, [f64; 3]); 15] = [
     ("audio", [1., 0.5, 0.]),
+    ("group", [1., 0.5, 0.]),
     ("kick", [0.88, 0.49, 0.03]),
     ("bass", [0.59, 0.27, 0.]),
     ("hat", [0.77, 0.4, 0.25]),
@@ -84,6 +85,7 @@ impl LayerSpec {
         Ok(Layer {
             clips: vec![],
             duck: None,
+            group: None,
             voice_processing: None,
             resonators: None,
             resonator_key: None,

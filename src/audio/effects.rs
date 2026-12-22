@@ -164,6 +164,10 @@ pub(super) fn finish(audio: &mut [Stereo], layer: &Layer, beat: f64) -> Meters {
 #[derive(Clone)]
 pub(super) struct Finish {
     len: usize,
+    /// Recordings and groups pass at unity in the centre, with no DC blocker.
+    plain: bool,
+    /// Only recordings end without the synth tail fade.
+    fades: bool,
     sends: returns::Sends,
     eq: Option<inserts::Bell>,
     comp: Option<inserts::Compressor>,
@@ -180,6 +184,8 @@ impl Finish {
     pub(super) fn new(layer: &Layer, beat: f64, controls: &Cursor, len: usize) -> Self {
         Self {
             len,
+            plain: matches!(layer.voice.as_str(), "audio" | "group"),
+            fades: layer.voice != "audio",
             sends: returns::Sends::new(controls).at_tempo(beat),
             eq: controls.active(EqDb).then(inserts::Bell::default),
             comp: controls.active(CompMix).then(inserts::Compressor::default),
@@ -230,7 +236,7 @@ impl Finish {
         let fade = ((len - 1 - i) as f32 / (0.25 * RATE as f32)).min(1.);
         for ch in 0..2 {
             let x = stereo[ch];
-            let sample = if layer.voice == "audio" {
+            let sample = if self.plain {
                 // Unity at centre, with neither a synth DC blocker nor a
                 // synth tail fade: an unedited clip preserves its PCM words.
                 x * (pan[ch] / std::f32::consts::FRAC_1_SQRT_2) * gain
@@ -245,11 +251,7 @@ impl Finish {
                     self.meters.fade_window_peak = self.meters.fade_window_peak.max(sample.abs());
                 }
             }
-            frame[ch] = if layer.voice == "audio" {
-                sample
-            } else {
-                sample * fade
-            };
+            frame[ch] = if self.fades { sample * fade } else { sample };
         }
     }
 }

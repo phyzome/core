@@ -22,9 +22,12 @@ pub(crate) fn levels(path: &Path) -> Result<Value, String> {
     let project = project.scheduled();
     let mut layers = Vec::new();
     for layer in &project.layers {
-        let peaks = cache
-            .outline(layer, frames, beat, project.seed)
-            .map_err(|e| e.to_string())?;
+        let peaks = if layer.voice == "group" {
+            super::group_outline(&project, &mut cache, layer, frames, beat)
+        } else {
+            cache.outline(layer, frames, beat, project.seed)
+        }
+        .map_err(|e| e.to_string())?;
         let mut outline = Vec::with_capacity(peaks.len());
         for (i, [left, right]) in peaks.into_iter().enumerate() {
             let start = i * RATE;

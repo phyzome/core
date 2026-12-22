@@ -96,7 +96,22 @@ impl Request {
             .iter()
             .map(|id| solo.as_ref().is_none_or(|s| s.contains(id)) && !mute.contains(id))
             .collect();
-        if !selection.contains(&true) {
+        // A layer in a group has no stem of its own to add or leave out.
+        let inside = |id: &str| {
+            project
+                .layers
+                .iter()
+                .find(|l| l.id == id && l.group.is_some())
+        };
+        if let Some(l) = solo.iter().flatten().chain(&mute).find_map(|id| inside(id)) {
+            let group = l.group.as_deref().unwrap_or_default();
+            return Err(format!(
+                "layer {} is heard through its group; use {group} in solo or mute, or clear_group first",
+                l.id
+            ));
+        }
+        let heard = |(s, l): (&bool, &crate::model::Layer)| *s && l.group.is_none();
+        if !selection.iter().zip(&project.layers).any(heard) {
             return Err("solo and mute leave no layer to hear".into());
         }
         Ok(Plan { frames, selection })

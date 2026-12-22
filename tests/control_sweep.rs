@@ -136,6 +136,7 @@ fn unavailable(op: &str, id: &str, voice: &str, group: &Value) -> String {
         "set" if group == "synth" => format!("{id} expected a poly, round or velvet voice"),
         "set" if group == "drum" => format!("{id} expected a thump, rim or tick voice"),
         "performance" if voice == "audio" => "no notes, instrument patch or performance".into(),
+        "performance" if voice == "group" => "a group has no notes or performance".into(),
         // Nonzero glide needs legato, which is validated first.
         "performance" if matches!(id, "legato" | "glide_ms") => {
             "performance.legato requires poly, round or velvet".into()
@@ -455,7 +456,7 @@ fn every_control_domain_and_voice_is_enforced_by_edit() {
     let rows = params["controls"].as_array().unwrap();
     let voices = params["voices"].as_array().unwrap();
     assert_eq!(rows.len(), 150);
-    assert_eq!(voices.len(), 14);
+    assert_eq!(voices.len(), 15);
     for voice in voices {
         let dir = tempfile::tempdir_in(tmp.path()).unwrap();
         let voice = voice.as_str().unwrap();

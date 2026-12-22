@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 pub const PPQ: u16 = 480;
 pub const MAX_LAYERS: usize = 16;
-pub(crate) const VOICES: [&str; 14] = [
+pub(crate) const VOICES: [&str; 15] = [
     "kick", "bass", "hat", "snare", "pad", "lead", "pluck", "poly", "round", "velvet", "thump",
-    "rim", "tick", "audio",
+    "rim", "tick", "audio", "group",
 ];
 
 /// Inclusive limits of the plain numeric fields, by wire name. Validation,
@@ -156,6 +156,14 @@ pub struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     pub duck: Option<Duck>,
+    /// The layer with voice `group` this one plays through. Its sound then
+    /// reaches the mix, and the print's stems, only as part of that layer.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub group: Option<String>,
     #[serde(
         default,
         deserialize_with = "objects",
@@ -1047,6 +1055,10 @@ impl Project {
                         "{here}: combined clip duration exceeds 600 seconds"
                     ));
                 }
+            } else if l.voice == "group" && (!l.notes.is_empty() || l.performance.is_some()) {
+                return Err(format!(
+                    "{here}: a group has no notes or performance of its own; it plays the layers whose group names it"
+                ));
             } else if !l.clips.is_empty() {
                 return Err(format!("{here}: clips require voice audio"));
             }
@@ -1076,6 +1088,29 @@ impl Project {
                 && (d.layer == l.id || !self.layers.iter().any(|other| other.id == d.layer))
             {
                 return Err(format!("layers[{i}]: duck.layer must name another layer"));
+            }
+            let group = |id: &str| self.layers.iter().any(|o| o.id == id && o.voice == "group");
+            if let Some(d) = &l.duck
+                && group(&d.layer)
+            {
+                return Err(format!(
+                    "layers[{i}]: duck.layer cannot be a group; name one of the layers in {}",
+                    d.layer
+                ));
+            }
+            if let Some(id) = &l.group {
+                if l.voice == "group" {
+                    return Err(format!(
+                        "layers[{i}]: group: {} is a group itself, and a group cannot be inside another",
+                        l.id
+                    ));
+                }
+                if !group(id) {
+                    return Err(format!(
+                        "layers[{i}]: group must name a layer with voice group, got {:?}; add_layer it first, or use clear_group before you remove or change it",
+                        clip(id)
+                    ));
+                }
             }
         }
         // Exactly `bpm * 30.`, as before: 1800 / 60 is exact.

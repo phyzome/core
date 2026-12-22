@@ -265,6 +265,7 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
             project.layers.push(Layer {
                 clips: vec![],
                 duck: None,
+                group: None,
                 voice_processing: None,
                 resonators: None,
                 resonator_key: None,

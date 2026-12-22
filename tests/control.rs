@@ -18,7 +18,7 @@ fn project(voice: &str) -> Project {
     .unwrap();
     p.layers[0].synth = Synth::for_voice(voice);
     p.layers[0].drum = Drum::for_voice(voice);
-    if voice == "audio" {
+    if matches!(voice, "audio" | "group") {
         p.layers[0].notes.clear();
     }
     p
