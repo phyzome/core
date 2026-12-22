@@ -3,6 +3,7 @@
 //! the stem cache: here the samples are only made sooner. A layer depends on
 //! nothing but itself, so who makes it, and when, cannot be heard.
 use super::{Layer, Project, Stereo, effects::Meters, silent};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Condvar, Mutex, MutexGuard};
 
 /// More helpers gain little: the longest layer and the sum are waited for.
@@ -10,12 +11,16 @@ const MOST: usize = 4;
 /// What the layers made ahead may hold together.
 const MEMORY: usize = 512 << 20;
 
-/// How many helpers a print of this length gets. One layer takes its samples
-/// and, while it is made, a curve of half that size.
-pub(super) fn helpers(frames: usize) -> usize {
+/// How many helpers these layers get in a print of this length. A layer takes
+/// its samples and, while it is made, a curve of half that size; a pitched or
+/// stretched recording also takes up to three buffers of its own.
+pub(super) fn helpers(layers: &[&Layer], frames: usize) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let layer = frames * (size_of::<Stereo>() + size_of::<f32>());
-    MOST.min(cores).min(MEMORY / layer.max(1))
+    let bends = |l: &&Layer| l.clips.iter().any(|c| c.transformed());
+    let buffers = if layers.iter().any(bends) { 4 } else { 1 };
+    let layer = frames * (buffers * size_of::<Stereo>() + size_of::<f32>());
+    let most = MOST.min(cores).min(layers.len());
+    most.min(MEMORY / layer.max(1))
 }
 
 /// Every layer whose own audio `ducked` asks for, in the order it asks.
@@ -118,12 +123,17 @@ impl Ahead {
             desk.layers[at].1 = State::Making;
             desk.held += 1;
             drop(desk);
-            let mut making = Making {
-                ahead: self,
-                at,
-                audio: None,
+            // A panic here leaves the layer to the thread that asks, which
+            // then meets the same panic, or does not.
+            let made = catch_unwind(AssertUnwindSafe(|| make(layers[at])));
+            let mut desk = self.desk();
+            desk.layers[at].1 = if let Ok(audio) = made {
+                State::Made(audio)
+            } else {
+                desk.held -= 1;
+                State::Gone
             };
-            making.audio = Some(make(layers[at]));
+            self.moved.notify_all();
         }
     }
 
@@ -140,27 +150,6 @@ pub(super) struct Stop<'a>(pub(super) &'a Ahead);
 impl Drop for Stop<'_> {
     fn drop(&mut self) {
         self.0.stop();
-    }
-}
-
-/// Puts the layer down when it is made, or gives it up if `make` panics.
-struct Making<'a> {
-    ahead: &'a Ahead,
-    at: usize,
-    audio: Option<Audio>,
-}
-
-impl Drop for Making<'_> {
-    fn drop(&mut self) {
-        let mut desk = self.ahead.desk();
-        desk.layers[self.at].1 = match self.audio.take() {
-            Some(audio) => State::Made(audio),
-            None => {
-                desk.held -= 1;
-                State::Gone
-            }
-        };
-        self.ahead.moved.notify_all();
     }
 }
 
@@ -208,17 +197,22 @@ mod tests {
         let ahead = Ahead::new(&layers, 1);
         let began = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
-            let helper = scope.spawn(|| {
-                ahead.help(&layers, |_| {
-                    began.wait();
-                    panic!("a layer that cannot be made")
+            // Not joined by hand: the scope would pass its panic on.
+            scope.spawn(|| {
+                ahead.help(&layers, |l| {
+                    if l.id == layers[0].id {
+                        began.wait();
+                        panic!("a layer that cannot be made")
+                    }
+                    audio(1.)
                 })
             });
             began.wait();
             assert!(ahead.take(&layers[0].id).is_none());
-            assert!(helper.join().is_err());
+            ahead.stop();
         });
-        assert_eq!(ahead.desk().held, 0);
+        let held = ahead.desk().held;
+        assert!(held <= 1, "{held} held");
     }
 
     #[test]
@@ -236,9 +230,18 @@ mod tests {
 
     #[test]
     fn a_long_print_gets_fewer_helpers() {
-        let minutes = |n: usize| helpers((60 * n + 4) * super::super::RATE);
-        assert!(minutes(1) >= 1 && minutes(1) <= MOST);
-        assert!(minutes(6) <= 2);
-        assert_eq!(minutes(20), 0);
+        let mut project = crate::testing::ensemble();
+        let minutes = |project: &Project, n: usize| {
+            let layers: Vec<&Layer> = project.layers.iter().collect();
+            helpers(&layers, (60 * n + 4) * super::super::RATE)
+        };
+        assert!((1..=MOST).contains(&minutes(&project, 1)));
+        assert!(minutes(&project, 6) <= 2);
+        assert_eq!(minutes(&project, 20), 0);
+        // A stretched recording needs more while it is made.
+        let clip = serde_json::json!({"source":"0","converted":"0","start":0,"to":1,"stretch":1.5});
+        let clip = serde_json::from_value(clip).unwrap();
+        project.layers[0].clips.push(clip);
+        assert!(minutes(&project, 4) <= 1);
     }
 }

@@ -626,20 +626,16 @@ fn each_layer(
     let layers = || project.layers.iter().filter(|l| l.group.is_none());
     let fetch =
         |cache: &mut Stems, layer: &Layer| ducked(project, cache, layer, frames, beat, pass);
-    let most = ahead::helpers(frames);
-    let missing: Vec<&Layer> = if most == 0 {
-        vec![]
-    } else {
-        let asked = layers().flat_map(|l| ahead::requests(project, l, beat));
-        cache.missing(asked, frames, beat, project.seed)
-    };
-    let ahead = (missing.len() > 1)
-        .then(|| std::sync::Arc::new(ahead::Ahead::new(&missing, most.min(missing.len()))));
+    let asked = layers().flat_map(|l| ahead::requests(project, l, beat));
+    let missing: Vec<&Layer> = cache.missing(asked, frames, beat, project.seed);
+    let helpers = ahead::helpers(&missing, frames);
+    let ahead = (missing.len() > 1 && helpers > 0)
+        .then(|| std::sync::Arc::new(ahead::Ahead::new(&missing, helpers)));
     cache.make_ahead(ahead.clone());
     let threaded = std::thread::scope(|scope| {
         // Whichever way this ends, the helpers begin nothing more.
         let _stop = ahead.as_deref().map(|ahead| {
-            for _ in 0..most.min(missing.len()) {
+            for _ in 0..helpers {
                 let missing = &missing;
                 let help = move || {
                     ahead.help(missing, |l| layer_audio(l, frames, beat, project.seed));

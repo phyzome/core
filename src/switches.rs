@@ -2,7 +2,7 @@
 //! sounds as if those settings were not in the score: they are taken out of the
 //! copy that is rendered, so an effect that is off costs nothing either.
 use crate::control::Param;
-use crate::model::{FilterMode, Layer, Project};
+use crate::model::{FilterMode, Layer, Project, Synth};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -180,6 +180,11 @@ impl Effect {
 
 /// The layer as it sounds.
 pub(crate) fn sounding(layer: &mut Layer) {
+    // A score that was not read by `store` can lack the patch, and the voice's
+    // own has an LFO and drive.
+    if layer.synth.is_none() && !layer.off.is_empty() {
+        layer.synth = Synth::for_voice(&layer.voice);
+    }
     for effect in std::mem::take(&mut layer.off) {
         effect.take_out(layer);
     }
@@ -222,8 +227,7 @@ pub(crate) fn switch(
     Ok(())
 }
 
-/// What an edit should say about effects that are off: a setting written to
-/// one of them is kept, but not heard.
+/// Effects that are off and whose settings an edit changed: it is not heard.
 pub(crate) fn unheard(before: Option<&Layer>, after: &Layer) -> Vec<Effect> {
     let written = |e: &&Effect| before.is_none_or(|b| e.settings(b) != e.settings(after));
     after.off.iter().filter(written).copied().collect()

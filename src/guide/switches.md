@@ -5,8 +5,8 @@ Switch an effect of a layer off and keep its settings, or take it out.
 `{"op":"effects","layer":"pad","off":["room"],"on":["delay"],"remove":["chorus"]}` takes any of the three.
 
 - `off` keeps every setting, lane and gesture link of the effect, but the layer sounds as if they were not there. `on` brings it back.
-- `remove` takes them out of the score. `undo` brings them back.
-- A setting written to an effect that is off is kept and not heard; the edit warns.
+- `remove` takes out its lanes and gesture links and sets its amounts to zero. The speed of an LFO and the times of an envelope stay. `undo` brings everything back.
+- A change to an effect that is off is kept and not heard; the edit warns.
 
 ## The names
 

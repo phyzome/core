@@ -242,11 +242,13 @@ fn an_edit_says_what_is_not_heard() {
     assert!(!got.iter().any(|w| w.contains("is off")), "{got:?}");
     let dry = json!({"op":"set","layer":"pad","param":"dry","value":0});
     let rest = json!({"op":"effects","layer":"pad","off":["space","delay","chorus"]});
-    let got = warned(json!([dry, rest]));
-    assert!(
-        got.iter().any(|w| w.contains("the layer is silent")),
-        "{got:?}"
-    );
+    for both in [json!([dry, rest]), json!([rest, dry])] {
+        let got = warned(both);
+        assert!(
+            got.iter().any(|w| w.contains("the layer is silent")),
+            "{got:?}"
+        );
+    }
     // A locked layer refuses a switch like any other edit.
     let lock = json!([{"op":"lock","lock":{"id":"keep","kind":"layer","layer":"pad"}},
         {"op":"effects","layer":"pad","off":["eq"]}]);

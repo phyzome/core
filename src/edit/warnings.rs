@@ -286,8 +286,8 @@ impl Target {
     }
 }
 
-/// Settings written to an effect that is off, and layers that lost their last
-/// sound to a switch: op, layer and effect.
+/// Changes to the settings of an effect that is off, and layers that lost their
+/// last sound with one off: op, layer and effect.
 #[derive(Default)]
 pub(super) struct Switched {
     unheard: Vec<(usize, String, Effect)>,
@@ -298,10 +298,10 @@ impl Switched {
     pub(super) fn record(&mut self, index: usize, switch: bool, before: &Project, after: &Project) {
         for new in after.layers.iter().filter(|l| !l.off.is_empty()) {
             let old = layer(before, &new.id);
+            if switches::silenced(new) && !old.is_some_and(switches::silenced) {
+                self.silenced.push((index, new.id.clone()));
+            }
             if switch {
-                if switches::silenced(new) && !old.is_some_and(switches::silenced) {
-                    self.silenced.push((index, new.id.clone()));
-                }
                 continue;
             }
             for effect in switches::unheard(old, new) {
@@ -316,7 +316,7 @@ impl Switched {
         let unheard = self.unheard.iter().filter(|(_, id, e)| off(id, e)).map(|(i, id, e)| {
             let e = e.id();
             format!(
-                r#"op {i} ({id}): {e} is off, so this is kept but not heard; to hear it: {{"op":"effects","layer":"{id}","on":["{e}"]}}"#
+                r#"op {i} ({id}): {e} is off, so this change is not heard; to switch it on: {{"op":"effects","layer":"{id}","on":["{e}"]}}"#
             )
         });
         let silent = |id: &str| layer(after, id).is_some_and(switches::silenced);

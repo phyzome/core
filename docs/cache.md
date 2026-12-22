@@ -25,6 +25,12 @@ All settings are environment variables. An unknown value is refused with an erro
 - **`verify`** synthesizes every layer it found in the cache again and compares the two bit for bit, audio and meters. Any difference stops the command with an error naming the layer, the entry and the directory. Nothing is repaired silently. Use it after an upgrade, or whenever a print sounds wrong.
 - An entry holds one layer's whole print as 32-bit stereo samples, about 384 KB per second of print: 9.2 MB for a 24-second print, 38 MB for a 100-second one. The default cap holds about 26 layers of a 100-second print.
 
+### Several layers at once
+
+Layers that the cache does not hold are synthesized side by side: up to four at a time, no more than the machine has cores, and only as many as fit in 512 MiB. Pitched and stretched recordings need more while they are made, so a print with one gets fewer. A print of two minutes gets four, one of six minutes two. They are still stored, reported and summed in the order of the score, so the bytes do not depend on how many there were. In the log, `ms` of such a layer is the time the print still had to wait for it, which can be close to nothing.
+
+A print needs more memory for this. On a laptop with twelve cores and an empty cache, a song of two minutes and sixteen layers took 525 MB instead of 219 MB, and one of nearly six minutes 1.1 GB instead of 619 MB.
+
 ### When the cache fails the command, and when it only steps aside
 
 - **The command fails, by design,** for an invalid value of any `PHYZOME_CACHE*` variable, and when the cache directory overlaps the work: inside an export, equal to the render destination or inside it, containing the destination, or containing the project file. `preview` applies the same rule to its output file. Nothing is written in these cases.
