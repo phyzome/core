@@ -17,6 +17,10 @@ use std::{
     os::fd::AsFd,
     os::unix::fs::MetadataExt,
     path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 // Generate all paths from the actual directory, never from a marker file.
@@ -42,6 +46,9 @@ fn names(dir: &Path, max: usize) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// Files fingerprinted at a time.
+const HASHERS: usize = 4;
+
 fn fingerprints(dir: &Path, staged: bool) -> Result<BTreeMap<String, String>, String> {
     let names = names(&dir.join("stems"), MAX_LAYERS)?;
     if names.is_empty() {
@@ -55,9 +62,27 @@ fn fingerprints(dir: &Path, staged: bool) -> Result<BTreeMap<String, String>, St
         paths.push(format!("stems/{name}"));
     }
     let mut files = BTreeMap::new();
-    for path in paths {
-        let hash = export_hash(dir, &path, staged)?;
-        files.insert(path, hash);
+    // Several at once: each file is still read back from the disk.
+    let next = AtomicUsize::new(0);
+    let hashes = Mutex::new(vec![]);
+    let work = || {
+        while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let hash = export_hash(dir, path, staged);
+            hashes.lock().unwrap().push((path, hash));
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..HASHERS.min(paths.len()) {
+            // Without a thread, this one does the rest.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, work);
+        }
+        work();
+    });
+    let mut hashes = hashes.into_inner().unwrap();
+    // The first bad file in the usual order is the one reported.
+    hashes.sort_by_key(|(path, _)| paths.iter().position(|p| p == *path));
+    for (path, hash) in hashes {
+        files.insert(path.clone(), hash?);
     }
     Ok(files)
 }

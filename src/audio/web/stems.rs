@@ -2,8 +2,8 @@
 //! kept in memory, so turning one instrument's control only synthesizes that
 //! instrument. It returns exactly what `layer_audio` would. A silent layer is
 //! not kept.
-use super::{Layer, Stereo, effects::Meters, layer_audio, silent};
-use std::io;
+use super::{Layer, Stereo, ahead::Ahead, effects::Meters, layer_audio, silent};
+use std::{io, sync::Arc};
 
 struct Entry {
     id: String,
@@ -28,6 +28,19 @@ impl Stems {
 
     /// The disk cache keeps free space for a print; this one has no disk.
     pub(super) fn leave_room(&mut self, _bytes: u64) {}
+
+    /// Nothing is made ahead: the browser build has one thread.
+    pub(super) fn missing<'a>(
+        &mut self,
+        _asked: impl Iterator<Item = &'a Layer>,
+        _frames: usize,
+        _beat: f64,
+        _seed: u64,
+    ) -> Vec<&'a Layer> {
+        vec![]
+    }
+
+    pub(super) fn make_ahead(&mut self, _ahead: Option<Arc<Ahead>>) {}
 
     pub(crate) fn take_made(&mut self) -> usize {
         std::mem::take(&mut self.made)

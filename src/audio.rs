@@ -1,7 +1,8 @@
 //! Offline renderer. A stem owns its effects; the mix is the sum of the actual
 //! 24-bit words. At most two unquantized layers are resident at a time: the
 //! one being summed and the one the fetch thread holds (three in the cache's
-//! verify mode, which keeps a cached copy beside the fresh synthesis).
+//! verify mode, which keeps a cached copy beside the fresh synthesis), and
+//! those that `ahead` makes meanwhile, which have a limit of their own.
 use crate::{
     control::{Cursor, Param},
     model::{Layer, Project},
@@ -11,6 +12,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+mod ahead;
 #[cfg(not(target_arch = "wasm32"))]
 mod audition;
 #[cfg_attr(target_arch = "wasm32", path = "audio/web/stems.rs")]
@@ -605,6 +607,11 @@ fn print_words(
 /// group adds up. After an error in
 /// `add`, the fetch thread finishes the layer it is working on (it may be
 /// synthesizing it) before this returns. Without a thread, one by one.
+///
+/// Helpers synthesize the layers that the cache does not hold ahead of the
+/// fetch thread, which still asks for them, and stores them, one by one. After
+/// an error they too finish what they are making. The browser has no threads,
+/// and its cache asks for no help.
 fn each_layer(
     project: &Project,
     cache: &mut Stems,
@@ -617,7 +624,29 @@ fn each_layer(
     let layers = || project.layers.iter().filter(|l| l.group.is_none());
     let fetch =
         |cache: &mut Stems, layer: &Layer| ducked(project, cache, layer, frames, beat, pass);
+    let most = ahead::helpers(frames);
+    let missing: Vec<&Layer> = if most == 0 {
+        vec![]
+    } else {
+        let asked = layers().flat_map(|l| ahead::requests(project, l, beat));
+        cache.missing(asked, frames, beat, project.seed)
+    };
+    let ahead = (missing.len() > 1)
+        .then(|| std::sync::Arc::new(ahead::Ahead::new(&missing, most.min(missing.len()))));
+    cache.make_ahead(ahead.clone());
     let threaded = std::thread::scope(|scope| {
+        // Whichever way this ends, the helpers begin nothing more.
+        let _stop = ahead.as_deref().map(|ahead| {
+            for _ in 0..most.min(missing.len()) {
+                let missing = &missing;
+                let help = move || {
+                    ahead.help(missing, |l| layer_audio(l, frames, beat, project.seed));
+                };
+                // With fewer helpers, or none, the fetch thread makes the rest.
+                let _ = std::thread::Builder::new().spawn_scoped(scope, help);
+            }
+            ahead::Stop(ahead)
+        });
         // A rendezvous: the fetcher holds at most one layer the sum hasn't taken.
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         let cache = &mut *cache;
@@ -638,8 +667,9 @@ fn each_layer(
             add(layer, audio?)?;
         }
         Ok::<_, io::Error>(true)
-    })?;
-    if !threaded {
+    });
+    cache.make_ahead(None);
+    if !threaded? {
         for layer in layers() {
             add(layer, fetch(cache, layer)?)?;
         }
