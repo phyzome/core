@@ -15,12 +15,17 @@ use std::path::Path;
 mod audition;
 #[cfg_attr(target_arch = "wasm32", path = "audio/web/stems.rs")]
 mod cache;
+// The browser's stem store, compiled natively so that its tests run.
 #[cfg(not(target_arch = "wasm32"))]
 mod deliver;
 mod effects;
 #[cfg(not(target_arch = "wasm32"))]
 mod levels;
 pub mod live;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(dead_code)]
+#[path = "audio/web/stems.rs"]
+mod web_stems;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use levels::levels;
 #[cfg(not(target_arch = "wasm32"))]
