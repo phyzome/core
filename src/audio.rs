@@ -11,19 +11,35 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod audition;
+#[cfg_attr(target_arch = "wasm32", path = "audio/web/stems.rs")]
 mod cache;
+#[cfg(not(target_arch = "wasm32"))]
 mod deliver;
 mod effects;
+#[cfg(not(target_arch = "wasm32"))]
 mod levels;
 pub mod live;
+// The browser's stem store, compiled natively so that its tests run.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(dead_code)]
+#[path = "audio/web/stems.rs"]
+mod web_stems;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use levels::levels;
+#[cfg(not(target_arch = "wasm32"))]
 mod preview;
 mod processing;
 mod voices;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use audition::{audition, audition_catalog, prepare};
-pub(crate) use cache::{Stems, catalog as cache_catalog, command as cache_command};
+pub(crate) use cache::Stems;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use cache::{catalog as cache_catalog, command as cache_command};
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use deliver::{catalog as deliver_catalog, deliver, fit_file};
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use preview::{preview, preview_catalog};
 
 const RATE: usize = 48_000;
@@ -391,6 +407,21 @@ fn render_wavs(project: &Project, out: &Path, cache: &mut Stems) -> io::Result<R
             .map_err(|_| io::Error::other("sync thread panicked"))??;
     }
     Ok(print.report)
+}
+
+/// The words of `mix.wav`, without writing any file.
+pub(crate) fn mix(project: &Project, cache: &mut Stems) -> Result<Vec<[f64; 2]>, String> {
+    project.validate()?;
+    print_words(project, cache, |_, _, _| Ok(()))
+        .map(|print| print.mix)
+        .map_err(|e| format!("render: {e}"))
+}
+
+/// The bytes of `mix.wav` for those words.
+pub(crate) fn mix_file(words: &[[f64; 2]]) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(44 + words.len() * 6);
+    write_wav(&mut bytes, words).map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 struct Print {

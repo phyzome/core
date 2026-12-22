@@ -20,10 +20,10 @@ mod feed;
 mod takes;
 pub(crate) use feed::watch;
 const FEED: &str = ".phyzome-feed";
+pub(crate) use crate::score::{PROJECT_LIMIT, parse, serialize};
 pub(crate) use takes::{CURRENT, catalog as takes_catalog, list as take_list, save as take_save};
 pub(crate) use takes::{SUMMARY_VERSION, project_summary};
 
-pub(crate) const PROJECT_LIMIT: usize = 4 << 20;
 const LOG_LIMIT: usize = 16 << 20;
 /// Snapshots kept by the undo journal and by the redo file.
 const HISTORY: usize = 16;
@@ -732,46 +732,10 @@ pub fn check_new(path: &Path) -> Result<PathBuf, String> {
     Ok(out.path)
 }
 
-pub(crate) fn parse(bytes: &[u8]) -> Result<Project, String> {
-    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return Err("expected a JSON project object".into());
-    }
-    let mut project: Project = serde_json::from_slice(bytes).map_err(|e| {
-        let text = String::from_utf8_lossy(bytes);
-        format!(
-            "invalid project: {}",
-            crate::schema::explain("project", &text, &e)
-        )
-    })?;
-    project.validate()?;
-    for layer in &mut project.layers {
-        if layer.synth.is_none() {
-            layer.synth = crate::model::Synth::for_voice(&layer.voice);
-        }
-        if layer.drum.is_none() {
-            layer.drum = crate::model::Drum::for_voice(&layer.voice);
-        }
-    }
-    Ok(project)
-}
-
 pub fn load(path: &Path) -> Result<Project, String> {
     let mut project = parse(&read(path, PROJECT_LIMIT)?)?;
     crate::media::resolve(path, &mut project)?;
     Ok(project)
-}
-
-pub fn serialize(project: &Project) -> Result<Vec<u8>, String> {
-    project.validate()?;
-    let mut data = serde_json::to_vec_pretty(project).map_err(|e| e.to_string())?;
-    data.push(b'\n');
-    if data.len() > PROJECT_LIMIT {
-        return Err(
-            "project exceeds 4 MiB, which a song near several limits at once can reach; use fewer notes, clips or lane points, or round them to fewer decimals"
-                .into(),
-        );
-    }
-    Ok(data)
 }
 
 #[derive(Serialize, Deserialize)]

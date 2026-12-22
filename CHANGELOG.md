@@ -4,7 +4,11 @@ What changed between public versions of PHYZOME. [The contract](docs/contract.md
 
 ## 0.7.4
 
-22 December 2026. Faster changes in songs that duck. Existing scores render identically.
+22 December 2026. A browser build, and faster changes in songs that duck. Existing scores render identically.
+
+### New
+
+- **A browser build of the library.** Core compiles to WebAssembly, so a web page can make the sound of a score itself. `player::Player` holds a score in memory, takes edits and returns samples and cue times. It opens no recordings, and refuses a score too large for a browser's memory. Commands and existing renders do not change. See [the browser build](docs/browser.md).
 
 ### Changed
 

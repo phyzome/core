@@ -84,7 +84,7 @@ cargo build --release --locked
 cargo test --locked
 ```
 
-The tests need nothing but Rust and the crate's locked dependencies. A debug build synthesizes about twenty times slower than a release build, so the tests that render whole pieces run in `cargo test --release --locked`.
+The library also compiles for web pages: [the browser build](docs/browser.md). The tests need nothing but Rust and the crate's locked dependencies. A debug build synthesizes about twenty times slower than a release build, so the tests that render whole pieces run in `cargo test --release --locked`.
 
 ## The contract
 

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod cues;
-pub(crate) use cues::{MAX_REQUEST as MAX_CUES_REQUEST, catalog as cues_catalog, cues};
+pub(crate) use cues::{MAX_REQUEST as MAX_CUES_REQUEST, catalog as cues_catalog, cues, sheet};
 
 pub(crate) const RATE: f64 = 48_000.;
 pub(crate) const MAX_REQUEST: usize = 64 << 10;
