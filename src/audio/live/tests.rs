@@ -186,9 +186,11 @@ fn prepare_refuses_what_it_says_it_refuses() {
 
     assert!(refusal(&project, "nope").contains("no layer with id nope"));
 
-    let mut other_voice = score();
-    other_voice.layers[0].voice = "pad".into();
-    assert!(refusal(&other_voice, "lead").contains("round, poly and velvet"));
+    let mut recorded = score();
+    recorded.layers[0].voice = "audio".into();
+    recorded.layers[0].notes.clear();
+    recorded.layers[0].synth = None;
+    assert!(refusal(&recorded, "lead").contains("plays recordings"));
 
     let mut muted = score();
     muted.layers[0].mute = true;
@@ -772,4 +774,99 @@ fn a_filter_that_is_read_sounds_the_same() {
         voice.filter();
     }
     same(&oracle(&project, "lead"), &out, "read");
+}
+
+/// The score on a voice that has no synth, with these fields in the layer.
+fn struck(voice: &str, extra: serde_json::Value) -> Project {
+    let mut json = serde_json::to_value(score()).unwrap();
+    let layer = &mut json["layers"][0];
+    layer["voice"] = voice.into();
+    // Written out of order: the renderer still sums them as written.
+    layer["notes"].as_array_mut().unwrap().rotate_left(5);
+    layer["automation"] = serde_json::json!([{"beat":0,"value":0.1},{"beat":20,"value":0.9}]);
+    for (key, value) in extra.as_object().unwrap() {
+        layer[key] = value.clone();
+    }
+    let project: Project = serde_json::from_value(json).unwrap();
+    project.validate().unwrap();
+    project
+}
+
+fn drum(sweep: f64) -> serde_json::Value {
+    serde_json::json!({"noise":0.6,"strike":0.7,"damping":0.3,"decay_ms":350,
+        "tune_semitones":-5,"body":0.8,"sweep_semitones":sweep,"sweep_ms":40})
+}
+
+const CLASSIC: [&str; 7] = ["kick", "snare", "hat", "bass", "pad", "lead", "pluck"];
+const KIT: [&str; 3] = ["thump", "rim", "tick"];
+
+#[test]
+fn drums_and_classic_voices_match_the_renderer() {
+    let bank = serde_json::json!([{"frequency_hz":180,"amplitude":0.8,"decay_ms":900},
+        {"frequency_hz":4100,"amplitude":0.4,"decay_ms":3000}]);
+    let mut cases = vec![];
+    for voice in CLASSIC.into_iter().chain(KIT) {
+        cases.push((voice, serde_json::json!({})));
+        cases.push((voice, serde_json::json!({"space":0.5,"tone":0.9})));
+        cases.push((
+            voice,
+            serde_json::json!({"lanes":[{"param":"gain","points":[
+            {"beat":0,"value":0.2},{"beat":20,"value":0.7}]}]}),
+        ));
+    }
+    for voice in KIT {
+        cases.push((voice, serde_json::json!({"drum":drum(24.)})));
+        cases.push((
+            voice,
+            serde_json::json!({"drum":drum(0.),"resonators":bank}),
+        ));
+        cases.push((
+            voice,
+            serde_json::json!({"drum":drum(-12.),"resonators":bank,"resonator_key":60}),
+        ));
+        let mut dry = drum(12.);
+        dry["noise"] = 0.into();
+        cases.push((voice, serde_json::json!({"drum":dry,"resonators":bank})));
+        let lane = |param: &str, from: f64, to: f64| serde_json::json!({"param":param,"points":[{"beat":0,"value":from},{"beat":20,"value":to}]});
+        cases.push((
+            voice,
+            serde_json::json!({"drum":drum(7.),"lanes":[
+            lane("strike", 0., 1.), lane("damping", 1., 0.), lane("noise", 0., 1.),
+            lane("body", 0.2, 1.), lane("decay_ms", 60., 500.), lane("tune_semitones", -7., 7.)]}),
+        ));
+    }
+    for (voice, extra) in cases {
+        let project = struck(voice, extra.clone());
+        let expected = oracle(&project, "lead");
+        assert!(
+            expected.iter().flatten().any(|x| *x != 0.),
+            "{voice} {extra} is silent"
+        );
+        for sizes in [vec![128], irregular(0x5EED_0007)] {
+            let got = in_blocks(&project, "lead", &sizes);
+            same(&expected, &got, &format!("{voice} {extra}"));
+        }
+    }
+}
+
+#[test]
+fn a_struck_voice_has_the_tone_and_the_space_to_turn() {
+    for voice in CLASSIC.into_iter().chain(KIT) {
+        let project = struck(voice, serde_json::json!({}));
+        for (setting, value) in TURNS {
+            let got = turned(&project, setting, value as f32);
+            let expected = match setting {
+                Setting::Tone | Setting::Space => oracle(&with(&project, setting, value), "lead"),
+                _ => oracle(&project, "lead"),
+            };
+            let far = apart(&expected, &got);
+            assert!(far < 1e-6, "{voice} {setting:?}: {far}");
+        }
+        assert!(
+            LayerVoice::prepare(&project, "lead")
+                .unwrap()
+                .filter()
+                .is_none()
+        );
+    }
 }

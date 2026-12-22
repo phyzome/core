@@ -32,10 +32,11 @@
 //! ```
 
 use super::effects::Finish;
-use super::voices::{Bed, Scheduler, chorus_tick};
+use super::voices::{Bed, Scheduler, Strikes, chorus_tick};
 use super::{Stereo, grid, layer_seed};
 use crate::control::{Cursor, Param};
 use crate::model::{Layer, Project};
+use std::path::Path;
 
 /// One layer's whole audio, computed in one piece by the offline renderer's own
 /// code: after its effects and its ducking, before the common trim and before
@@ -65,6 +66,14 @@ pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String>
         super::duck(&mut audio, &of(find(&d.layer)?)?, d);
     }
     Ok(audio)
+}
+
+/// Reads the recordings that a project's clips name, from the folder that
+/// belongs to its score file, and checks them as every command does. A project
+/// that was parsed from the file's text has none until then, and [`layer`]
+/// refuses a part that needs them. Clones of the project share them.
+pub fn load_recordings(project: &mut Project, score: &Path) -> Result<(), String> {
+    crate::media::resolve(score, project)
 }
 
 /// A setting [`LayerVoice::set`] can change while the layer plays.
@@ -142,6 +151,11 @@ pub struct Filter {
     pub lfo_octaves: f32,
 }
 
+enum Notes {
+    Held(Box<Scheduler>),
+    Struck(Strikes),
+}
+
 /// One layer of a score, prepared once and then produced in blocks.
 ///
 /// **Experimental**: see the module documentation.
@@ -159,16 +173,13 @@ pub struct Filter {
 ///
 /// # One difference worth knowing
 ///
-/// This always drives the frame-by-frame note scheduler. The offline renderer
-/// uses that scheduler only when a layer carries a performance block or a lane
-/// or gesture on one of the parameters held across a note; otherwise — plain
-/// notes, or a lane on a mixing parameter such as `gain` — it renders each note
-/// into the layer's buffer in one piece instead. The two agree sample for
-/// sample on every fixture tested here: plain notes, a performance block, a
-/// lane the renderer schedules and a lane it does not, two voices, held and
-/// overlapping notes, rests and the tail. That is a measurement on those
-/// fixtures, not a proof for every score. Treat a difference as a bug in this
-/// module, and compare against the renderer when in doubt.
+/// This always goes frame by frame. The offline renderer does so only for a
+/// synth layer that needs it, and otherwise renders each note into the layer's
+/// buffer in one piece. The two agree sample for sample on everything tested
+/// here: every voice, and on the synths every kind of setting. That is a
+/// measurement on those fixtures, not a proof for every score. Treat a
+/// difference as a bug in this module, and compare against the renderer when in
+/// doubt.
 pub struct LayerVoice {
     layer: Layer,
     frames: usize,
@@ -176,7 +187,7 @@ pub struct LayerVoice {
     curve: Vec<f32>,
     /// The scheduler's own control cursor.
     cursor: Cursor,
-    scheduler: Scheduler,
+    notes: Notes,
     bed: Option<Bed>,
     /// Only `poly` has one, heard as far as `space` is up.
     chorus: Option<Box<[Stereo; 1024]>>,
@@ -197,9 +208,9 @@ impl LayerVoice {
     /// time in the same way the offline renderer does:
     ///
     /// - an unknown layer id;
-    /// - a voice other than `round`, `poly` or `velvet`;
+    /// - a layer of recordings;
     /// - a layer that makes no sound at all (muted, empty, or at zero gain);
-    /// - audio clips, ducking by another layer, or voice processing.
+    /// - ducking by another layer, or voice processing.
     ///
     /// A refusal is a plain sentence, suitable to show a person.
     pub fn prepare(project: &Project, layer_id: &str) -> Result<Self, String> {
@@ -214,17 +225,11 @@ impl LayerVoice {
             .find(|l| l.id == layer_id)
             .ok_or_else(|| format!("no layer with id {layer_id}"))?;
 
-        if !matches!(layer.voice.as_str(), "round" | "poly" | "velvet") {
-            return Err(format!(
-                "live block playing covers the round, poly and velvet voices so far, not {}",
-                layer.voice
-            ));
+        if layer.voice == "audio" {
+            return Err(format!("layer {layer_id} plays recordings"));
         }
         if super::silent(layer, beat) {
             return Err(format!("layer {layer_id} makes no sound"));
-        }
-        if !layer.clips.is_empty() {
-            return Err(format!("layer {layer_id} has audio clips"));
         }
         if layer.duck.is_some() {
             return Err(format!("layer {layer_id} is ducked by another layer"));
@@ -242,7 +247,11 @@ impl LayerVoice {
         let seed = layer_seed(layer, scheduled.seed);
         let curve = super::automation(layer, frames, beat);
         let cursor = Cursor::new(layer, beat);
-        let scheduler = Scheduler::new(layer, beat, seed);
+        let notes = if matches!(layer.voice.as_str(), "round" | "poly" | "velvet") {
+            Notes::Held(Box::new(Scheduler::new(layer, beat, seed)))
+        } else {
+            Notes::Struck(Strikes::new(layer, beat, seed))
+        };
         let finish_cursor = Cursor::new(layer, beat);
         // The effects stage is given the layer's true total length, never a
         // block length: its ending depends on it.
@@ -253,7 +262,7 @@ impl LayerVoice {
             frames,
             curve,
             cursor,
-            scheduler,
+            notes,
             bed: Bed::new(layer, frames),
             chorus: (layer.voice == "poly").then(|| Box::new([[0.; 2]; 1024])),
             finish_cursor,
@@ -274,7 +283,9 @@ impl LayerVoice {
     }
 
     /// Changes a setting from the next frame on, notes already sounding
-    /// included. A control the score itself moves is left alone. The caller
+    /// included. A control the score itself moves is left alone, and so is one
+    /// the voice does not have: the drums and the classic voices have only the
+    /// tone and the space. The caller
     /// eases: a large step in one call can be heard as a click.
     ///
     /// What is heard after a change is not, sample for sample, the edited score:
@@ -286,6 +297,15 @@ impl LayerVoice {
         if !value.is_finite() {
             return;
         }
+        let Notes::Held(scheduler) = &mut self.notes else {
+            // The other voices have only these two, which no lane can move.
+            match setting {
+                Setting::Tone => self.layer.tone = f64::from(value.clamp(0., 1.)),
+                Setting::Space => self.raise_space(value),
+                _ => {}
+            }
+            return;
+        };
         if let Some(param) = setting.param() {
             // The pitch has no field: a lane that stays put is its setting.
             let fixed = |points: usize| param == Param::PitchSemitones && points == 1;
@@ -303,30 +323,35 @@ impl LayerVoice {
                 return;
             }
             if param == Param::LfoDepth && value > 0. {
-                self.scheduler.wake_lfo();
+                scheduler.wake_lfo();
             }
             let spec = param.spec();
             self.cursor
                 .hold(param, value.clamp(spec.min as f32, spec.max as f32));
             return;
         }
-        let (attack, release) = self.scheduler.shaped();
+        let (attack, release) = scheduler.shaped();
         match setting {
-            Setting::AttackMs => self.scheduler.shape(value.clamp(1., 2500.), release),
-            Setting::ReleaseMs => self.scheduler.shape(attack, value.clamp(10., 3000.)),
-            _ => {
-                self.layer.space = f64::from(value.clamp(0., 1.));
-                if self.layer.space > 0. {
-                    self.finish.open_space(self.at > 0);
-                }
-            }
+            Setting::AttackMs => scheduler.shape(value.clamp(1., 2500.), release),
+            Setting::ReleaseMs => scheduler.shape(attack, value.clamp(10., 3000.)),
+            _ => self.raise_space(value),
+        }
+    }
+
+    fn raise_space(&mut self, value: f32) {
+        self.layer.space = f64::from(value.clamp(0., 1.));
+        if self.layer.space > 0. {
+            self.finish.open_space(self.at > 0);
         }
     }
 
     /// Where the filter stood in the last frame produced; `None` while no note
-    /// sounds. Allocates nothing and changes nothing.
+    /// sounds, and for a voice without one. Allocates nothing and changes nothing.
     pub fn filter(&self) -> Option<Filter> {
-        let (hz, lfo_octaves) = self.scheduler.filter()?;
+        let Notes::Held(scheduler) = &self.notes else {
+            return None;
+        };
+        let (hz, lfo_octaves) = scheduler.filter()?;
         Some(Filter { hz, lfo_octaves })
     }
 
@@ -348,8 +373,11 @@ impl LayerVoice {
             // The renderer starts from a zeroed layer buffer and adds into it.
             *frame = [0.; 2];
             self.cursor.advance();
-            self.scheduler
-                .tick(frame, now, self.curve[now], &self.layer, &self.cursor, 0.);
+            let cc = self.curve[now];
+            match &mut self.notes {
+                Notes::Held(s) => s.tick(frame, now, cc, &self.layer, &self.cursor, 0.),
+                Notes::Struck(s) => s.tick(frame, now, cc, &self.layer, &self.cursor),
+            }
             if let Some(bed) = &mut self.bed {
                 bed.tick(frame, now, &self.cursor);
             }
