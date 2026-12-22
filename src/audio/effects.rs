@@ -167,6 +167,7 @@ pub(super) struct Finish {
     sends: returns::Sends,
     eq: Option<inserts::Bell>,
     comp: Option<inserts::Compressor>,
+    crush: Option<inserts::Crush>,
     space: Option<Space>,
     static_pan: Stereo,
     dc: Stereo,
@@ -179,9 +180,10 @@ impl Finish {
     pub(super) fn new(layer: &Layer, beat: f64, controls: &Cursor, len: usize) -> Self {
         Self {
             len,
-            sends: returns::Sends::new(controls),
+            sends: returns::Sends::new(controls).at_tempo(beat),
             eq: controls.active(EqDb).then(inserts::Bell::default),
             comp: controls.active(CompMix).then(inserts::Compressor::default),
+            crush: controls.active(Crush).then(inserts::Crush::default),
             space: (layer.space != 0.).then(|| Space::new(beat)),
             static_pan: pan_gains(layer.pan),
             dc: [0.; 2],
@@ -213,6 +215,11 @@ impl Finish {
             combined = comp.process(combined, controls);
         }
         combined = inserts::color(combined, controls.get(Color).unwrap_or(0.));
+        if let Some(crush) = &mut self.crush {
+            combined = crush.process(combined, controls.get(Crush).unwrap());
+        }
+        combined = inserts::fold(combined, controls.get(Fold).unwrap_or(0.));
+        combined = inserts::hard_clip(combined, controls.get(HardClip).unwrap_or(0.));
         let width = controls.get(Width).unwrap_or(layer.width as f32);
         let stereo = image(combined, width, self.coefficient, &mut self.low);
         let pan = controls

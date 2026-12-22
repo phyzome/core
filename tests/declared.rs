@@ -339,13 +339,7 @@ fn no_declared_control_is_heard_yet() {
             "points":[{"beat":0,"value":value},{"beat":1,"value":value}]}})
     };
     for layer in VOICES {
-        for param in [
-            "crush",
-            "fold",
-            "hard_clip",
-            "ping_pong",
-            "delay_sync_beats",
-        ] {
+        for param in ["ping_pong", "delay_sync_beats"] {
             ops.push(lane(layer, param, 0.7));
         }
     }

@@ -114,6 +114,7 @@ impl Bed {
         let x = self.source.filtered(
             cursor.get(Param::NoiseLowpassHz).unwrap_or(0.),
             cursor.get(Param::NoiseHighpassHz).unwrap_or(0.),
+            cursor.get(Param::NoiseResonance).unwrap_or(0.),
             cursor.noise_wet(),
         );
         let fade = smooth(i.min(self.end - 1 - i) as f32 / (0.005 * RATE as f32));

@@ -14,6 +14,9 @@ enum Source {
     CutoffCleared,
     /// A write after which `pulse_width` may be asked for and never heard.
     Width,
+    /// A write to either half of the bed's resonance: the amount, or the
+    /// low-pass it peaks at.
+    Bed,
 }
 
 pub(super) struct Target {
@@ -67,6 +70,20 @@ pub(super) fn targets(edit: &Edit) -> Vec<Target> {
             layer: layer.clone(),
             source: Source::Width,
             param: "pulse_width",
+            db: false,
+        });
+    }
+    // Removing the low-pass leaves its resonance idle as well.
+    if let Edit::Lane { layer, .. }
+    | Edit::RemoveLane { layer, .. }
+    | Edit::Gesture { layer, .. }
+    | Edit::RemoveGesture { layer, .. } = edit
+    {
+        all.retain(|t| t.param != "noise_resonance");
+        all.push(Target {
+            layer: layer.clone(),
+            source: Source::Bed,
+            param: "noise_resonance",
             db: false,
         });
     }
@@ -170,12 +187,33 @@ fn idle_width(l: &Layer) -> Option<impl PartialEq + '_> {
     };
     let ways = (
         synth.pulse_width,
-        lane(l, "pulse_width"),
-        link(l, "pulse_width").map(|(g, a)| (&g.points, a)),
+        writer(l, "pulse_width"),
         lfo(synth.lfo_target, synth.lfo_depth, Some("lfo_depth")),
         lfo(synth.lfo2_target, synth.lfo2_depth, None),
     );
-    (ways != (None, None, None, None, None)).then_some((synth.osc_wave, ways))
+    (ways != (None, (None, None), None, None)).then_some((synth.osc_wave, ways))
+}
+
+// What drives a parameter, without a gesture's other links.
+fn writer<'a>(
+    l: &'a Layer,
+    param: &str,
+) -> (
+    Option<&'a super::Lane>,
+    Option<(&'a [crate::control::Point], &'a crate::control::Link)>,
+) {
+    let link = link(l, param).map(|(g, a)| (&g.points[..], a));
+    (lane(l, param), link)
+}
+
+// The highest value a lane or gesture reaches: both stay between their anchors.
+fn peak(l: &Layer, param: &str) -> Option<f64> {
+    if let Some(a) = lane(l, param) {
+        return Some(a.points.iter().map(|p| p.value).fold(0., f64::max));
+    }
+    let (g, a) = link(l, param)?;
+    let values = g.points.iter().map(|p| a.from + (a.to - a.from) * p.value);
+    Some(values.fold(0., f64::max))
 }
 
 impl Target {
@@ -195,6 +233,15 @@ impl Target {
             Source::Width => {
                 let now = idle_width(new);
                 now.is_some() && now != old.and_then(idle_width)
+            }
+            Source::Bed => {
+                peak(new, p).is_some_and(|v| v > 0.)
+                    && peak(new, "noise_lowpass_hz").is_none_or(|v| v == 0.)
+                    && old.is_none_or(|l| {
+                        [p, "noise_lowpass_hz"]
+                            .iter()
+                            .any(|p| writer(l, p) != writer(new, p))
+                    })
             }
             Source::Performance => tracking(new) != 0. && old.map(tracking) != Some(tracking(new)),
             Source::Lane => lane(new, p).is_some_and(|v| Some(v) != old.and_then(|l| lane(l, p))),
@@ -297,16 +344,7 @@ fn short(x: f64) -> f64 {
 // for the whole score.
 fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
     const PARAM: &str = "delay_sync_beats";
-    // Both kinds of writer stay between their anchors.
-    let peak = if let Some(a) = lane(l, PARAM) {
-        a.points.iter().map(|p| p.value).fold(0., f64::max)
-    } else {
-        let (g, a) = link(l, PARAM)?;
-        g.points
-            .iter()
-            .map(|p| a.from + (a.to - a.from) * p.value)
-            .fold(0., f64::max)
-    };
+    let peak = peak(l, PARAM)?;
     let seconds = peak * 60. / project.bpm;
     let mut why = vec![];
     if seconds > 1.5 {
@@ -334,6 +372,9 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
         return Some("a gesture overrides the fixed value; edit or remove the gesture");
     }
     match param {
+        "noise_resonance" => {
+            Some("noise_lowpass_hz is 0 or absent, so there is nothing to resonate")
+        }
         "cutoff_hz" | "resonance" if l.continuous.is_some() && l.notes.is_empty() => {
             Some("the continuous bed has no notes; use noise_lowpass_hz or noise_highpass_hz")
         }
