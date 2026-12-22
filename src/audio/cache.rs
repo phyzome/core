@@ -40,11 +40,8 @@ const TAG: &str = "CACHEDIR.TAG";
 const TAG_TEXT: &str =
     "Signature: 8a477f597d28d172789f06886806bc55\n# PHYZOME stem cache. Safe to delete.\n";
 /// Free space a store must leave on the cache's filesystem, so the cache never
-/// takes room an export needs. The longest score is 120 s plus the 4 s tail,
-/// 5,952,000 frames: 35,712,044 bytes per 24-bit stereo WAV, and an export of
-/// 16 stems plus the mix is 607,104,748 bytes. 1 GiB covers that with room.
+/// takes room an export needs. A larger print raises it (`leave_room`).
 const RESERVE: u64 = 1 << 30;
-const _: () = assert!(RESERVE >= (crate::model::MAX_LAYERS as u64 + 1) * (44 + 6 * 124 * 48_000));
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -844,6 +841,13 @@ impl Stems {
             engine_ms: 0.,
             reserve: RESERVE,
             sources: vec![],
+        }
+    }
+
+    /// Before a print of this many bytes.
+    pub(super) fn leave_room(&mut self, bytes: u64) {
+        if bytes > RESERVE {
+            self.reserve = self.reserve.max(bytes);
         }
     }
 

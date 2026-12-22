@@ -1,7 +1,7 @@
 use crate::model::{Clip, MotionPoint, object, objects, present};
 use serde::{Deserialize, Serialize};
 
-const MAX_CLIPS: usize = 256;
+const MAX_CLIPS: usize = crate::model::MAX_LAYER_CLIPS;
 
 fn curve<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<MotionPoint>>, D::Error> {
     objects(d).map(Some)
@@ -124,7 +124,7 @@ pub(crate) enum ClipEdit {
 
 fn room(len: usize, extra: usize) -> Result<(), String> {
     if extra > MAX_CLIPS.saturating_sub(len) {
-        return Err("A layer can contain at most 256 clips".into());
+        return Err(format!("A layer can contain at most {MAX_CLIPS} clips"));
     }
     Ok(())
 }

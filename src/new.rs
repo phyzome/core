@@ -175,19 +175,22 @@ pub(crate) fn run(file: &Path, input: &str) -> Result<Value, String> {
         .map_err(|e| format!("invalid new request: {e}"))?;
     if let Some(bars) = req.bars
         && (model::BPM[0]..=model::BPM[1]).contains(&req.bpm)
-        && beats > req.bpm * 2.
+        && beats > model::most_beats(req.bpm)
     {
         // The project would refuse the beats; name the field that was given.
         return Err(format!(
-            "invalid new request: bars: {bars} bars of {} beats is {beats} beats, but at {} BPM a score lasts at most {} beats (120 seconds): bars must be in 1..={}",
+            "invalid new request: bars: {bars} bars of {} beats is {beats} beats, but at {} BPM a score lasts at most {} beats ({} seconds): bars must be in 1..={}",
             req.beats_per_bar.unwrap_or(DEFAULT_BEATS_PER_BAR),
             req.bpm,
-            req.bpm * 2.,
-            (req.bpm * 2. / f64::from(req.beats_per_bar.unwrap_or(DEFAULT_BEATS_PER_BAR))).floor()
+            model::most_beats(req.bpm),
+            model::MAX_SCORE_SECONDS,
+            (model::most_beats(req.bpm)
+                / f64::from(req.beats_per_bar.unwrap_or(DEFAULT_BEATS_PER_BAR)))
+            .floor()
         ));
     }
     if req.layers.is_empty() {
-        // A project has 1..=16 layers in every version of the format, so a
+        // A project has at least one layer in every version of the format: a
         // file without one could not be opened, rendered or undone to.
         return Err(format!(
             "invalid new request: layers: expected 1..={} layers, got 0. A project needs at least one layer: \

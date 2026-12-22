@@ -12,7 +12,7 @@ To turn four seconds of source at 220 Hz into three seconds at 330 Hz, leave spe
 
     {"action":"set","index":0,"stretch":0.75,"pitch":7.01955}
 
-The score must be large enough after each edit. If the original does not fit, include those settings when adding the clip. A complete piece is at most two minutes. Check the output length with `phyzome audio probe SOURCE.wav` after delivery. Probe reports levels and attacks, not fundamental frequency.
+The score must be large enough after each edit. If the original does not fit, include those settings when adding the clip. A complete piece is at most six minutes. Check the output length with `phyzome audio probe SOURCE.wav` after delivery. Probe reports levels and attacks, not fundamental frequency.
 
 ## Curves
 

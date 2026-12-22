@@ -764,11 +764,11 @@ fn invalid_split_fields_are_atomic() {
     let original = fs::read(dir.join("p")).unwrap();
     for fields in [
         json!({"split_frames":0}),
-        json!({"split_frames":5760001}),
+        json!({"split_frames":17280001}),
         json!({"tape_offset":0}),
         json!({"split_frames":100,"tape_offset":1,"pitch":2}),
-        json!({"split_frames":100,"tape_offset":5760000}),
-        json!({"split_frames":100,"tape_offset":5759999}),
+        json!({"split_frames":100,"tape_offset":17280000}),
+        json!({"split_frames":100,"tape_offset":17279999}),
         json!({"split_frames":10}),
     ] {
         let mut bad = clip.clone();
@@ -1218,7 +1218,7 @@ fn beat_offset_frames_refusals_leave_the_project_unchanged() {
         (&beat, json!(1.5), false),
         (&beat, json!(null), false),
         (&beat, json!("10"), false),
-        (&beat, json!(5760000), true),
+        (&beat, json!(17280000), true),
         (&beat, json!(u64::MAX), false),
         (&beat, json!(36001), false),
         (&late, json!(12001), false),

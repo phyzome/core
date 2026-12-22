@@ -413,7 +413,7 @@ pub(crate) const MAX_QUERY: usize = 4096;
 pub(crate) const MAX_QUERY_WITH_POINTS: usize = 64 << 10;
 
 /// The longest timed recipe span, in beats: the probe score's length.
-pub(crate) const MAX_BEATS: f64 = 600.;
+pub(crate) const MAX_BEATS: f64 = crate::model::MAX_BEATS;
 
 /// `op N (name): layers[0] (LAYER): rest` without the probe's place.
 fn strip_probe(error: &str, layer: &str) -> String {
@@ -621,7 +621,7 @@ impl Recipe {
         // the given lane: it checks the points exactly as a lane is checked
         // (1-1024 finite points in order on distinct frames, values 0-2).
         // Only diff on the actual take can check the real layer.
-        let longest = 2. * bpm;
+        let longest = crate::model::most_beats(bpm);
         let mut lanes = vec![];
         if merge {
             lanes.push(json!({"param": "gain", "points": existing}));
@@ -654,16 +654,17 @@ impl Recipe {
                     d.start, d.end
                 ));
             }
-            // Lane points lie within the score, which lasts at most 120 s.
+            // Lane points lie within the score, which has a longest length.
             let last = d.end + fade_out;
             if last * bpm / 60. > longest {
                 return Err(format!(
                     "the range {}..{} s ends, with its fade, at {last} s (beat {}); at {bpm} BPM a \
-                     score lasts at most 120 s (beat {longest}), and diff checks the points against \
+                     score lasts at most {} s (beat {longest}), and diff checks the points against \
                      the score's own length",
                     d.start,
                     d.end,
-                    last * bpm / 60.
+                    last * bpm / 60.,
+                    crate::model::MAX_SCORE_SECONDS
                 ));
             }
             // A step at frame 0 is the lane's first value: the smoothing
@@ -941,8 +942,8 @@ mod tests {
                 "fade before 0 s",
             ),
             (
-                json!({"ranges":[{"start":100,"end":120}],"values":{"gain":0.2,"fade_out":0.5}}),
-                "ends, with its fade, at 120.5 s (beat 180.75); at 90 BPM a score lasts at most 120 s (beat 180)",
+                json!({"ranges":[{"start":100,"end":360}],"values":{"gain":0.2,"fade_out":0.5}}),
+                "ends, with its fade, at 360.5 s (beat 540.75); at 90 BPM a score lasts at most 360 s (beat 540)",
             ),
             (
                 json!({"points":[{"beat":5,"value":0.2},{"beat":1,"value":0.2}],"values":{}}),

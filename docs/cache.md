@@ -2,7 +2,7 @@
 
 The cache log reports engine identification once in `engine_ms`, outside each layer's `ms`. A hit still includes keying, reading and checking the entry. Use `result` and `verified` to distinguish reuse from verification, not a time threshold.
 
-An outline has at most 124 windows: the score limit is 120 seconds (twice the BPM in beats), plus up to four seconds of tail. Even on a hit, `levels` checks the project's audio assets first.
+An outline has at most 364 windows: the score limit is 360 seconds (six times the BPM in beats), plus up to four seconds of tail. Even on a hit, `levels` checks the project's audio assets first.
 
 `levels FILE` stores compact one-second stereo peaks separately from audio, using a distinct key derived from the same layer and render inputs. The first request synthesizes active layers even if a full stem is cached. A warm outline hit skips both synthesis and scanning. Silent shortcuts need no entry. The same checks, disk budget and eviction apply; `PHYZOME_CACHE_LOG=1` shows `kind: "outline"` per layer on stderr. In normal mode `synthesized` lists the misses; verify mode also regenerates hits. The measurement excludes ducking and common trim so changing one gain does not change another layer's outline. Changing print length, tempo, seed or engine can invalidate all layers.
 
@@ -42,7 +42,7 @@ A cache directory holds files that decide what you hear, so it must be private a
 
 ### Free space
 
-Before each entry is written, the cache's filesystem must have room for the entry plus a reserve of **1 GiB** (1,073,741,824 bytes), so the cache never takes the space an export needs. The longest possible score is 120 s plus the 4 s tail, 5,952,000 frames. One 24-bit stereo WAV of that length is 35,712,044 bytes, and an export of 16 stems and the mix is 607,104,748 bytes. The reserve covers that with about 466 MB to spare. If free space cannot be read, nothing is stored.
+Before each entry is written, the cache's filesystem must have room for the entry plus a reserve of **1 GiB** (1,073,741,824 bytes), so the cache never takes the space an export needs. A print larger than that, up to the limit of 3 GiB, raises the reserve to its own size: one 24-bit stereo WAV takes 288,000 bytes a second, and a print has one per layer plus the mix. If free space cannot be read, nothing is stored.
 
 ## Seeing what happened
 

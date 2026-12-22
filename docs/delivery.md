@@ -19,7 +19,7 @@ The [30-second recipe in COMMANDS.md](../COMMANDS.md#deliver-30-seconds-that-hit
 
 | Field | Meaning | Default | Used by |
 | --- | --- | --- | --- |
-| `seconds` | Target length, above 0 and at most 300 | required | all three |
+| `seconds` | Target length, above 0 and at most 600 | required | all three |
 | `markers` | Up to 256 `{"id", "at", "land"?}`; `at` in seconds, `0 <= at <= seconds`; ids are 1–64 letters, digits, `_`, `.` or `-`, each used once | `[]` | all three (`deliver` checks and reports them, but never refuses for them) |
 | `tolerance_ms` | How far a marker may be from where it lands, 0.1–1000 ms | 10 | all three |
 | `subdivision` | Grid lines per beat: 1 beats, 2 halves, 3 thirds, 4 quarters | 1 | all three |
@@ -46,7 +46,7 @@ A calculation, not a composition. For every tempo from `bpm_min` to `bpm_max` in
 
 **Ranking.** Fewest misses, then the smallest worst error, then the smallest total error, then the plainer tempo (whole BPM before halves, tenths and hundredths), then the final barline nearest the target end, then the slower tempo. Only one candidate per distinct grid is listed: the same grid lines for every marker and the same number of bars at another tempo is the same notation, so only its best tempo appears. With the default step of 1 BPM every candidate is a whole tempo; ask for 0.1 or 0.01 when no whole tempo lands everything.
 
-**Bars.** Each candidate has whole bars whose final barline is at or before the target end (at least one bar, and never more than the 120 s a score may last). `ending_seconds` is the time from that barline to the target end: the score's 4 s tail covers it when `print_covers_target` is true, and `deliver` pads with silence otherwise. A marker on or after the final barline, in the tail or the padding, is a miss: `{"seconds":300,"markers":[{"id":"late","at":250}]}` gives `in_score:false`, `in_print:false` and a `reason` for every tempo, since no score lasts more than 120 s. So is a marker at the very end of the file: at best it is on the final barline.
+**Bars.** Each candidate has whole bars whose final barline is at or before the target end (at least one bar, and never more than the 360 s a score may last). `ending_seconds` is the time from that barline to the target end: the score's 4 s tail covers it when `print_covers_target` is true, and `deliver` pads with silence otherwise. A marker on or after the final barline, in the tail or the padding, is a miss: `{"seconds":300,"markers":[{"id":"late","at":250}]}` gives `in_score:false`, `in_print:false` and a `reason` for every tempo, since no score lasts more than 120 s. So is a marker at the very end of the file: at best it is on the final barline.
 
 ```json
 {"ok":true,"command":"fit","seconds":30.0,"frames":1440000,"tolerance_ms":10.0,"subdivision":2,"beats_per_bar":4,

@@ -630,7 +630,7 @@ not a guarantee that it will be audible in the current patch.
   have `scope:"score"` and `voices:[]`: the `tempo` op replaces the base
   `bpm` and entire `tempo_map`, not a layer. Beat positions strictly increase,
   a point at zero must match base `bpm`, and a `ramp` needs a successor. A tempo map
-  must keep total score duration within 120 seconds.
+  must keep total score duration within 360 seconds.
 - Check `phyzome schema edit` for request shapes and additional constraints.
   Wrong types, unknown targets, unsupported settings, duplicate writers and
   out-of-range values fail without committing the batch. `undo FILE` reverses
@@ -778,7 +778,7 @@ The remaining ops follow the same batch, guard and undo rules. `phyzome schema e
 
 ### Project and MIDI limits
 
-Version `1` JSON has `title` (1–256 UTF-8 bytes, no control characters), `bpm` (30–300), `beats` (at least one tick, up to 120 seconds before the tail), unsigned 64-bit `seed` and `layers` (1–16). Layer fields are `id`, `voice`, `gain`, `pan`, `tone`, `space`, `mute`, `notes`, `automation` and optionally `width`, `bass_mono_hz`, `lanes`, `gestures` and `performance`. Patches use `synth` for `poly`, `round` or `velvet`, or `drum` for `thump`, `rim` or `tick`. IDs match `[a-z][a-z0-9_]{0,31}` and must be unique. Preserve large seeds with a lossless JSON reader. Unknown fields are rejected. Omit unused options, never write `null`. Empty or all-default performance settings normalize to absence: even Rust `Some(Performance::default())` is omitted from JSON and MIDI and reloads as `None`.
+Version `1` JSON has `title` (1–256 UTF-8 bytes, no control characters), `bpm` (30–300), `beats` (at least one tick, up to 360 seconds before the tail), unsigned 64-bit `seed` and `layers` (1–32). Layer fields are `id`, `voice`, `gain`, `pan`, `tone`, `space`, `mute`, `notes`, `automation` and optionally `width`, `bass_mono_hz`, `lanes`, `gestures` and `performance`. Patches use `synth` for `poly`, `round` or `velvet`, or `drum` for `thump`, `rim` or `tick`. IDs match `[a-z][a-z0-9_]{0,31}` and must be unique. Preserve large seeds with a lossless JSON reader. Unknown fields are rejected. Omit unused options, never write `null`. Empty or all-default performance settings normalize to absence: even Rust `Some(Performance::default())` is omitted from JSON and MIDI and reloads as `None`.
 
 Limits: 4 MiB/project, 128 KiB/edit argument (the OS may impose less), 8,192 notes, 8,192 CC1 points and a separate 8,192 native points (1–1,024 per lane or gesture, increasing on distinct 48 kHz frames). Summed note gates must fit 1,800 seconds **both before and after MIDI quantization**. Note endpoints round to the nearest tick, half ticks upward. If rounding would exceed the budget, shorten one or more notes before exporting.
 

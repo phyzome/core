@@ -922,7 +922,7 @@ pub(crate) fn catalog() -> Value {
     json!({
         "usage": "deliver FILE OUT.wav JSON",
         "writes": "48 kHz stereo 24-bit WAV, round(seconds × 48000) frames from the print, plus a hidden receipt. Replaces verified unchanged delivery; other regular files require overwrite:true",
-        "request": "fit FILE JSON fields: seconds (at most 300), fade_seconds (default 1 or the whole file if shorter; 0 cuts), target_lufs or gain, ceiling_dbfs (default -1 with a target), ceiling_dbtp (default -1 always), limiter (default false); markers are checked but never stop delivery",
+        "request": "fit FILE JSON fields: seconds (at most 600), fade_seconds (default 1 or the whole file if shorter; 0 cuts), target_lufs or gain, ceiling_dbfs (default -1 with a target), ceiling_dbtp (default -1 always), limiter (default false); markers are checked but never stop delivery",
         "ending": "shorter than the print: a linear fade to exactly zero over fade_seconds; equal: the print with its own 250 ms fade; longer: the print, then digital silence. print_tail_audible repeats the print's tail_risk for every ending; it concerns the file only when print_tail_in_file is true (print, padded), since a fade or cut replaces the print's end",
         "gain": "exact positive linear factor or target_lufs measured after the ending (aim 0.05 LU, at most 0.5 LU for gate jumps). Neither means unity. Optional linked limiting before requantization; no dither",
         "refuses": "levels that cannot fit both ceilings; offers a measured retry request when available. Never clips or wraps",

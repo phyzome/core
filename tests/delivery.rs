@@ -435,7 +435,7 @@ fn tempo_map_rejects_bad_points_duration_and_locked_edits_atomically() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let new =
-        json!({"title":"Bounds","bpm":120,"beats":100,"layers":[{"id":"hit","voice":"pluck"}]});
+        json!({"title":"Bounds","bpm":120,"beats":200,"layers":[{"id":"hit","voice":"pluck"}]});
     ok(dir, &["new", "p", &new.to_string()]);
     let reject = |map| {
         let before = fs::read(dir.join("p")).unwrap();
@@ -457,7 +457,7 @@ fn tempo_map_rejects_bad_points_duration_and_locked_edits_atomically() {
         json!([{"beat":0,"bpm":90}]),
         json!([{"beat":0,"bpm":120,"curve":"ramp"},{"beat":0,"bpm":120}]),
         json!([{"beat":1,"bpm":30}]),
-        json!([{"beat":101,"bpm":90}]),
+        json!([{"beat":201,"bpm":90}]),
         json!([{"beat":1,"bpm":301}]),
         json!([{"beat":1,"bpm":120,"curve":"ramp"}]),
         json!([{"beat":1,"bpm":100},{"beat":1,"bpm":120}]),
@@ -949,7 +949,7 @@ fn refusals_write_nothing() {
         ("a.wav", r#"{"seconds":-1}"#, "above 0"),
         ("a.wav", r#"{"seconds":1e999}"#, "invalid deliver request"),
         ("a.wav", r#"{"seconds":NaN}"#, "invalid deliver request"),
-        ("a.wav", r#"{"seconds":301}"#, "at most 300"),
+        ("a.wav", r#"{"seconds":601}"#, "at most 600"),
         ("a.wav", r#"{"seconds":1e-9}"#, "shorter than one frame"),
         (
             "a.wav",

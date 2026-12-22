@@ -140,7 +140,7 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
             "constraint":"strictly increasing within the score"}),
         json!({"op":"tempo","id":"bpm","scope":"score","voices":[],"replaces":"tempo_map",
             "unit":"BPM","scale":"linear","min":model::BPM[0],"max":model::BPM[1],"default":"required",
-            "constraint":"match base bpm at beat zero; score at most 120 seconds"}),
+            "constraint":"match base bpm at beat zero; score at most 360 seconds"}),
         json!({"op":"tempo","id":"curve","scope":"score","voices":[],"replaces":"tempo_map",
             "unit":"curve","scale":"choice","choices":["step","ramp"],"default":"step",
             "constraint":"ramp requires a following point"}),

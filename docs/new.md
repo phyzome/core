@@ -22,7 +22,7 @@ and three edit ops, `add_layer`, `remove_layer` and `length`, so that every step
 | --- | --- | --- |
 | `title` | yes | 1–256 UTF-8 bytes, not only whitespace, no control characters |
 | `bpm` | yes | 30–300; initial constant tempo. Add a [tempo map](delivery.md) with `edit` after creation. |
-| `beats` | one of `beats` or `bars` | the score's length in beats (quarter notes), at most `2 × bpm` (120 seconds). `fit JSON` proposes `bpm` and `score_beats`: pass them straight in |
+| `beats` | one of `beats` or `bars` | the score's length in beats (quarter notes), at most `6 × bpm` (360 seconds). `fit JSON` proposes `bpm` and `score_beats`: pass them straight in |
 | `bars`, `beats_per_bar` | one of `beats` or `bars` | `beats = bars × beats_per_bar`; `beats_per_bar` 1–16, default 4, only with `bars` |
 | `seed` | no | any unsigned 64-bit integer; default **0**. Never random |
 | `layers` | yes | 1–16 starting layers: `id` and `voice` required; `gain`, `pan`, `tone`, `space` optional |
@@ -72,10 +72,10 @@ An omitted `gain`, `tone` or `space` takes the voice's starting value below; `pa
 
 ### At least one layer
 
-A project has 1 to 16 layers in every version of the format, so `new` refuses an empty `layers` list rather than write a file that `render` and `undo` could not open:
+A project needs at least one layer in every version of the format, so `new` refuses an empty `layers` list rather than write a file that `render` and `undo` could not open:
 
 ```
-invalid new request: layers: expected 1..=16 layers, got 0. A project needs at least one layer: start with one (for example {"id":"pad","voice":"pad"}) and add the rest with the add_layer edit
+invalid new request: layers: expected 1..=32 layers, got 0. A project needs at least one layer: start with one (for example {"id":"pad","voice":"pad"}) and add the rest with the add_layer edit
 ```
 
 Start with the first part you know you need. To change your mind about it, `add_layer` the replacement and `remove_layer` the first in one edit.

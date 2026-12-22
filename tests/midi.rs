@@ -159,23 +159,23 @@ fn gate_budget_applies_before_and_after_midi_quantization() {
     let mut project = common::project("ensemble");
     project.layers.truncate(1);
     project.bpm = 120.;
-    project.beats = 240.;
-    project.layers[0].notes = (0..16)
+    project.beats = 720.;
+    project.layers[0].notes = (0..32)
         .map(|key| Note {
             beat: 0.,
             key,
             vel: 80,
-            len: if key < 12 { 224.999 } else { 225.0029 },
+            len: if key < 24 { 674.999 } else { 675.0029 },
         })
         .collect();
-    // Below 3600 beats in JSON, four ticks over the limit on export.
+    // Below 21600 beats in JSON, eight ticks over the limit on export.
     assert!(
         midi::encode(&project)
             .unwrap_err()
             .contains("after MIDI quantization")
     );
     for n in &mut project.layers[0].notes {
-        n.len = 225.;
+        n.len = 675.;
     }
     assert_eq!(
         midi::decode(&midi::encode(&project).unwrap()).unwrap(),

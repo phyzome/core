@@ -367,6 +367,10 @@ fn print_words(
     }
     let (beat, frames) = grid(project);
     let scheduled = project.scheduled();
+    cache.leave_room(crate::model::print_bytes(
+        project.layers.len(),
+        project.clock().frames(project.beats),
+    ));
     // Keep integer precision even if several hot stems cancel at the end.
     // One audio stem is also the mix. Preserve *all* valid signed PCM24
     // words, including -8388608, but never permit positive 8388608.

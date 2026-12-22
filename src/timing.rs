@@ -14,8 +14,8 @@ pub(crate) use cues::{MAX_REQUEST as MAX_CUES_REQUEST, catalog as cues_catalog, 
 
 pub(crate) const RATE: f64 = 48_000.;
 pub(crate) const MAX_REQUEST: usize = 64 << 10;
-/// The longest delivery: 2.4 times the longest print (120 s score + 4 s tail).
-pub(crate) const MAX_SECONDS: f64 = 300.;
+/// The longest delivery: 1.6 times the longest print (360 s score + 4 s tail).
+pub(crate) const MAX_SECONDS: f64 = 600.;
 pub(crate) const MAX_MARKERS: usize = 256;
 const MAX_ID: usize = 64;
 pub(crate) const MARKER_PATTERN: &str = "^[A-Za-z0-9_.-]{1,64}$";
@@ -487,11 +487,11 @@ impl<'a> Grid<'a> {
     }
 
     /// Whole bars whose last barline is at or before `target` frames, at least
-    /// one, and within the longest score PHYZOME accepts (`2 × bpm` beats).
+    /// one, and within the longest score PHYZOME accepts (`6 × bpm` beats).
     fn bars(&self, target: usize) -> u64 {
         let per = f64::from(self.beats_per_bar);
         let barline = |n: u64| frame(n as f64 * per, self.fpb);
-        let limit = (2. * self.bpm / per).floor() as u64;
+        let limit = (crate::model::most_beats(self.bpm) / per).floor() as u64;
         let mut n = (target as f64 / (per * self.fpb)).floor() as u64;
         while n > 0 && barline(n) > target {
             n -= 1;
@@ -838,8 +838,8 @@ mod tests {
         assert_eq!(g.bars(1_440_000), 15); // 30 s exactly
         assert_eq!(g.bars(1_439_999), 14);
         assert_eq!(g.bars(1), 1); // never zero bars
-        // Never more than the 120 s a score may last.
-        assert_eq!(g.bars(300 * 48_000), 60);
+        // Never more than the 360 s a score may last.
+        assert_eq!(g.bars(600 * 48_000), 180);
         let g = Grid::new(113.7, 1, 3);
         let n = g.bars(1_440_000);
         assert!(frame(n as f64 * 3., g.fpb) <= 1_440_000);
@@ -852,7 +852,7 @@ mod tests {
             (r#"{}"#, Use::Fit, "missing field `seconds`"),
             (r#"{"seconds":0}"#, Use::Fit, "above 0"),
             (r#"{"seconds":-1}"#, Use::Deliver, "above 0"),
-            (r#"{"seconds":300.1}"#, Use::Deliver, "at most 300"),
+            (r#"{"seconds":600.1}"#, Use::Deliver, "at most 600"),
             (
                 r#"{"seconds":1e-6}"#,
                 Use::Deliver,
@@ -1153,8 +1153,8 @@ mod tests {
 
     #[test]
     fn a_marker_no_note_can_reach_is_a_miss() {
-        // The longest score is 120 s; 250 s is in padded silence.
-        let r = fit_json(json!({"seconds": 300, "markers": [{"id": "late", "at": 250}]}));
+        // The longest score is 360 s; 550 s is in padded silence.
+        let r = fit_json(json!({"seconds": 600, "markers": [{"id": "late", "at": 550}]}));
         assert_eq!(r["all_land"], false);
         for c in r["candidates"].as_array().unwrap() {
             assert_eq!(c["misses"], json!(["late"]));

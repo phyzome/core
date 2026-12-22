@@ -253,8 +253,8 @@ fn new_refuses_without_writing() {
             "goes with bars",
         ),
         (
-            json!({"title": "t", "bpm": 90, "bars": 46, "layers": [{"id": "a", "voice": "pad"}]}),
-            "bars: 46 bars of 4 beats is 184 beats",
+            json!({"title": "t", "bpm": 90, "bars": 136, "layers": [{"id": "a", "voice": "pad"}]}),
+            "bars: 136 bars of 4 beats is 544 beats",
         ),
         (
             json!({"title": "t", "bpm": 90, "beats": 8, "layers": [{"id": "a", "voice": "flute"}]}),
@@ -325,7 +325,7 @@ fn layers_and_length_change_by_command_and_undo_to_new() {
     assert_eq!(p["layers"][0]["id"], "keys");
     assert_eq!(p["layers"][0]["pan"], 0.2);
     assert!(p["layers"][0]["synth"]["thickness"].is_number());
-    // Duplicate ids, a 17th layer, and a length the notes do not fit are refused.
+    // Duplicate ids, a 33rd layer, and a length the notes do not fit are refused.
     assert!(
         err(
             dir,
@@ -337,12 +337,12 @@ fn layers_and_length_change_by_command_and_undo_to_new() {
         )
         .contains("already used by layers[0]")
     );
-    let many: Vec<Value> = (0..16)
+    let many: Vec<Value> = (0..32)
         .map(|i| json!({"op":"add_layer","id":format!("l{i}"),"voice":"tick"}))
         .collect();
     assert!(
         err(dir, &["edit", "s.json", &json!(many).to_string()])
-            .contains("op 15 (add_layer): expected 1..=16 layers")
+            .contains("op 31 (add_layer): expected 1..=32 layers")
     );
     ok(
         dir,
@@ -359,9 +359,9 @@ fn layers_and_length_change_by_command_and_undo_to_new() {
         ),
         "{e}"
     );
-    let e = err(dir, &["edit", "s.json", r#"{"op":"length","beats":241}"#]);
+    let e = err(dir, &["edit", "s.json", r#"{"op":"length","beats":721}"#]);
     assert!(
-        e.contains("beats must be in 0.0020833333333333333..=240"),
+        e.contains("beats must be in 0.0020833333333333333..=720"),
         "{e}"
     );
     ok(dir, &["edit", "s.json", r#"{"op":"length","beats":32}"#]);
@@ -418,7 +418,7 @@ fn schema_lists_every_input_and_names_the_two_versions() {
             "fit_file", "deliver", "cues", "take_mix", "snap"
         ]
     );
-    assert_eq!(all["limits"]["layers"], 16);
+    assert_eq!(all["limits"]["layers"], 32);
     assert!(all["notes"].as_array().unwrap().len() > 5);
     let one = ok(dir, &["schema", "edit"]);
     assert_eq!(one["schema"], all["inputs"]["edit"]["schema"]);
@@ -765,11 +765,11 @@ fn a_recipe_refusal_names_the_value() {
         dir,
         &[
             "recipes",
-            r#"{"id":"phrase_arp","layer":"a","start":0,"end":600.5}"#,
+            r#"{"id":"phrase_arp","layer":"a","start":0,"end":1800.5}"#,
         ],
     );
     assert!(
-        e.contains("end <= 600 beats, got start 0, end 600.5"),
+        e.contains("end <= 1800 beats, got start 0, end 1800.5"),
         "{e}"
     );
     let e = err(

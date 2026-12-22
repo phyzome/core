@@ -188,8 +188,8 @@ impl Request {
                         .sum::<f64>()
             })
             .sum();
-        if work > 2400. {
-            return Err("preview preparation exceeds 2400 estimated voice-seconds".into());
+        if work > 14400. {
+            return Err("preview preparation exceeds 14400 estimated voice-seconds".into());
         }
         if layer.voice == "audio" {
             if !layer.clips.iter().any(|c| {
