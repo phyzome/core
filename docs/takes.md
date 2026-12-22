@@ -81,7 +81,7 @@ Keep `.active-v1` in the takes directory (up to 8192 bytes, `phyzome_active_v1` 
 {"base":"a","layers":{"pad":"b"}}
 ```
 
-reads "everything from take `a`, except the pad from take `b`". `base` is a take or `@current` (the default). `layers` maps layer ids to the take (or `@current`) each comes from; it needs 1 to 16 entries, each id once.
+reads "everything from take `a`, except the pad from take `b`". `base` is a take or `@current` (the default). `layers` maps layer ids to the take (or `@current`) each comes from; it needs 1 to 32 entries, each id once.
 
 - A named layer replaces the **whole** layer of the same id in the base: notes, patch, mix settings, lanes, gestures and performance. The id must exist in both. Layer order is the base's.
 - Tempo, length and seed belong to the project, not to a layer, and every layer's sound depends on all three. A source whose `bpm`, `tempo_map`, `beats` or `seed` differ from the base is refused, naming them (`cannot take bass from fast: its bpm differs from the base a (bpm 96 against bpm 80)`), rather than producing a layer that no longer sounds as it did in that take.

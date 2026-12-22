@@ -234,13 +234,23 @@ fn ducked(
         cache.layer_audio(layer, frames, beat, project.seed, pass)?
     };
     if let Some(d) = &layer.duck {
-        let key = project
-            .layers
-            .iter()
-            .find(|l| l.id == d.layer)
-            .ok_or_else(|| io::Error::other("unknown duck layer"))?;
-        let (side, _) = layer_audio(key, frames, beat, project.seed);
-        duck(&mut bed.0, &side, d);
+        let mut keys = Vec::new();
+        for id in d.triggers() {
+            let key = project.layers.iter().find(|l| l.id == *id);
+            keys.push(key.ok_or_else(|| io::Error::other("unknown duck layer"))?);
+        }
+        if let Some(ms) = d.length_ms {
+            duck_for(&mut bed.0, &strikes(&keys, beat), ms, d);
+        } else {
+            let (mut side, _) = layer_audio(keys[0], frames, beat, project.seed);
+            for key in &keys[1..] {
+                let (more, _) = layer_audio(key, frames, beat, project.seed);
+                for (a, b) in side.iter_mut().zip(more) {
+                    *a = [a[0].abs().max(b[0].abs()), a[1].abs().max(b[1].abs())];
+                }
+            }
+            duck(&mut bed.0, &side, d);
+        }
     }
     Ok(bed)
 }
@@ -592,6 +602,64 @@ fn each_layer(
     Ok(())
 }
 
+/// The frames at which the notes and clips of these layers start, in order. A
+/// layer that is muted itself, or at no gain, triggers nothing.
+fn strikes(keys: &[&Layer], beat: f64) -> Vec<usize> {
+    let mut at: Vec<usize> = keys
+        .iter()
+        .filter(|key| !silent(key, beat))
+        .flat_map(|key| {
+            let notes = key.notes.iter().map(|n| (n.beat * beat).round() as usize);
+            notes.chain(key.clips.iter().map(|c| c.bounds(beat).0))
+        })
+        .collect();
+    at.sort_unstable();
+    at.dedup();
+    at
+}
+
+/// As `duck`, held down for `ms` from each strike however long it sounds. The
+/// strikes are known, so the way down starts early and is there in time, and
+/// three equal stages leave it no corner: a corner ticks on a low tone.
+fn duck_for(bed: &mut [Stereo], strikes: &[usize], ms: f64, d: &crate::model::Duck) {
+    const EARLIEST_MS: f64 = 20.;
+    let coefficient = |ms: f64| 1. - (-3. / (48. * ms)).exp();
+    let attack = coefficient(d.attack_ms);
+    let release = coefficient(d.release_ms);
+    let floor = 10f64.powf(-d.drop_db / 20.);
+    // Twice the attack is nearly all of the way down.
+    let early = ((2. * d.attack_ms).min(EARLIEST_MS) * 48.).round() as usize;
+    let length = (ms * 48.).round() as usize;
+    let mut next = strikes.iter().copied().peekable();
+    let mut stages = [1.; 3];
+    let mut until = 0;
+    // `i` counts from `early` frames before the score, for a strike at its start.
+    let mut gain = |i: usize| {
+        while let Some(at) = next.next_if(|&at| at <= i) {
+            until = at + early + length;
+        }
+        let (mut toward, rate) = if i < until {
+            (floor, attack)
+        } else {
+            (1., release)
+        };
+        for stage in &mut stages {
+            *stage += rate * (toward - *stage);
+            toward = *stage;
+        }
+        toward as f32
+    };
+    (0..early).for_each(|i| {
+        gain(i);
+    });
+    for (i, frame) in bed.iter_mut().enumerate() {
+        let gain = gain(i + early);
+        for x in frame {
+            *x *= gain;
+        }
+    }
+}
+
 fn duck(bed: &mut [Stereo], side: &[Stereo], d: &crate::model::Duck) {
     let coefficient = |ms: f64| 1. - (-1. / (48. * ms)).exp();
     let attack = coefficient(d.attack_ms);
@@ -629,6 +697,8 @@ fn duck_reaches_requested_level_and_recovers() {
             drop_db: 12.,
             attack_ms: 5.,
             release_ms: 20.,
+            also: vec![],
+            length_ms: None,
         },
     );
     let db = |i: usize| 20. * (bed[i][0] / 0.25).log10();

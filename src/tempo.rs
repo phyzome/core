@@ -1,9 +1,12 @@
 //! Score time. Integrate without rounding at markers; quantize only endpoints.
-use crate::model::{BPM, PPQ, Project, range, tick};
+use crate::control::{self, Lane, Param, Point};
+use crate::model::{BPM, Layer, PPQ, Project, range, tick};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 const MINUTE: f64 = 60. * 48_000.;
+/// Frames in the fastest turn of an LFO: thirty a second.
+const SHORTEST: f64 = 1600.;
 pub(crate) const MAX_POINTS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -47,6 +50,8 @@ impl Project {
         score.tempo_map.clear();
         score.beats = at(self.beats);
         for layer in &mut score.layers {
+            // Before the points move: this one reads them in written beats.
+            let synced = clock.synced_lfo(layer, self.beats);
             for n in &mut layer.notes {
                 let end = at(n.beat + n.len);
                 n.beat = at(n.beat);
@@ -65,6 +70,13 @@ impl Project {
             }
             for c in &mut layer.clips {
                 c.beat = c.beat.map(at);
+            }
+            if let Some(lane) = synced {
+                for gesture in &mut layer.gestures {
+                    gesture.links.retain(|l| l.param != Param::LfoSyncBeats);
+                }
+                layer.lanes.retain(|l| l.param != Param::LfoSyncBeats);
+                layer.lanes.push(lane);
             }
         }
         Cow::Owned(score)
@@ -103,6 +115,57 @@ impl<'a> Clock<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A layer's `lfo_sync_beats` on the uniform time axis. A cycle keeps its
+    /// length in written beats, so over each slice it is as many frames longer
+    /// or shorter as the slice is: exact at every edge, however long the song.
+    /// Where the length slopes, a slice gets the one that turns as often.
+    fn synced_lfo(self, layer: &Layer, beats: f64) -> Option<Lane> {
+        let mut value = control::follow(layer, Param::LfoSyncBeats)?;
+        let mut edges: Vec<f64> = (0..=(beats * 8.) as usize).map(|i| i as f64 / 8.).collect();
+        edges.extend(self.points.iter().map(|p| p.beat));
+        let lane = layer.lanes.iter().find(|l| l.param == Param::LfoSyncBeats);
+        let gesture = layer
+            .gestures
+            .iter()
+            .find(|g| g.links.iter().any(|l| l.param == Param::LfoSyncBeats));
+        edges.extend(lane.into_iter().flat_map(|l| &l.points).map(|p| p.beat));
+        edges.extend(gesture.into_iter().flat_map(|g| &g.points).map(|p| p.beat));
+        edges.push(beats);
+        edges.retain(|&b| b <= beats);
+        edges.sort_by(f64::total_cmp);
+        edges.dedup();
+        let unit = MINUTE / self.bpm;
+        let points = edges
+            .windows(2)
+            .filter_map(|edge| {
+                let [from, to] = [edge[0], edge[1]].map(|b| self.frame(b) as f64);
+                let length = edge[1] - edge[0];
+                let stretch = (to - from) / (unit * length);
+                let inside: [f64; 16] =
+                    std::array::from_fn(|i| value(edge[0] + length * (i as f64 + 0.5) / 16.));
+                let steady = inside.iter().all(|&v| v == inside[0]);
+                let turn = if steady || inside.contains(&0.) {
+                    inside[8]
+                } else {
+                    // No shorter than the turns the LFO itself is held to.
+                    let least = SHORTEST / (unit * stretch);
+                    16. / inside.iter().map(|v| 1. / v.max(least)).sum::<f64>()
+                };
+                (to > from).then(|| Point {
+                    beat: from / unit,
+                    value: turn * stretch,
+                    curve: control::Curve::Hold,
+                    c1: None,
+                    c2: None,
+                })
+            })
+            .collect();
+        Some(Lane {
+            param: Param::LfoSyncBeats,
+            points,
+        })
     }
 
     pub(crate) fn variable(self) -> bool {

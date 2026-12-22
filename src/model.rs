@@ -24,7 +24,7 @@ pub(crate) const LAYER_LIMITS: &Limits = &[
 /// `bass_mono_hz` is 0 (off) or in this range.
 pub(crate) const BASS_MONO_HZ: [f64; 2] = [40., 300.];
 pub(crate) const SYNTH_LIMITS: &Limits = &[
-    ("lfo_hz", 0.01, 12.),
+    ("lfo_hz", 0.01, 30.),
     ("lfo_depth", 0., 1.),
     ("detune_cents", 0., 30.),
     ("drive", 0., 1.),
@@ -35,7 +35,7 @@ pub(crate) const SYNTH_LIMITS: &Limits = &[
     ("cutoff_hz", 35., 16000.),
     ("resonance", 0., 1.),
     ("pulse_width", 0.05, 0.95),
-    ("lfo2_hz", 0.01, 12.),
+    ("lfo2_hz", 0.01, 30.),
     ("lfo2_depth", 0., 1.),
 ];
 pub(crate) const VOICE_PROCESSING_LIMITS: &Limits =
@@ -44,7 +44,10 @@ pub(crate) const DUCK_LIMITS: &Limits = &[
     ("drop_db", 0., 60.),
     ("attack_ms", 0.1, 5000.),
     ("release_ms", 0.1, 10000.),
+    ("length_ms", 1., 5000.),
 ];
+/// Triggers of a duck besides its first.
+pub(crate) const MAX_ALSO: usize = 7;
 pub(crate) const MAX_RESONATORS: usize = 8;
 /// The MIDI key at which a custom bank sounds as written.
 pub(crate) const RESONATOR_KEY: [f64; 2] = [0., 127.];
@@ -307,6 +310,24 @@ pub struct Duck {
     pub drop_db: f64,
     pub attack_ms: f64,
     pub release_ms: f64,
+    /// More layers that trigger it, besides `layer`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
+    /// How long each note or clip of a trigger holds the layer down. Without
+    /// it the trigger's own sound decides.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub length_ms: Option<f64>,
+}
+
+impl Duck {
+    /// The layers it listens to.
+    pub(crate) fn triggers(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.layer).chain(&self.also)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1083,6 +1104,23 @@ impl Project {
                 within(DUCK_LIMITS, &prefix, "drop_db", d.drop_db)?;
                 within(DUCK_LIMITS, &prefix, "attack_ms", d.attack_ms)?;
                 within(DUCK_LIMITS, &prefix, "release_ms", d.release_ms)?;
+                if let Some(ms) = d.length_ms {
+                    within(DUCK_LIMITS, &prefix, "length_ms", ms)?;
+                }
+                if d.also.len() > MAX_ALSO {
+                    return Err(format!(
+                        "{here}: duck.also: at most {MAX_ALSO} more layers, got {}",
+                        d.also.len()
+                    ));
+                }
+                for (j, id) in d.also.iter().enumerate() {
+                    if !valid_id(id) {
+                        return Err(format!("{here}: duck.also[{j}]: {}", id_rule("layer", id)));
+                    }
+                    if d.triggers().take(j + 1).any(|other| other == id) {
+                        return Err(format!("{here}: duck.also[{j}]: {id} is named twice"));
+                    }
+                }
             }
             if l.voice == "audio" {
                 if !l.notes.is_empty()
@@ -1142,6 +1180,18 @@ impl Project {
                 return Err(format!("layers[{i}]: duck.layer must name another layer"));
             }
             let group = |id: &str| self.layers.iter().any(|o| o.id == id && o.voice == "group");
+            for (j, id) in l.duck.iter().flat_map(|d| &d.also).enumerate() {
+                if *id == l.id || !self.layers.iter().any(|other| other.id == *id) {
+                    return Err(format!(
+                        "layers[{i}]: duck.also[{j}] must name another layer"
+                    ));
+                }
+                if group(id) {
+                    return Err(format!(
+                        "layers[{i}]: duck.also[{j}] cannot be a group; name one of the layers in {id}"
+                    ));
+                }
+            }
             if let Some(d) = &l.duck
                 && group(&d.layer)
             {

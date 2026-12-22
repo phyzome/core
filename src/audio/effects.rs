@@ -186,6 +186,7 @@ pub(super) struct Finish {
     sends: returns::Sends,
     pass: Option<inserts::Pass>,
     eq: Option<inserts::Bell>,
+    vowel: Option<inserts::Vowel>,
     comp: Option<inserts::Compressor>,
     crush: Option<inserts::Crush>,
     space: Option<Space>,
@@ -209,6 +210,7 @@ impl Finish {
                 .any(|p| controls.get(p).is_some())
                 .then(inserts::Pass::default),
             eq: controls.active(EqDb).then(inserts::Bell::default),
+            vowel: controls.active(VowelMix).then(inserts::Vowel::default),
             comp: controls.active(CompMix).then(inserts::Compressor::default),
             crush: controls.active(Crush).then(inserts::Crush::default),
             space: (layer.space != 0.).then(|| Space::new(beat)),
@@ -265,6 +267,13 @@ impl Finish {
                 controls.get(EqDb).unwrap(),
                 controls.get(EqHz).unwrap_or(1500.),
                 controls.get(EqQ).unwrap_or(0.8),
+            );
+        }
+        if let Some(vowel) = &mut self.vowel {
+            combined = vowel.process(
+                combined,
+                controls.get(VowelSound).unwrap_or(0.),
+                controls.get(VowelMix).unwrap(),
             );
         }
         if let Some(comp) = &mut self.comp {

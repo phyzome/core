@@ -535,10 +535,10 @@ fn defs() -> Map<String, Value> {
                 &format!(
                     "anything but the default only on {}{}",
                     names.join(", "),
-                    if name == "glide_ms" {
-                        "; nonzero only with legato"
-                    } else {
-                        ""
+                    match name.as_str() {
+                        "glide_ms" => "; nonzero only with legato",
+                        "lfo_start" => "; nonzero only with lfo_restart",
+                        _ => "",
                     }
                 ),
             )
@@ -574,6 +574,14 @@ fn defs() -> Map<String, Value> {
                 ("drop_db", limits(model::DUCK_LIMITS, "drop_db")),
                 ("attack_ms", limits(model::DUCK_LIMITS, "attack_ms")),
                 ("release_ms", limits(model::DUCK_LIMITS, "release_ms")),
+                (
+                    "also",
+                    cross(
+                        list(rf("id"), 0, Some(model::MAX_ALSO)),
+                        "different existing layers, none of them a group, this layer or layer",
+                    ),
+                ),
+                ("length_ms", limits(model::DUCK_LIMITS, "length_ms")),
             ],
             &["layer", "drop_db", "attack_ms", "release_ms"],
         ),
@@ -3029,6 +3037,14 @@ const MEANINGS: &[(&str, &str)] = &[
     ("duck.attack_ms", "Ducking attack time in milliseconds."),
     ("duck.release_ms", "Ducking release time in milliseconds."),
     (
+        "duck.also",
+        "More layers that trigger the duck, such as the snare beside the kick.",
+    ),
+    (
+        "duck.length_ms",
+        "Holds the layer down this long from the start of each note or clip of a trigger, in milliseconds. The way down is smooth and starts early, by twice attack_ms and at most 20. Left out, the trigger's sound decides.",
+    ),
+    (
         "duck.settings",
         "Replacement sidechain settings for the target layer.",
     ),
@@ -3347,6 +3363,14 @@ const MEANINGS: &[(&str, &str)] = &[
     (
         "legato",
         "Mono legato: touching or overlapping notes join into one connected line.",
+    ),
+    (
+        "lfo_restart",
+        "Each new note starts the first LFO again. It is one LFO for the layer, so notes still sounding go with it; notes joined by legato do not restart it.",
+    ),
+    (
+        "lfo_start",
+        "With lfo_restart, where in its cycle the LFO begins: 0.75 is the bottom of a sine, 0 the bottom of a triangle.",
     ),
     (
         "glide_ms",

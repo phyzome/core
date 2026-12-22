@@ -31,6 +31,6 @@ phyzome edit song.json '{"op":"set","layer":"drums","values":{"comp_mix":0.6,"co
 ## Limits
 
 - A group cannot be inside another group, and it counts as one layer of the score.
-- A duck listens to a layer, not to a group: to duck a pad under the kit, name the kick.
+- A duck listens to layers, not to a group: to duck a pad under the kit, name the kick, with the snare in `also` (`phyzome guide wobble`).
 - `phyzome audition` takes the group in `solo` or `mute`, not a layer inside it. To hear one drum alone, `mute` the others in the score, or take it out with `clear_group`.
 - `phyzome levels FILE` still lists every layer, and the group with its own peaks.

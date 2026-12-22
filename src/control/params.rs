@@ -77,7 +77,7 @@ params! {
     Drive: "drive", 0., 1., "fraction", "linear", "held", ANALOG, Source("synth.drive");
     DetuneCents: "detune_cents", 0., 30., "cents", "linear", "held", ANALOG, Source("synth.detune_cents");
     LfoDepth: "lfo_depth", 0., 1., "fraction", "linear", "held", ANALOG, Source("synth.lfo_depth");
-    LfoHz: "lfo_hz", 0.01, 12., "Hz", "log", "held", ANALOG, Source("synth.lfo_hz");
+    LfoHz: "lfo_hz", 0.01, 30., "Hz", "log", "held", ANALOG, Source("synth.lfo_hz");
     Thickness: "thickness", 0., 1., "fraction", "linear", "held", VELVET, Source("synth.thickness");
     Pwm: "pwm", 0., 1., "fraction", "linear", "held", VELVET, Source("synth.pwm");
     CutoffHz: "cutoff_hz", 35., 16000., "Hz", "log", "held", ANALOG, Source("synth.cutoff_hz");
@@ -129,6 +129,9 @@ params! {
     Dry: "dry", 0., 1., "fraction", "linear", "mix", ALL, Fixed(1.);
     DelayLevel: "delay_level", 0., 4., "factor", "linear", "mix", ALL, Fixed(1.);
     RoomLevel: "room_level", 0., 4., "factor", "linear", "mix", ALL, Fixed(1.);
+    LfoSyncBeats: "lfo_sync_beats", 0., 64., "beats", "linear", "held", ANALOG, Fixed(0.);
+    VowelSound: "vowel_sound", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
+    VowelMix: "vowel_mix", 0., 1., "fraction", "linear", "mix", ALL, Fixed(0.);
 }
 
 impl Param {
@@ -151,6 +154,9 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
         json!({"op":"duck","id":"layer","unit":"layer_id","scale":"reference",
             "default":"required","voices":ALL,"replaces":"duck","field":"settings.layer",
             "reference":"a different existing layer, sampled pre-duck"}),
+        json!({"op":"duck","id":"also","unit":"layer_id","scale":"reference",
+            "default":"none","voices":ALL,"replaces":"duck","field":"settings.also","max_items":model::MAX_ALSO,
+            "reference":"more different existing layers"}),
         json!({"op":"tempo","id":"beat","scope":"score","voices":[],"replaces":"tempo_map",
             "unit":"beats","scale":"linear","min":0,"max":model::MAX_BEATS,"default":"required",
             "constraint":"strictly increasing within the score"}),
@@ -180,12 +186,17 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
     for &(id, min, max) in model::DUCK_LIMITS {
         let (unit, scale) = match id {
             "drop_db" => ("dB", "linear"),
-            "attack_ms" | "release_ms" => ("ms", "log"),
+            "attack_ms" | "release_ms" | "length_ms" => ("ms", "log"),
             _ => unreachable!(),
+        };
+        let default = if id == "length_ms" {
+            "auto"
+        } else {
+            "required"
         };
         rows.push(
             json!({"op":"duck","id":id,"unit":unit,"scale":scale,"min":min,"max":max,
-            "default":"required","voices":ALL,"replaces":"duck"}),
+            "default":default,"voices":ALL,"replaces":"duck"}),
         );
     }
     for id in ["fade_in", "fade_out"] {
@@ -308,6 +319,9 @@ fn controls(patches: &Value, performance: &Value, fixed: &Value, defaults: &Valu
         }
         if name == "glide_ms" {
             row["requires_nonzero"] = json!({"legato":true});
+        }
+        if name == "lfo_start" {
+            row["requires_nonzero"] = json!({"lfo_restart":true});
         }
         rows.push(row);
     }

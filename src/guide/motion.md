@@ -34,7 +34,7 @@ The recipes `tone_answer` and `echo_answer` write one that eases, holds and retu
 
 ## The LFO
 
-On the synths, `lfo_hz` and `lfo_depth` cycle the filter, pitch, level, pan or pulse width, on a clock of seconds from the start of the piece: all notes of the layer move together, and a tempo change leaves the cycle alone. The `poly` layers of finished pieces made with PHYZOME used `poly: lfo_hz 0.1–0.34`, slow filter cycles. The second LFO, `lfo2_hz`, is fixed: no lane moves it (`phyzome guide modulation`).
+On the synths, `lfo_hz` and `lfo_depth` cycle the filter, pitch, level, pan or pulse width, on a clock of seconds from the start: all notes of the layer move together, whatever the tempo; for beats see `phyzome guide wobble`. The `poly` layers of finished pieces made with PHYZOME used `poly: lfo_hz 0.1–0.34`, slow filter cycles. The second LFO, `lfo2_hz`, is fixed: no lane moves it (`phyzome guide modulation`).
 
 ## `performance`: how notes connect and settle
 

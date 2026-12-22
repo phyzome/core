@@ -33,6 +33,54 @@ impl Clock {
         };
         self.phase = phase;
     }
+
+    /// Begins a new cycle here. `Slip` rounds the jump, so none is due here.
+    pub(super) fn restart(&mut self, phase: f64) {
+        self.cycle = self.cycle.wrapping_add(1);
+        self.phase = phase;
+        self.since = SLEW;
+    }
+}
+
+/// An LFO that starts again under notes still ringing: they are led from where
+/// it stood to where it begins, in 3 ms.
+#[derive(Clone)]
+pub(super) struct Slip {
+    last: f32,
+    from: Option<f32>,
+    frames: usize,
+}
+
+impl Slip {
+    pub(super) const NONE: Self = Self {
+        last: 0.,
+        from: None,
+        frames: SLEW,
+    };
+
+    /// Once a frame. Without a note `sounding` there is nothing to lead.
+    #[inline(always)]
+    pub(super) fn advance(&mut self, restarted: bool, sounding: bool) {
+        if restarted {
+            self.from = sounding.then_some(self.last);
+            self.frames = 0;
+        } else if self.from.is_some() {
+            self.frames += 1;
+            if self.frames >= SLEW {
+                self.from = None;
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn lead(&mut self, value: f32) -> f32 {
+        let value = match self.from {
+            Some(from) => from + (value - from) * smooth(self.frames as f32 / SLEW as f32),
+            None => value,
+        };
+        self.last = value;
+        value
+    }
 }
 
 // Each LFO of a layer draws its own levels, apart from the notes' draws.

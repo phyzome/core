@@ -18,7 +18,7 @@ All of it is for `poly`, `velvet` and `round`. The LFOs are patch fields: use `s
 
 `sine` and `triangle` are smooth and `square` jumps between two values. `sample_hold` takes a new random level each cycle and `smooth_random` glides between them: slow, it is a drift without a pattern. The random levels are the same in every render.
 
-Rates are in seconds, not beats. For one cycle per beat divide the tempo by sixty: at `bpm 96` that is `lfo_hz 1.6`. A tremolo in eighths:
+For a cycle in beats, begun again by each note, use `lfo_sync_beats` and `lfo_restart` (`phyzome guide wobble`). `lfo_hz` counts in seconds: at `bpm 96` one cycle per beat is `lfo_hz 1.6`. A tremolo in eighths:
 
 `{"op":"set","layer":"pad","values":{"lfo2_target":"level","lfo2_hz":3.2,"lfo2_depth":0.4}}`
 
