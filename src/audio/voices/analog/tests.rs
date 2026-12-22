@@ -3,7 +3,9 @@ use crate::audio::voices;
 use crate::control::{Cursor, Curve, Gesture, Lane, Link, Param, Point};
 use crate::model::Drum;
 
+mod bell;
 mod edge;
+mod envelope;
 mod filter;
 mod lfo;
 mod movement;
