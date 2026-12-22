@@ -337,6 +337,7 @@ pub(crate) enum Edit {
         #[serde(deserialize_with = "object")]
         chop: crate::chop::Chop,
     },
+    Groove(crate::groove::Groove),
     /// A new, empty layer at the end, set up exactly as `new` sets one up.
     AddLayer(crate::new::LayerSpec),
     RemoveLayer {
@@ -380,6 +381,7 @@ impl Edit {
             Self::ResetPreferences {} => "reset_preferences",
             Self::Pattern { .. } => "pattern",
             Self::Chop { .. } => "chop",
+            Self::Groove(_) => "groove",
             Self::AddLayer(_) => "add_layer",
             Self::Clip { .. } => "clip",
             Self::Duck { .. } => "duck",
@@ -1493,6 +1495,7 @@ impl Edit {
             Self::ResetPreferences {} => project.memory.get_or_insert_default().preferences = None,
             Self::Pattern { pattern } => crate::pattern::apply(project, pattern)?,
             Self::Chop { chop } => crate::chop::apply(project, chop)?,
+            Self::Groove(groove) => crate::groove::apply(project, groove)?,
             Self::AddLayer(spec) => {
                 unlocked(project, "add a layer", "requires the same layers")?;
                 if let Some(i) = project.layers.iter().position(|l| l.id == spec.id) {

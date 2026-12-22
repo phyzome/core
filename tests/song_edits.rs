@@ -133,3 +133,194 @@ fn set_keeps_a_send_or_insert_as_a_lane_with_one_point() {
         "{warning}"
     );
 }
+
+fn times(dir: &Path) -> Vec<(f64, f64)> {
+    let notes = line(dir)["notes"].clone();
+    let number = |v: &Value| v.as_f64().unwrap();
+    let notes = notes.as_array().unwrap().iter();
+    notes
+        .map(|n| (number(&n["beat"]), number(&n["beat"]) + number(&n["len"])))
+        .collect()
+}
+
+fn near(got: &[(f64, f64)], want: &[(f64, f64)]) {
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(want) {
+        assert!(
+            (g.0 - w.0).abs() < 1e-5 && (g.1 - w.1).abs() < 1e-5,
+            "{got:?}\n{want:?}"
+        );
+    }
+}
+
+fn groove(fields: Value) -> Value {
+    let mut op = json!({"op":"groove","layer":"line"});
+    for (k, v) in fields.as_object().unwrap() {
+        op[k] = v.clone();
+    }
+    op
+}
+
+#[test]
+fn swing_moves_the_second_of_two_steps() {
+    // Joined eighths, a short offbeat, sixteenths, a triplet, a long offbeat.
+    let tmp = setup(json!([
+        [0, 0.5, 60, 90],
+        [0.5, 0.5, 60, 90],
+        [1.5, 0.2, 62, 90],
+        [2.25, 0.25, 64, 90],
+        [2.75, 0.25, 64, 90],
+        [3.3333, 0.3333, 65, 90],
+        [3.6666, 0.3, 65, 90],
+        [4.5, 2, 67, 90],
+        [8.5, 0.5, 60, 90]
+    ]));
+    let dir = tmp.path();
+    let start = fs::read(dir.join("p")).unwrap();
+    let before = times(dir);
+    edit(dir, groove(json!({"end":8,"swing":0.7})));
+    let mut want = before.clone();
+    want[0] = (0., 0.7);
+    want[1] = (0.7, 1.);
+    want[2] = (1.7, 1.9);
+    want[7] = (4.7, 6.5);
+    near(&times(dir), &want);
+    // Undo gives the notes back, and sixteenths swing with a step of 0.25.
+    cli(dir, &["undo", "p"], true);
+    assert_eq!(fs::read(dir.join("p")).unwrap(), start);
+    edit(dir, groove(json!({"swing":0.6,"step":0.25})));
+    let mut want = before.clone();
+    want[3] = (2.3, 2.5);
+    want[4] = (2.8, 3.);
+    near(&times(dir), &want);
+    let e = refused(dir, groove(json!({"start":0,"end":0.5,"swing":0.6})));
+    assert!(e.contains("no note in [0, 0.5)"), "{e}");
+}
+
+#[test]
+fn late_notes_follow_the_tempo_map_and_stay_in_the_score() {
+    let tmp = setup(json!([
+        [0, 1, 60, 90],
+        [1, 1, 60, 90],
+        [2, 0.5, 60, 90],
+        [8, 1, 62, 90],
+        [15, 1, 62, 90]
+    ]));
+    let dir = tmp.path();
+    edit(
+        dir,
+        json!({"op":"tempo","bpm":120,"tempo_map":[{"beat":4,"bpm":60}]}),
+    );
+    let before = fs::read(dir.join("p")).unwrap();
+    // 20 ms are 0.04 beats at 120 BPM and 0.02 at 60.
+    edit(dir, groove(json!({"late_ms":20})));
+    near(
+        &times(dir),
+        &[
+            (0.04, 1.04),
+            (1.04, 2.04),
+            (2.04, 2.54),
+            (8.02, 9.02),
+            (15.02, 16.),
+        ],
+    );
+    fs::write(dir.join("p"), &before).unwrap();
+    edit(dir, groove(json!({"late_ms":-20,"end":2})));
+    // The first cannot be early; the second still ends where the third starts.
+    near(
+        &times(dir),
+        &[(0., 0.96), (0.96, 2.), (2., 2.5), (8., 9.), (15., 16.)],
+    );
+}
+
+#[test]
+fn a_spread_is_small_seeded_and_never_breaks_a_line() {
+    let rows: Vec<_> = (0..32)
+        .map(|i| json!([i as f64 / 2., 0.5, 60 + i % 2 * 2, 90]))
+        .collect();
+    let tmp = setup(json!(rows));
+    let dir = tmp.path();
+    let legato = json!({"op":"performance","layer":"line","performance":{"legato":true}});
+    edit(dir, legato);
+    let before = fs::read(dir.join("p")).unwrap();
+    let spread = |seed: u64| groove(json!({"spread_ms":12,"seed":seed}));
+    edit(dir, spread(1));
+    let one = times(dir);
+    for (i, w) in one.windows(2).enumerate() {
+        assert!((w[0].1 - w[1].0).abs() < 1e-5, "{i}: {w:?}");
+        assert!((w[1].0 - (i + 1) as f64 / 2.).abs() <= 0.024001, "{w:?}");
+    }
+    let far = one.iter().enumerate();
+    let far = far.map(|(i, n)| (n.0 - i as f64 / 2.) * 500.);
+    let (low, high) = far.fold((0_f64, 0_f64), |(a, b), x| (a.min(x), b.max(x)));
+    assert!(low < -5. && high > 5., "{low} {high}");
+    fs::write(dir.join("p"), &before).unwrap();
+    edit(dir, spread(1));
+    assert_eq!(times(dir), one);
+    fs::write(dir.join("p"), &before).unwrap();
+    edit(dir, spread(2));
+    assert_ne!(times(dir), one);
+    // Another note changes nothing for the rest.
+    fs::write(dir.join("p"), &before).unwrap();
+    edit(
+        dir,
+        json!([{"op":"remove","layer":"line","index":0}, spread(1)]),
+    );
+    near(&times(dir)[..30], &one[1..31]);
+}
+
+#[test]
+fn legato_joins_and_gaps_survive_a_groove() {
+    // Joined, detached by three ticks, overlapped.
+    let tmp = setup(json!([
+        [0, 1, 60, 90],
+        [1, 0.99, 62, 90],
+        [2, 1.01, 64, 90],
+        [3, 1, 65, 90]
+    ]));
+    let dir = tmp.path();
+    let legato = json!({"op":"performance","layer":"line","performance":{"legato":true}});
+    edit(dir, legato);
+    let before = fs::read(dir.join("p")).unwrap();
+    for seed in 0..40 {
+        fs::write(dir.join("p"), &before).unwrap();
+        edit(dir, groove(json!({"spread_ms":30,"seed":seed})));
+        let t = times(dir);
+        let tick = |x: f64| (x * 480.).round() as i64;
+        assert_eq!(tick(t[0].1), tick(t[1].0), "{seed}: {t:?}");
+        assert!(tick(t[1].1) < tick(t[2].0), "{seed}: {t:?}");
+        assert!(tick(t[2].1) >= tick(t[3].0), "{seed}: {t:?}");
+    }
+}
+
+#[test]
+fn groove_refuses_what_it_cannot_do() {
+    let tmp = setup(json!([
+        [0, 0.05, 60, 90],
+        [0.05, 0.05, 60, 90],
+        [15.99, 0.01, 60, 90]
+    ]));
+    let dir = tmp.path();
+    for (fields, why) in [
+        (json!({}), "at least one of swing"),
+        (json!({"swing":0.5}), "at least one of swing"),
+        (json!({"swing":0.8}), "swing must be in 0.5..=0.75"),
+        (json!({"step":0.25,"late_ms":3}), "only with swing"),
+        (json!({"late_ms":300}), "late_ms must be in"),
+        (json!({"start":4,"end":4,"late_ms":3}), "start < end"),
+        (json!({"start":4,"end":8,"late_ms":3}), "no onsets"),
+        (json!({"late_ms":30}), "notes[2] (beat 15.99, key 60)"),
+        (json!({"end":0.01,"late_ms":60}), "notes[0]"),
+        (json!({"late_ms":3,"swing":null}), "swing"),
+        (json!({"late_ms":3,"humanize":2}), "unknown field"),
+    ] {
+        let e = refused(dir, groove(fields.clone()));
+        assert!(e.contains(why), "{fields}: {e}");
+    }
+    let lock =
+        json!({"op":"lock","lock":{"id":"groove","layer":"line","kind":"notes","start":0,"end":4}});
+    if cli(dir, &["edit", "p", &lock.to_string()], true)["changed"] == true {
+        let e = refused(dir, groove(json!({"end":4,"late_ms":3})));
+        assert!(e.contains("groove"), "{e}");
+    }
+}

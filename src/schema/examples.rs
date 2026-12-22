@@ -269,6 +269,8 @@ fn edit_batch() -> Value {
                "gate": 0.75, "vel": 85}}),
         json!({"op": "velocity", "layer": "bass", "start": 0, "end": 4, "delta": -6}),
         json!({"op": "velocity", "layer": "bass", "start": 0, "end": 4, "delta": -12, "delta_to": 6}),
+        json!({"op": "groove", "layer": "bass", "start": 0, "end": 16, "swing": 0.62, "step": 0.5,
+               "late_ms": 9, "spread_ms": 4, "seed": 3}),
         json!({"op": "tempo", "bpm": 100, "tempo_map": [
             {"beat": 0, "bpm": 100, "curve": "ramp"},
             {"beat": 4, "bpm": 120}, {"beat": 8, "bpm": 100, "curve": "step"}]}),

@@ -46,6 +46,6 @@ Bright is the reverse: raise `tone`, CC1, `strike`, `noise`; less `damping`.
 ## Tight and loose
 
 - Tight: shorter notes (`gate` in patterns), shorter `release_ms`, drums with more `damping` and a shorter `decay_ms`, little `space`, even velocities.
-- Loose: velocity variation (`vary`), occasional omitted hits (`omit`), longer releases, more `space`; for notes off the beat, write their `beat` a little off the grid.
+- Loose: velocity variation (`vary`), occasional omitted hits (`omit`), longer releases, more `space`; notes off the beat with `groove` (`phyzome guide rhythm`).
 
 Deeper: `phyzome guide synths`, `phyzome guide drums`, `phyzome guide mixing`, `phyzome guide space`.

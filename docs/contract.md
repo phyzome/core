@@ -77,7 +77,7 @@ The project format stays version 1. Projects without these render identically.
 
 All optional; without them projects render identically:
 
-- Edit ops: `chop`, `group`, `clear_group`. The voice `group` and a layer's `group`; a print holds the group's stem, not its layers'.
+- Edit ops: `chop`, `groove`, `group`, `clear_group`. The voice `group` and a layer's `group`; a print holds the group's stem, not its layers'.
 - Lanes and gesture links: `low_pass_hz`, `high_pass_hz`, `pass_resonance`.
 - `set` on the lane targets listed in `params` under `set.lane`; `delta_to` in `velocity`.
 - Higher `limits`.

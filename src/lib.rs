@@ -4,6 +4,7 @@ pub mod cli;
 pub mod control;
 mod diagnose;
 mod edit;
+mod groove;
 mod guide;
 mod harmony;
 mod harmony_plan;
