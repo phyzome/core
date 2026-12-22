@@ -1027,3 +1027,133 @@ fn e3_automation_to_and_from_zero() {
     assert!(peak(&out) < 0.8 + 2. * 0.34 * 0.8 / (1. - 0.85));
     assert!(rms(&channel(&out[..N], 1)) > 0.1);
 }
+
+// ---- The pass filters: low_pass_hz, high_pass_hz, pass_resonance ---------
+
+const PASSES: [(&str, f64); 2] = [("high_pass_hz", 20.), ("low_pass_hz", 20000.)];
+
+/// What is left of a sine, in dB, once the filter has settled.
+fn response(lanes: &[Value], hz: f64) -> f64 {
+    let rig = Rig::new(&sine(hz, 0.25, N));
+    let middle = |s: &Signal| rms(&channel(&s[N / 4..3 * N / 4], 0));
+    20. * (middle(&rig.print(lanes, &[])) / (0.25 / 2f64.sqrt())).log10()
+}
+
+#[test]
+fn passes_open_change_no_sample() {
+    let rig = Rig::new(&noise(0.9, N));
+    let open = PASSES.map(|(param, open)| lane(param, &[(0., open)]));
+    let peak = lane("pass_resonance", &[(0., 1.)]);
+    assert_eq!(
+        rig.words(&[open[0].clone(), open[1].clone(), peak.clone()], &[]),
+        rig.words(&[], &[])
+    );
+    // Opened again after a sweep, they are out of the way within the 4 ms that
+    // smooth every lane.
+    let dry = rig.words(&[], &[]);
+    for (param, open) in PASSES {
+        let swept = rig.words(&[lane(param, &[(0., 900.), (2., open)]), peak.clone()], &[]);
+        assert!(swept[..BEAT] != dry[..BEAT], "{param}");
+        assert_eq!(swept[2 * BEAT + 200..], dry[2 * BEAT + 200..], "{param}");
+    }
+}
+
+#[test]
+fn passes_keep_one_side_and_fall_twelve_db_an_octave() {
+    for (param, kept, one, two) in [
+        ("low_pass_hz", 100., 4000., 8000.),
+        ("high_pass_hz", 10000., 250., 125.),
+    ] {
+        let lanes = [lane(param, &[(0., 1000.)])];
+        assert!(response(&lanes, kept).abs() < 0.1, "{param}");
+        assert!((response(&lanes, 1000.) + 3.01).abs() < 0.05, "{param}");
+        let (one, two) = (response(&lanes, one), response(&lanes, two));
+        assert!((-25. ..-23.).contains(&one), "{param} {one}");
+        assert!((-14. ..-11.8).contains(&(two - one)), "{param} {one} {two}");
+    }
+}
+
+#[test]
+fn pass_resonance_lifts_the_cutoff_only() {
+    for (param, _) in PASSES {
+        let lanes = |r: f64| {
+            [
+                lane(param, &[(0., 1000.)]),
+                lane("pass_resonance", &[(0., r)]),
+            ]
+        };
+        let at = |r, hz| response(&lanes(r), hz);
+        assert!((at(1., 1000.) - 20. * 12f64.log10()).abs() < 0.3, "{param}");
+        assert!(at(0.5, 1000.) > at(0., 1000.) + 9., "{param}");
+        for far in [100., 10000.] {
+            assert!((at(1., far) - at(0., far)).abs() < 0.3, "{param} {far}");
+        }
+    }
+}
+
+#[test]
+fn passes_come_after_the_echo_and_before_the_eq() {
+    let input = noise(0.2, N);
+    let passes = [
+        lane("low_pass_hz", &[(0., 700.)]),
+        lane("high_pass_hz", &[(0., 200.)]),
+        lane("pass_resonance", &[(0., 0.5)]),
+    ];
+    let echo = [
+        lane("delay_send", &[(0., 0.5)]),
+        lane("delay_ms", &[(0., 37.)]),
+    ];
+    composes(&input, &echo, &passes, &[]);
+    let later = [
+        lane("comp_mix", &[(0., 1.)]),
+        lane("threshold_db", &[(0., -40.)]),
+        lane("color", &[(0., 1.)]),
+    ];
+    composes(&input, &passes, &later, &[]);
+}
+
+#[test]
+fn passes_sweep_without_a_click_and_survive_jumps() {
+    // Zipper steps would show above a slow sine as broadband residue.
+    let rig = Rig::new(&sine(60., 0.8, N));
+    let ride = |param: &str, from: f64, to: f64| json!({"param":param,"points":[{"beat":0,"value":from},{"beat":4,"value":to}]});
+    let still = step(&channel(&rig.print(&[], &[])[..N], 0));
+    for lanes in [
+        [ride("low_pass_hz", 200., 20000.)],
+        [ride("high_pass_hz", 20., 2000.)],
+    ] {
+        let moving = rig.print(&lanes, &[]);
+        assert!(step(&channel(&moving[..N], 0)) < 1.1 * still, "{lanes:?}");
+    }
+    let rig = Rig::new(&noise(0.999, N));
+    let jumps = |param: &str, by: usize, values: [f64; 5]| {
+        let points: Vec<(f64, f64)> = (0..200)
+            .map(|i| (i as f64 * 0.02, values[(i * by) % 5]))
+            .collect();
+        lane(param, &points)
+    };
+    let out = rig.print(
+        &[
+            jumps("low_pass_hz", 1, [20., 20000., 440., 19999., 60.]),
+            jumps("high_pass_hz", 2, [20000., 20., 440., 20.01, 9000.]),
+            jumps("pass_resonance", 3, [1., 0., 0.5, 1., 1.]),
+        ],
+        &[],
+    );
+    assert!(peak(&out) < 16., "{}", peak(&out));
+    assert!(out[N + RATE..].iter().flatten().all(|x| x.abs() < 1e-3));
+}
+
+#[test]
+fn passes_work_on_every_voice() {
+    let (dir, score) = band();
+    let plain = render(dir.path(), &with_lanes(&score, &[]), &VOICES);
+    let low = with_lanes(&score, &[lane("low_pass_hz", &[(0., 100.)])]);
+    for ((voice, a), b) in VOICES
+        .iter()
+        .zip(&plain)
+        .zip(render(dir.path(), &low, &VOICES))
+    {
+        assert!(*a != b, "{voice}");
+    }
+}

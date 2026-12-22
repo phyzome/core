@@ -564,16 +564,19 @@ Compare the **same passage** in the mixes at a similar listening level first; do
 
 Three independent layer fields use the same flat `set` syntax. `pan` (−1 left, 0 center, +1 right) balances the channels. `width` (0–1.6, default 1) scales the difference between the channels; zero collapses them before pan. It cannot widen an identical left/right signal. `bass_mono_hz` (default 0 off, otherwise 40–300 Hz) reduces low-frequency differences gradually, not at a hard cutoff. The CLI omits both fields at their defaults. A wide pad might use width 1.4 with a cutoff near 120 Hz.
 
-The renderer combines dry sound, Space and any independent returns before optional EQ, compression, `color`, `crush`, `fold` and `hard_clip`, in that order. It preserves the mid signal, reduces low frequencies in the side signal and scales the remaining side by `width`. DC filtering, pan, gain and the end fade follow. A panned layer can still lean to one side at low frequencies. Compare the same passage in the mix and the changed stem at matched playback levels. Check bass side energy, left/right balance, correlation, mono fold and peaks before accepting a move. Don't widen or center everything automatically.
+The renderer combines dry sound, Space and any independent returns before the optional passes, EQ, compression, `color`, `crush`, `fold` and `hard_clip`, in that order. It preserves the mid signal, reduces low frequencies in the side signal and scales the remaining side by `width`. DC filtering, pan, gain and the end fade follow. A panned layer can still lean to one side at low frequencies. Compare the same passage in the mix and the changed stem at matched playback levels. Check bass side energy, left/right balance, correlation, mono fold and peaks before accepting a move. Don't widen or center everything automatically.
 
-### Echo and grit lanes
+### Echo, pass and grit lanes
 
-These lane controls work on every voice, audio layers included, and are off at 0. Give one a single point for a fixed value.
+These lane controls work on every voice, audio layers included, and are off at 0 unless the table says otherwise. Give one a single point for a fixed value.
 
 | Lane | Range | What it does |
 | --- | --- | --- |
 | `delay_sync_beats` | 0–4 beats | Above 0, the time of the `delay_send` echo in beats, in place of `delay_ms`. It follows the base `bpm`, not the tempo map, and is held within 10–1500 ms. Use `hold` points to switch it on or off |
 | `ping_pong` | 0–1 | At 1 the echoes alternate left and right. A source on one side echoes about 3 dB quieter |
+| `low_pass_hz` | 20–20000 Hz | Keeps what is below, 12 dB per octave. Off at 20000 |
+| `high_pass_hz` | 20–20000 Hz | Keeps what is above, 12 dB per octave. Off at 20 |
+| `pass_resonance` | 0–1 | A peak at both cutoffs, about 21 dB at 1. Needs one of the two |
 | `crush` | 0–1 | Fewer bits and a lower sample rate: at 1 about 4 bits and a sixteenth of the rate |
 | `fold` | 0–1 | Peaks past full scale turn back and add overtones. Adds level: 0.3 added about 5 dB on a test chord |
 | `hard_clip` | 0–1 | Up to 24 dB of drive into a flat ceiling at full scale. Adds level: 0.3 added about 8 dB on the same chord |

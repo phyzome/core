@@ -38,7 +38,7 @@ After layer gain and before sidechain ducking, optionally tame sibilance and the
 
 ## Under speech
 
-For independent pitch, stretch and curves see `phyzome guide stretch`. For printed synth experiments see `phyzome guide metal`.
+For pitch, stretch and curves see `phyzome guide stretch`, for filters `phyzome guide filter`. For printed synth experiments see `phyzome guide metal`.
 
 Add speech to the skill's song. `duck` replaces the pad's ducking settings; `settings.layer` names another layer:
 
