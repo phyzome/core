@@ -306,6 +306,7 @@ fn write_wav<T: Copy + Into<f64>>(out: &mut impl Write, samples: &[[T; 2]]) -> i
     out.write_all(&24u16.to_le_bytes())?;
     out.write_all(b"data")?;
     out.write_all(&bytes.to_le_bytes())?;
+    let mut block = Vec::with_capacity(3 * 8192);
     for (i, sample) in samples.iter().flatten().enumerate() {
         let x: f64 = (*sample).into();
         if !((MIN_WORD..=MAX_WORD).contains(&x) && x.fract() == 0.) {
@@ -314,8 +315,14 @@ fn write_wav<T: Copy + Into<f64>>(out: &mut impl Write, samples: &[[T; 2]]) -> i
                 i / 2
             )));
         }
-        out.write_all(&(x as i32).to_le_bytes()[..3])?;
+        let [a, b, c, _] = (x as i32).to_le_bytes();
+        block.extend_from_slice(&[a, b, c]);
+        if block.len() == 3 * 8192 {
+            out.write_all(&block)?;
+            block.clear();
+        }
     }
+    out.write_all(&block)?;
     out.flush()
 }
 
