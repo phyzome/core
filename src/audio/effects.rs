@@ -51,6 +51,7 @@ struct Space {
     echo: [Line; 2],
     room: [Line; 8],
     low: f32,
+    open: f32,
 }
 
 impl Space {
@@ -62,10 +63,19 @@ impl Space {
             ],
             room: [1301, 1553, 1759, 1987, 2203, 2557, 2917, 3301].map(Line::new),
             low: 0.,
+            open: 1.,
         }
     }
 
     fn wet(&mut self, mono: f32, amount: f32) -> Stereo {
+        // Opened in the middle of a note, it takes the sound in over 10 ms, or
+        // the first echo would begin with an edge.
+        let mono = if self.open < 1. {
+            self.open = (self.open + 1. / 480.).min(1.);
+            mono * self.open * self.open * (3. - 2. * self.open)
+        } else {
+            mono
+        };
         filter(&mut self.low, mono, 0.02);
         let send = mono - self.low; // no deep bass into the echoes
         let a = self.echo[0].tap();
@@ -169,6 +179,7 @@ pub(super) struct Finish {
     comp: Option<inserts::Compressor>,
     crush: Option<inserts::Crush>,
     space: Option<Space>,
+    spare: Option<Space>,
     static_pan: Stereo,
     dc: Stereo,
     low: f32,
@@ -185,12 +196,30 @@ impl Finish {
             comp: controls.active(CompMix).then(inserts::Compressor::default),
             crush: controls.active(Crush).then(inserts::Crush::default),
             space: (layer.space != 0.).then(|| Space::new(beat)),
+            spare: None,
             static_pan: pan_gains(layer.pan),
             dc: [0.; 2],
             low: 0.,
             coefficient: 1.
                 - (-std::f32::consts::TAU * layer.bass_mono_hz as f32 / RATE as f32).exp(),
             meters: Meters::default(),
+        }
+    }
+
+    /// Has echoes and a room ready for a layer without `space`, so that it can
+    /// be raised while the layer plays. They cost nothing until then.
+    pub(super) fn spare_space(&mut self, beat: f64) {
+        self.spare = self.space.is_none().then(|| Space::new(beat));
+    }
+
+    /// Puts them to use, gently when the layer is `sounding` already. Allocates
+    /// nothing.
+    pub(super) fn open_space(&mut self, sounding: bool) {
+        if self.space.is_none() {
+            self.space = self.spare.take().map(|s| Space {
+                open: if sounding { 0. } else { 1. },
+                ..s
+            });
         }
     }
 

@@ -406,6 +406,8 @@ struct Voice {
     noise: Noise,
     lfo: f32,
     phase: f32,
+    /// Where the filter stood in the last frame. Only ever read from outside.
+    cutoff_hz: f32,
 }
 
 impl Voice {
@@ -431,6 +433,7 @@ impl Voice {
             gear: gear::Clock::default(),
             noise: hiss::stream(seed),
             phase: 0.,
+            cutoff_hz: 0.,
         }
     }
 
@@ -564,7 +567,8 @@ impl Voice {
             let source = 0.98 * sub - upper * above;
             let cutoff =
                 fixed.unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
-            let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
+            self.cutoff_hz = (cutoff * sweep).clamp(35., 16_000.);
+            let g = (PI * DT * self.cutoff_hz).tan();
             let damping = damped(c.damping.unwrap_or(1.39 - 0.43 * color));
             let x = filters[0].pass(enter(source), g, damping, mode);
             let y = gain * warm(x) * (0.88 + 0.12 * bite);
@@ -600,6 +604,7 @@ impl Voice {
             } else {
                 cutoff.clamp(55., 15_000.)
             };
+            self.cutoff_hz = first_hz;
             let g = (PI * DT * first_hz).tan();
             // Following the cutoff, the second low-pass would take away what
             // band and high let through. Left open it still tames aliasing.
@@ -633,7 +638,8 @@ impl Voice {
             let bite = decay(t, 6. + 8. * tap) * (1. - held);
             let sheen = color + 0.065 * slow_wave + 0.17 * bite + 0.08 * held * smooth(t * 0.49);
             let cutoff = fixed.unwrap_or(tracked * 1.45 + 105. + 3380. * sheen * sheen);
-            let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
+            self.cutoff_hz = (cutoff * sweep).clamp(35., 16_000.);
+            let g = (PI * DT * self.cutoff_hz).tan();
             let damping = damped(c.damping.unwrap_or(1.39 - 0.61 * color));
             let level = gain * (0.85 + 0.19 * m + 0.19 * bite);
             for (ch, osc) in [a, b].into_iter().enumerate() {

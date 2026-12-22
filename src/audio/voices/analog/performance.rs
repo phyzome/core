@@ -1,6 +1,7 @@
 //! One time-ordered scheduler for held controls, including during release.
 use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, extended, lfo, smooth};
 use crate::control::{Cursor, Param};
+use crate::model::Target;
 
 pub(in crate::audio::voices) const HELD: [Param; 15] = [
     Param::ModRatio,
@@ -176,6 +177,41 @@ impl Scheduler {
             c,
             seed,
         }
+    }
+
+    /// Another attack and release from this frame on, for sounding notes too. A
+    /// jump in either would be a jump in level: the caller moves them in small
+    /// steps. Allocates nothing.
+    pub(in crate::audio) fn shape(&mut self, attack_ms: f32, release_ms: f32) {
+        let amp = &mut self.c.amp;
+        amp.rise = attack_ms * RATE as f32 / 1000.;
+        amp.tail = (release_ms * RATE as f32 / 1000.).round() as usize;
+        for v in self.active.iter_mut().filter(|v| v.fade.is_none()) {
+            v.stop = v.start + v.voice.gate + amp.tail;
+        }
+    }
+
+    pub(in crate::audio) fn shaped(&self) -> (f32, f32) {
+        let ms = 1000. / RATE as f32;
+        (self.c.amp.rise * ms, self.c.amp.tail as f32 * ms)
+    }
+
+    /// For an LFO that may have been at rest until now: a pulse it sways must be
+    /// rounded by the speed of its edge. Allocates nothing.
+    pub(in crate::audio) fn wake_lfo(&mut self) {
+        self.c.follows |= self.c.patch.lfo_target == Target::PulseWidth;
+    }
+
+    /// The cutoff of the note struck last, of those sounding after the last
+    /// tick, and how many octaves of it are the LFOs'.
+    pub(in crate::audio) fn filter(&self) -> Option<(f32, f32)> {
+        let newest = self.active.iter().max_by_key(|v| v.start)?;
+        let octaves = if self.c.extended {
+            self.c.moves.cutoff
+        } else {
+            self.c.sweep.log2()
+        };
+        Some((newest.voice.cutoff_hz, octaves))
     }
 
     // Vec::clone retains length but not spare capacity. Restore the bound

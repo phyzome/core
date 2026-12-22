@@ -1,6 +1,7 @@
 //! Single-impact drums. A small bank of pitched modes and a separately
 //! gated, filtered noise component; no delayed copies of the excitation.
 use super::{DT, Layer, Noise, Note, Phase, RATE, Stereo, bandwidth, decay, smooth};
+use crate::control::{Cursor, Param};
 use crate::model::{Drum, Resonator};
 use std::f32::consts::TAU;
 
@@ -67,46 +68,99 @@ fn headroom(hz: f64) -> f64 {
     f64::from(smooth(((19_500. - hz) / 1_500.) as f32))
 }
 
-fn resonators(
-    audio: &mut [Stereo],
-    bank: &[Resonator],
-    // The bank's transposition, if it follows the note.
-    shift: Option<f64>,
-    mut sweep: Option<Sweep>,
-    gate: usize,
-    (rise, gain): (f32, f32),
-    vel: f32,
-) {
-    let release = RATE / 25;
-    let stop = gate + release;
-    // Absolute phase from sample time; the amplitude falls to 0.001 at T60.
-    let mut modes = [(0., 0., 0., 0.); crate::model::MAX_RESONATORS];
-    let modes = &mut modes[..bank.len()];
-    for (mode, spec) in modes.iter_mut().zip(bank) {
-        let (mut hz, mut amplitude) = (spec.frequency_hz, spec.amplitude);
-        if let Some(shift) = shift {
-            hz *= shift;
-            // A swept mode keeps moving: its level is taken at every sample.
-            if sweep.is_none() {
-                amplitude *= headroom(hz);
-            }
-        }
-        *mode = (
-            hz,
-            std::f64::consts::TAU * hz / RATE as f64,
-            amplitude,
-            (-3. * std::f64::consts::LN_10 * 1000. / (spec.decay_ms * RATE as f64)).exp(),
-        );
+/// Whether a lane or gesture moves the patch, which each strike then takes as
+/// it stands at its onset.
+pub(super) fn moved(cursor: &Cursor) -> bool {
+    [
+        Param::Strike,
+        Param::Damping,
+        Param::Noise,
+        Param::Body,
+        Param::DecayMs,
+        Param::TuneSemitones,
+    ]
+    .iter()
+    .any(|&k| cursor.active(k))
+}
+
+pub(super) fn struck(base: Drum, cursor: &Cursor) -> Drum {
+    let get = |key, fallback| cursor.get(key).map_or(fallback, f64::from);
+    Drum {
+        strike: get(Param::Strike, base.strike),
+        damping: get(Param::Damping, base.damping),
+        noise: get(Param::Noise, base.noise),
+        body: get(Param::Body, base.body),
+        decay_ms: get(Param::DecayMs, base.decay_ms),
+        tune_semitones: get(Param::TuneSemitones, base.tune_semitones),
+        ..base
     }
+}
+
+/// A custom bank, ringing from one strike.
+struct Ring {
+    // Frequency, phase per frame, amplitude and its fall per frame.
+    modes: [(f64, f64, f64, f64); crate::model::MAX_RESONATORS],
+    len: usize,
+    sweep: Option<Sweep>,
     // Sample time, run fast or slow by the sweep. All modes sweep alike, so
     // one clock gives every phase; without a sweep it counts whole samples.
-    let mut time = 0_f64;
-    for (i, frame) in audio.iter_mut().take(stop).enumerate() {
-        let ratio = sweep.as_mut().map(Sweep::step);
+    time: f64,
+    release: usize,
+    stop: usize,
+    rise: f32,
+    gain: f32,
+    vel: f32,
+}
+
+impl Ring {
+    fn new(
+        bank: &[Resonator],
+        // The bank's transposition, if it follows the note.
+        shift: Option<f64>,
+        sweep: Option<Sweep>,
+        gate: usize,
+        (rise, gain): (f32, f32),
+        vel: f32,
+    ) -> Self {
+        let release = RATE / 25;
+        // Absolute phase from sample time; the amplitude falls to 0.001 at T60.
+        let mut modes = [(0., 0., 0., 0.); crate::model::MAX_RESONATORS];
+        for (mode, spec) in modes.iter_mut().zip(bank) {
+            let (mut hz, mut amplitude) = (spec.frequency_hz, spec.amplitude);
+            if let Some(shift) = shift {
+                hz *= shift;
+                // A swept mode keeps moving: its level is taken at every sample.
+                if sweep.is_none() {
+                    amplitude *= headroom(hz);
+                }
+            }
+            *mode = (
+                hz,
+                std::f64::consts::TAU * hz / RATE as f64,
+                amplitude,
+                (-3. * std::f64::consts::LN_10 * 1000. / (spec.decay_ms * RATE as f64)).exp(),
+            );
+        }
+        Self {
+            modes,
+            len: bank.len(),
+            sweep,
+            time: 0.,
+            release,
+            stop: gate + release,
+            rise,
+            gain,
+            vel,
+        }
+    }
+
+    #[inline(always)]
+    fn tick(&mut self, frame: &mut Stereo, i: usize) {
+        let ratio = self.sweep.as_mut().map(Sweep::step);
         let mut hit = 0.;
-        for (hz, step, amplitude, fall) in &mut *modes {
+        for (hz, step, amplitude, fall) in &mut self.modes[..self.len] {
             if *amplitude >= f32::MIN_POSITIVE as f64 {
-                let mut wave = (*step * time).sin() * *amplitude;
+                let mut wave = (*step * self.time).sin() * *amplitude;
                 if let Some(ratio) = ratio {
                     wave *= headroom(*hz * ratio);
                 }
@@ -114,11 +168,155 @@ fn resonators(
                 *amplitude *= *fall;
             }
         }
-        time += ratio.unwrap_or(1.);
-        let envelope = smooth(i as f32 * DT / rise) * smooth((stop - i) as f32 / release as f32);
-        let y = hit as f32 * envelope * gain * vel * (0.78 + 0.22 * vel);
+        self.time += ratio.unwrap_or(1.);
+        let envelope = smooth(i as f32 * DT / self.rise)
+            * smooth((self.stop - i) as f32 / self.release as f32);
+        let y = hit as f32 * envelope * self.gain * self.vel * (0.78 + 0.22 * self.vel);
         frame[0] += y;
         frame[1] += y;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Thump,
+    Rim,
+    Tick,
+}
+
+/// The voice's own modes and its noise, from one strike.
+struct Skin {
+    kind: Kind,
+    drum: Drum,
+    modes: &'static [Mode],
+    pitch: f32,
+    length: usize,
+    release: usize,
+    stop: usize,
+    hp: f32,
+    phases: [Phase; 5],
+    noise: Noise,
+    low: f32,
+    wire: f32,
+    soft: f32,
+    sweep: Option<Sweep>,
+    rise: f32,
+    gain: f32,
+    vel: f32,
+}
+
+impl Skin {
+    #[inline(always)]
+    fn tick(&mut self, frame: &mut Stereo, i: usize, cc: f32, tone: f32) {
+        let vel = self.vel;
+        let damp = self.drum.damping as f32;
+        let strike = self.drum.strike as f32;
+        let body = self.drum.body as f32;
+        let t = i as f32 * DT;
+        let age = i as f32 / self.length as f32;
+        let color = 0.51 * tone + 0.36 * cc + 0.13 * vel;
+        let envelope = smooth(t / self.rise) * smooth((self.stop - i) as f32 / self.release as f32);
+        let mut pitch = self.pitch;
+        let mut bend = match self.kind {
+            Kind::Thump => {
+                pitch * (1. + 1.45 * decay(t, 52.))
+                    + strike * (350. + 750. * color) * decay(t, 480.)
+            }
+            Kind::Rim => pitch * (1. + 0.13 * strike * decay(t, 115.)),
+            Kind::Tick => pitch,
+        };
+        if let Some(sweep) = &mut self.sweep {
+            let ratio = sweep.step() as f32;
+            pitch *= ratio;
+            bend *= ratio;
+        }
+        let mut hit = 0.;
+        for (j, &(ratio, level, rate)) in self.modes.iter().enumerate() {
+            let hz = ratio * if j < 3 { bend } else { pitch };
+            let strength = if j < 3 { body } else { strike };
+            let top = j as f32 / 4.;
+            let shade = 1. + top * (1.21 * color - 1.06 * damp - 0.28);
+            let ring = decay(age, rate * (0.70 + damp * (0.60 + top)));
+            let wave = self.phases[j].step(hz.min(19_000.)).sin() * bandwidth(hz);
+            hit += wave * level * strength * shade.max(0.05) * ring;
+        }
+        if self.drum.noise > 0. {
+            let n = self.noise.next();
+            self.low += self.hp * (n - self.low);
+            let cutoff = 1500. + (1. - damp) * 5500. + color * 2300.;
+            let lp = 1. - (-TAU * DT * cutoff).exp();
+            self.wire += lp * (n - self.low - self.wire);
+            self.soft += lp * (self.wire - self.soft);
+            hit += 2.1 * self.drum.noise as f32 * self.soft * decay(age, 4. + 6. * damp);
+        }
+        let y = hit * envelope * self.gain * vel * (0.78 + 0.22 * vel);
+        frame[0] += y;
+        frame[1] += y;
+    }
+}
+
+/// One strike and all that carries over from frame to frame.
+pub(super) struct Voice {
+    ring: Option<Ring>,
+    skin: Option<Skin>,
+}
+
+impl Voice {
+    pub(super) fn new(layer: &Layer, note: &Note, gate: usize, seed: u64, drum: Drum) -> Self {
+        let vel = note.vel as f32 / 127.;
+        let (kind, modes, gain, rise, high_pass) = match layer.voice.as_str() {
+            "thump" => (Kind::Thump, &SKIN, 0.96, 0.0014, 550.),
+            "rim" => (Kind::Rim, &WOOD, 0.76, 0.00095, 1050.),
+            "tick" => (Kind::Tick, &METAL, 0.55, 0.00078, 1850.),
+            _ => unreachable!("validated kit voice"),
+        };
+        let ring = layer.resonators.as_ref().map(|bank| {
+            let shift = layer
+                .resonator_key
+                .map(|root| ((f64::from(note.key) - root + drum.tune_semitones) / 12.).exp2());
+            Ring::new(bank, shift, Sweep::new(&drum), gate, (rise, gain), vel)
+        });
+        // Only replace the pitched bank. Noise keeps its original, shorter gate.
+        let modes: &[Mode] = if ring.is_some() { &[] } else { modes };
+        let length = (drum.decay_ms * RATE as f64 * 0.001).round() as usize;
+        let release = (length / 3).min(RATE / 25);
+        let skin = (ring.is_none() || drum.noise != 0.).then(|| Skin {
+            kind,
+            drum,
+            modes,
+            pitch: 440. * ((note.key as f32 - 69. + drum.tune_semitones as f32) / 12.).exp2(),
+            length,
+            release,
+            stop: length.min(gate + release),
+            hp: 1. - (-TAU * DT * high_pass).exp(),
+            phases: Default::default(),
+            noise: Noise(seed),
+            low: 0.,
+            wire: 0.,
+            soft: 0.,
+            // The noise does not move.
+            sweep: Sweep::new(&drum).filter(|_| !modes.is_empty()),
+            rise,
+            gain,
+            vel,
+        });
+        Self { ring, skin }
+    }
+
+    /// The frame after its last.
+    pub(super) fn stop(&self) -> usize {
+        let ring = self.ring.as_ref().map_or(0, |r| r.stop);
+        ring.max(self.skin.as_ref().map_or(0, |s| s.stop))
+    }
+
+    /// Adds frame `i` of the note.
+    pub(super) fn tick(&mut self, frame: &mut Stereo, i: usize, cc: f32, tone: f32) {
+        if let Some(ring) = self.ring.as_mut().filter(|r| i < r.stop) {
+            ring.tick(frame, i);
+        }
+        if let Some(skin) = self.skin.as_mut().filter(|s| i < s.stop) {
+            skin.tick(frame, i, cc, tone);
+        }
     }
 }
 
@@ -131,88 +329,17 @@ pub(super) fn sound(
     seed: u64,
     drum: Drum,
 ) {
-    let vel = note.vel as f32 / 127.;
-    let pitch = 440. * ((note.key as f32 - 69. + drum.tune_semitones as f32) / 12.).exp2();
-    let damp = drum.damping as f32;
-    let strike = drum.strike as f32;
-    let body = drum.body as f32;
-    let length = (drum.decay_ms * RATE as f64 * 0.001).round() as usize;
-    let (modes, gain, rise, high_pass) = match layer.voice.as_str() {
-        "thump" => (SKIN, 0.96, 0.0014, 550.),
-        "rim" => (WOOD, 0.76, 0.00095, 1050.),
-        "tick" => (METAL, 0.55, 0.00078, 1850.),
-        _ => unreachable!("validated kit voice"),
-    };
-    // Only replace the pitched bank. Noise keeps its original, shorter gate.
-    let modes: &[Mode] = if let Some(bank) = &layer.resonators {
-        let shift = layer
-            .resonator_key
-            .map(|root| ((f64::from(note.key) - root + drum.tune_semitones) / 12.).exp2());
-        resonators(
-            audio,
-            bank,
-            shift,
-            Sweep::new(&drum),
-            gate,
-            (rise, gain),
-            vel,
-        );
-        if drum.noise == 0. {
-            return;
+    let mut voice = Voice::new(layer, note, gate, seed, drum);
+    let tone = layer.tone as f32;
+    if let Some(ring) = &mut voice.ring {
+        for (i, frame) in audio.iter_mut().take(ring.stop).enumerate() {
+            ring.tick(frame, i);
         }
-        &[]
-    } else {
-        &modes
-    };
-    let hp = 1. - (-TAU * DT * high_pass).exp();
-    let mut phases = [(); 5].map(|_| Phase::default());
-    let mut noise = Noise(seed);
-    let (mut low, mut wire, mut soft) = (0., 0., 0.);
-    let release = (length / 3).min(RATE / 25);
-    let stop = length.min(gate + release);
-    // The noise does not move.
-    let mut sweep = Sweep::new(&drum).filter(|_| !modes.is_empty());
-    for (i, frame) in audio.iter_mut().take(stop).enumerate() {
-        let t = i as f32 * DT;
-        let age = i as f32 / length as f32;
-        let color = 0.51 * layer.tone as f32 + 0.36 * cc[i] + 0.13 * vel;
-        let envelope = smooth(t / rise) * smooth((stop - i) as f32 / release as f32);
-        let mut pitch = pitch;
-        let mut bend = match layer.voice.as_str() {
-            "thump" => {
-                pitch * (1. + 1.45 * decay(t, 52.))
-                    + strike * (350. + 750. * color) * decay(t, 480.)
-            }
-            "rim" => pitch * (1. + 0.13 * strike * decay(t, 115.)),
-            _ => pitch,
-        };
-        if let Some(sweep) = &mut sweep {
-            let ratio = sweep.step() as f32;
-            pitch *= ratio;
-            bend *= ratio;
+    }
+    if let Some(skin) = &mut voice.skin {
+        for (i, frame) in audio.iter_mut().take(skin.stop).enumerate() {
+            skin.tick(frame, i, cc[i], tone);
         }
-        let mut hit = 0.;
-        for (j, &(ratio, level, rate)) in modes.iter().enumerate() {
-            let hz = ratio * if j < 3 { bend } else { pitch };
-            let strength = if j < 3 { body } else { strike };
-            let top = j as f32 / 4.;
-            let shade = 1. + top * (1.21 * color - 1.06 * damp - 0.28);
-            let ring = decay(age, rate * (0.70 + damp * (0.60 + top)));
-            let wave = phases[j].step(hz.min(19_000.)).sin() * bandwidth(hz);
-            hit += wave * level * strength * shade.max(0.05) * ring;
-        }
-        if drum.noise > 0. {
-            let n = noise.next();
-            low += hp * (n - low);
-            let cutoff = 1500. + (1. - damp) * 5500. + color * 2300.;
-            let lp = 1. - (-TAU * DT * cutoff).exp();
-            wire += lp * (n - low - wire);
-            soft += lp * (wire - soft);
-            hit += 2.1 * drum.noise as f32 * soft * decay(age, 4. + 6. * damp);
-        }
-        let y = hit * envelope * gain * vel * (0.78 + 0.22 * vel);
-        frame[0] += y;
-        frame[1] += y;
     }
 }
 
