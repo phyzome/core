@@ -203,11 +203,13 @@ fn moved(layer: &Layer, param: Param) -> bool {
 }
 
 // Whether the layer asks for more than the voice's own oscillators, an operator
-// and one sine or triangle LFO on pitch or filter. Settled
+// around the filter and one sine or triangle LFO on pitch or filter. Settled
 // once for a whole layer, so that one which does not pays nothing for what it
 // leaves alone.
 fn extended(layer: &Layer) -> bool {
-    layer.performance.is_some_and(|p| moves::routed(&p))
+    layer
+        .performance
+        .is_some_and(|p| moves::routed(&p) || p.mod_filter != 0.)
         || layer.synth.is_some_and(|s| {
             s.osc_wave != OscWave::Default
                 || s.pulse_width.is_some()
@@ -492,7 +494,7 @@ impl Voice {
         let damped = |damping: f32| moves.as_ref().map_or(damping, |of| of.damping(damping));
         // Only scheduled voices have modulation controls. Their scratch frame
         // contains this voice alone; crossfade after its nonlinear processing.
-        let wet = match &moves {
+        let mut wet = match &moves {
             Some(moves) => self.operator.bent(hz, &c.modulation, moves.index),
             None => self.operator.tick(hz, &c.modulation),
         };
@@ -524,6 +526,20 @@ impl Voice {
         // taper even when the oscillator changes pitch immediately.
         let drive = c.drive * (1. - smooth((tracking - 1250.) / 2800.));
         let warm = |x: f32| x * (1. + 0.46 * drive) / (1. + 1.48 * drive * drive * x * x).sqrt();
+        // What the filter takes in: how much of the oscillators, and beside them
+        // the operator on its way through. The oscillators then make room for the
+        // operator here and not afterwards.
+        let mut feed = None;
+        if EXTENDED && c.p.mod_filter != 0. {
+            let through = c.p.mod_filter as f32;
+            let (mix, sample) = wet.unwrap_or_default();
+            feed = Some((1. - mix, through * sample));
+            wet = wet.map(|_| (0., (1. - through) * sample));
+        }
+        let enter = |source: f32| match feed {
+            Some((keep, beside)) if EXTENDED => keep * source + beside,
+            _ => source,
+        };
         if c.bass {
             // Keep the bottom phase-locked. Drift is confined to the quieter
             // octave above it; no stereo beating or cancellation down low.
@@ -545,7 +561,7 @@ impl Voice {
                 fixed.unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
             let damping = damped(c.damping.unwrap_or(1.39 - 0.43 * color));
-            let x = filters[0].pass(source, g, damping, mode);
+            let x = filters[0].pass(enter(source), g, damping, mode);
             let y = gain * warm(x) * (0.88 + 0.12 * bite);
             frame[0] += y;
             frame[1] += y;
@@ -591,7 +607,7 @@ impl Voice {
             for ch in 0..2 {
                 let stack = outer[ch] * (0.27 + 0.49 * mass) + inside[ch] * (0.53 * mass);
                 let source = center + weight * stack;
-                let first = filters[ch].pass(source, g, damping, mode);
+                let first = filters[ch].pass(enter(source), g, damping, mode);
                 let second = self.polish[ch].tick(warm(first), g2, 1.42);
                 frame[ch] += gain * (0.88 + 0.16 * m) * second;
             }
@@ -617,7 +633,7 @@ impl Voice {
             let level = gain * (0.85 + 0.19 * m + 0.19 * bite);
             for (ch, osc) in [a, b].into_iter().enumerate() {
                 let source = center + sides * osc;
-                let filtered = filters[ch].pass(source, g, damping, mode);
+                let filtered = filters[ch].pass(enter(source), g, damping, mode);
                 frame[ch] += level * warm(filtered);
             }
         }
