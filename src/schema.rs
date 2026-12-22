@@ -2426,6 +2426,115 @@ pub(crate) fn command(name: Option<&str>) -> Result<Value, String> {
     }
 }
 
+/// What each edit op does, for the `schema edit` index. An op that is not
+/// here takes the first sentence of its own description.
+const OP_SUMMARIES: &[(&str, &str)] = &[
+    ("set", "Set one layer param (value or by), or several."),
+    ("clip", "Add or change an audio layer's clips."),
+    ("duck", "Dip a layer under another."),
+    ("clear_duck", "Remove a layer's duck."),
+    ("voice_processing", "De-ess and limit an audio layer."),
+    ("clear_voice_processing", "Remove that processing."),
+    ("resonators", "Ring a layer through tuned modes."),
+    ("clear_resonators", "Remove a layer's resonators."),
+    ("continuous", "Add a continuous noise source."),
+    ("clear_continuous", "Remove a layer's noise source."),
+    ("insert", "Add one note."),
+    ("notes", "Add notes as rows [beat, len, key or keys, vel]."),
+    ("modify", "Replace the note at an index."),
+    ("remove", "Remove the note at an index."),
+    ("automation", "Replace a layer's tone automation."),
+    ("lane", "Set one param's automation curve."),
+    ("remove_lane", "Remove a param's curve."),
+    ("gesture", "Set one curve that moves several params."),
+    ("remove_gesture", "Remove a gesture."),
+    ("performance", "Set envelope, glide, FM and playing feel."),
+    ("clear_performance", "Remove a layer's performance."),
+    ("velocity", "Add delta to the velocities in a window."),
+    ("tempo", "Set the tempo or tempo map."),
+    ("video", "Attach a video to score against."),
+    ("clear_video", "Detach the video."),
+    ("length", "Set the score's length in beats."),
+    ("section", "Name a span of the score."),
+    ("remove_section", "Remove a section."),
+    ("capture", "Save a layer's notes in a window as a motif."),
+    ("replay", "Write a motif into a layer."),
+    ("remove_motif", "Remove a motif."),
+    ("lock", "Protect part of the score from edits."),
+    ("unlock", "Remove a lock."),
+    ("preferences", "Record taste preferences."),
+    ("reset_preferences", "Clear the preferences."),
+    ("pattern", "Generate repeating notes over a window."),
+    ("remove_layer", "Remove a layer and its notes."),
+    ("harmony", "Add a harmony layer from an audio layer."),
+];
+
+/// What the index says an op does; empty if nothing does.
+fn op_summary(name: &str, branch: &Value) -> String {
+    match OP_SUMMARIES.iter().find(|(op, _)| *op == name) {
+        Some((_, text)) => (*text).into(),
+        None => {
+            let text = branch["description"].as_str().unwrap_or_default();
+            let end = text.find(['.', ';']).unwrap_or(text.len());
+            text[..end].into()
+        }
+    }
+}
+
+/// `schema edit`: a line for each op, instead of the whole document.
+pub(crate) fn command_edit_index() -> Value {
+    let defs = defs();
+    let usage = inputs().iter().find(|i| i.name == "edit").unwrap().usage;
+    let mut ops = Map::new();
+    for branch in defs["edit_op"]["oneOf"].as_array().unwrap() {
+        let name = branch["properties"]["op"]["const"].as_str().unwrap();
+        // `set` has a form per param; a field is required if every form has it.
+        let forms: Vec<&Value> = match branch["oneOf"].as_array() {
+            Some(forms) => forms.iter().collect(),
+            None => vec![branch],
+        };
+        let mut fields: Vec<&str> = vec![];
+        for form in &forms {
+            for field in form["properties"].as_object().unwrap().keys() {
+                if field != "op" && !fields.contains(&field.as_str()) {
+                    fields.push(field);
+                }
+            }
+        }
+        let (required, optional): (Vec<&str>, Vec<&str>) = fields.iter().partition(|field| {
+            forms.iter().all(|form| {
+                let names = form["required"].as_array().unwrap();
+                names.iter().any(|r| r == **field)
+            })
+        });
+        let mut row = json!({"does": op_summary(name, branch)});
+        for (key, list) in [("required", required), ("optional", optional)] {
+            if !list.is_empty() {
+                row[key] = json!(list);
+            }
+        }
+        ops.insert(name.into(), row);
+    }
+    json!({
+        "ok": true, "command": "schema", "version": env!("CARGO_PKG_VERSION"),
+        "name": "edit", "usage": usage, "ops": ops, "examples": index_examples(),
+        "more": "`schema edit OP`: one op's fields, ranges and examples. `schema edit full`: the whole document.",
+    })
+}
+
+/// Three ops of the worked `edit` batch that also apply, in this order, to
+/// the score the first `new` example writes: a layer, notes into it, and a
+/// relative set.
+fn index_examples() -> Vec<Value> {
+    let all = examples::all();
+    let batch = all["edit"][0].as_array().unwrap();
+    let find = |wanted: &dyn Fn(&Value) -> bool| batch.iter().find(|o| wanted(o)).unwrap().clone();
+    let notes = find(&|o| o["op"] == "notes");
+    let layer = find(&|o| o["op"] == "add_layer" && o["id"] == notes["layer"]);
+    let relative = find(&|o| o["op"] == "set" && !o["by"].is_null());
+    vec![layer, notes, relative]
+}
+
 /// `schema edit OP`: one op's branch of `edit_op`, with only the
 /// definitions it reaches, and without the `notes` and `keywords` fields
 /// that `schema NAME` replies carry. `examples` is that op's own
@@ -3648,6 +3757,28 @@ mod tests {
         timing.sort();
         timing.dedup();
         assert_eq!(check::serde_fields::<timing::Request>(none), timing);
+    }
+
+    #[test]
+    fn every_edit_op_has_a_summary_in_the_index() {
+        let doc = of("edit").unwrap();
+        let ops = doc["$defs"]["edit_op"]["oneOf"].as_array().unwrap();
+        let name = |op: &Value| {
+            op["properties"]["op"]["const"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        for op in ops {
+            let summary = op_summary(&name(op), op);
+            assert!(!summary.is_empty(), "{}: no summary", name(op));
+        }
+        for (listed, _) in OP_SUMMARIES {
+            assert!(
+                ops.iter().any(|op| name(op) == *listed),
+                "{listed}: no such op"
+            );
+        }
     }
 
     #[test]

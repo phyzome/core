@@ -110,6 +110,8 @@ Every field carries a one-line `description` with its unit and musical meaning (
 
 `schema NAME` prints the same for one input, with `name`, `usage`, `schema`, `keywords` and `notes`. An unknown name is refused with the list of names.
 
+`edit` is the large one, so `schema edit` prints an index of at most 6 KB instead: `ok`, `command`, `version`, `name`, `usage`, `ops` (for each op its `required` and `optional` fields and what it `does`), three `examples` and `more`. `schema edit OP` gives one op's schema; `schema edit full` gives the whole document in the `schema NAME` form.
+
 **Keyword subset.** `$schema`, `$defs`, `$ref`, `type`, `const`, `enum`, `properties`, `required`, `additionalProperties` (`false` or a schema), `items`, `minItems`, `maxItems`, `minProperties`, `maxProperties`, `minimum`, `maximum`, `exclusiveMinimum`, `minLength`, `maxLength`, `pattern` (only `^`, `$`, character classes and `{m,n}`), `oneOf`, `allOf`, and the annotations `$comment`, `title`, `description`, `default`, `examples`. `oneOf` either picks a branch by a property every branch fixes with `const` (`op` for edits, `param` for `set` and lanes) or by type.
 
 **Generated from the code.** Voices, set params, lane and link params with each param's range, performance fields with their ranges, defaults and voices, curve names, lock kinds, LFO targets and waves, every layer, synth and drum limit, the tempo and length limits (and the outer bound of every beat position, 600 = 2 × 300 BPM), pattern orders, phases and limits, fit and delivery limits, recipe ids and spans, list limits, and the request sizes of `new`, `recipes`, `fit`, `deliver` and `cues` come from the constants the validators use.

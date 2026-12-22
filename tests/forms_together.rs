@@ -136,7 +136,7 @@ fn assert_examples_apply(all: &Value, op: &str) {
 fn schema_edit_notes_declares_positional_rows_with_a_chord_example() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let full = cli(dir, &["schema", "edit"], true);
+    let full = cli(dir, &["schema", "edit", "full"], true);
     let notes = cli(dir, &["schema", "edit", "notes"], true);
     assert_eq!(notes["op"], "notes");
 
@@ -200,7 +200,7 @@ fn schema_edit_notes_declares_positional_rows_with_a_chord_example() {
 fn schema_edit_set_declares_the_values_branch_with_every_eligible_param() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let full = cli(dir, &["schema", "edit"], true);
+    let full = cli(dir, &["schema", "edit", "full"], true);
     let set = cli(dir, &["schema", "edit", "set"], true);
     assert_eq!(set["op"], "set");
 

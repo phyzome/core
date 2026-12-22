@@ -45,4 +45,4 @@ For chords, `order` is `played`, `up`, `down`, `up_down`, `down_up`, or a list o
 
 Write the kick and the bass from the same grid, and let the bass start just after the kick or leave the kick's beat free (`phyzome guide bass` says why). See `phyzome guide drums` and `phyzome guide bass`.
 
-The recipe `soft_anchor` writes a soft pulse with an accent every fourth step (`phyzome guide recipes`). For a chord broken into notes, see `phyzome guide harmony`. Every field and limit: `phyzome schema edit`.
+The recipe `soft_anchor` writes a soft pulse with an accent every fourth step (`phyzome guide recipes`). For a chord broken into notes, see `phyzome guide harmony`. Every field and limit: `phyzome schema edit OP`.

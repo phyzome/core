@@ -206,6 +206,7 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
         ("schema [NAME]", v(&["schema"])),
         ("schema [NAME]", v(&["schema", "new"])),
         ("schema edit OP", v(&["schema", "edit", "set"])),
+        ("schema edit full", v(&["schema", "edit", "full"])),
         ("new FILE JSON", vec![s("new"), s("song.json"), s(piece)]),
         (
             "edit FILE JSON [--if-match HASH]",

@@ -36,4 +36,4 @@ Locks guard PHYZOME's own edits, not the audio: a release tail or an echo from a
 
 `preferences` records the person's own references and tags (`references`, `prefer`, `avoid`) in the project. PHYZOME never infers them and never acts on them; they are notes for whoever works on the piece next. `reset_preferences` clears them.
 
-Deeper: `phyzome guide harmony`, `phyzome guide errors`; every field and limit: `phyzome schema edit`.
+Deeper: `phyzome guide harmony`, `phyzome guide errors`; every field and limit: `phyzome schema edit OP`.

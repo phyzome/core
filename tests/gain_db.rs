@@ -100,7 +100,7 @@ fn db_alias_and_schema_agree() {
     assert_eq!(alias["alias_for"], "gain");
     assert_eq!(alias["unit"], "dB");
     assert_eq!(alias["off"], "silence");
-    let schema = cli(temp.path(), &["schema", "edit"], true);
+    let schema = cli(temp.path(), &["schema", "edit", "full"], true);
     let variants = &schema["schema"]["$defs"]["edit_op"]["oneOf"][0]["oneOf"];
     let branch = variants
         .as_array()

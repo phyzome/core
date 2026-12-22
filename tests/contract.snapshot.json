@@ -2200,6 +2200,21 @@
       },
       "stdout": "json"
     },
+    "schema edit full | schema edit full | #0": {
+      "exit": 0,
+      "keys": {
+        "command": "string",
+        "dialect": "string",
+        "keywords": "array",
+        "name": "string",
+        "notes": "array",
+        "ok": "boolean",
+        "schema": "object",
+        "usage": "string",
+        "version": "string"
+      },
+      "stdout": "json"
+    },
     "skill install AGENT|--dir DIR [--create-home] [--force] [--dry-run] | skill install --dir skills | #0": {
       "exit": 0,
       "keys": {
@@ -2542,6 +2557,7 @@
     "musician",
     "schema [NAME]",
     "schema edit OP",
+    "schema edit full",
     "new FILE JSON",
     "recipes [JSON]",
     "diagnose FILE [MIX.wav]",

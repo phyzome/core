@@ -628,7 +628,7 @@ not a guarantee that it will be audible in the current patch.
   `bpm` and entire `tempo_map`, not a layer. Beat positions strictly increase,
   a point at zero must match base `bpm`, and a `ramp` needs a successor. A tempo map
   must keep total score duration within 120 seconds.
-- Check `phyzome schema edit` for request shapes and additional constraints.
+- Check `phyzome schema edit OP` for request shapes and additional constraints.
   Wrong types, unknown targets, unsupported settings, duplicate writers and
   out-of-range values fail without committing the batch. `undo FILE` reverses
   a committed batch. Discovery itself creates no history.
@@ -662,7 +662,9 @@ from the new base tempo at beat zero to 120 BPM at beat eight.
 | `params --voice VOICE` | `params`, filtered to one voice: `controls`, `params` and `patch_defaults` keep only that voice's rows (an empty `patch_defaults` entry if it has no patch). An unknown voice is refused with the list of voices. |
 | `musician` | What the editing and checking commands do, with an example request for each: memory (sections, motifs, locks), patterns, recipes, `diagnose`, `suggest`, `preview`, audition, timing and delivery. |
 | `schema [NAME]` | JSON Schema (2020-12) for the project format and every command's JSON input, with the limits, the rules beyond the schema and worked examples; `NAME` is one of the `names` it lists. See [start from nothing](docs/new.md). |
-| `schema edit OP` | `schema edit`, restricted to one op: its one branch of `edit_op`, only the definitions it reaches, and (when any exist) that op's own occurrences in the worked `edit` examples, each as a single op object. No `notes` or `keywords`. An unknown op is refused with the list of op names. |
+| `schema edit` | A short index of the edit ops: each one's name, required and optional fields and what it does, `usage`, and a few worked `examples`. |
+| `schema edit full` | The whole `edit` document, in the form `schema NAME` prints. |
+| `schema edit OP` | `schema edit full`, restricted to one op: its one branch of `edit_op`, only the definitions it reaches, and (when any exist) that op's own occurrences in the worked `edit` examples, each as a single op object. No `notes` or `keywords`. An unknown op is refused with the list of op names. |
 | `recipes [JSON]` | List the recipes, or with `{"id",…}` print one recipe's edit ops for a layer and a span (review them with `diff`, apply with `edit --if-match`). `phyzome guide recipes`. |
 | `diagnose FILE [MIX.wav]` | Read the score in four-second windows (starts, held notes, gaps, harmony), and with the print's `mix.wav` or a stem also its levels, five frequency bands, stereo and loudness; `review` flags what may need a look. `phyzome guide diagnose`, `guide measure`. |
 | `suggest FILE JSON` | Compare the notes a layer holds at two beat positions and propose a voicing for the second that keeps common tones, or `no_change`. `phyzome guide harmony`. |
@@ -747,7 +749,7 @@ For `set`, supply exactly one of `value` (absolute) or numeric `by` (relative, *
 
 To reach an exact endpoint, prefer `value`. Bounds apply to the parsed floating-point numbers before rounding the sum: for example, tone 0.8 plus 0.2 is just over 1 in binary and is refused. Use `{"op":"set","layer":"bass","param":"tone","value":1}` instead.
 
-`add_layer` appends an empty layer set up as `new` sets up a starting layer (only `id` and `voice` are required; see the [starting levels](docs/new.md#starting-levels-per-voice)). `remove_layer` refuses the only layer. `length` changes the score's length in beats; everything in the score must still fit. All three are refused under any lock. `schema edit` describes every op.
+`add_layer` appends an empty layer set up as `new` sets up a starting layer (only `id` and `voice` are required; see the [starting levels](docs/new.md#starting-levels-per-voice)). `remove_layer` refuses the only layer. `length` changes the score's length in beats; everything in the score must still fit. All three are refused under any lock. `schema edit` lists every op and `schema edit OP` describes one.
 
 - `set` controls linear `gain` 0–2, `pan` −1 (left) to 1 (right), [width and bass_mono_hz](#placement-and-width), `tone` and `space` 0–1, boolean `mute`, or `voice`: `kick`, `bass`, `hat`, `snare`, `pad`, `lead`, `pluck`, `poly`, `round`, `velvet`, `thump`, `rim`, `tick`. Patch voices also accept the appropriate [synth](#shape-a-patch) or [drum](#compare-drum-sounds) fields. `values` sets several of these (not `voice`) in one op, as `{"param":value,…}` or `{"param":{"by":delta}}` for `gain_db`/`tone`.
 - `set` also accepts `gain_db` (numeric dB up to `20*log10(2)` or `"silence"` for zero). This alias converts to stored `gain`; use `params` → `set.static_only.gain_db` for exact limits. Lanes still use amplitude. `levels FILE` reports both forms and isolated one-second sample peaks before ducking, trim and rounding. See [cache](docs/cache.md).
@@ -765,7 +767,7 @@ Every intermediate state must validate. For an ordinary, well-formed batch withi
 
 Successful `diff` and `edit` may include `warnings` (strings with zero-based op indexes). They describe the final score, not intermediate states. A fixed value such as `tone` under a lane or gesture is saved but overridden. This check excludes `pan` and `lfo_hz`, whose fixed settings can still affect samples. A continuous bed without notes ignores `cutoff_hz` and `resonance`; use noise filters. Custom resonators bypass `body` and `strike`, and `tune_semitones` unless `resonator_key` is set; with noise off they also bypass `damping`, `decay_ms`, `tone` and CC1. A `poly` lane holding `fm_index` at or above 1 masks `tone`, unless `mod_filter` or `noise_level` is in use. `cutoff_tracking` needs a set or laned `cutoff_hz`, `noise_resonance` needs `noise_lowpass_hz`, and `pulse_width` needs an `osc_wave` with a pulse. `delay_sync_beats` warns when its time passes 1.5 seconds or the score has a tempo map. Warnings are advisory, not an exhaustive test for audible changes.
 
-The remaining ops follow the same batch, guard and undo rules. `phyzome schema edit` gives every field and limit.
+The remaining ops follow the same batch, guard and undo rules. `phyzome schema edit OP` gives one op's fields and limits.
 
 - Audio layers (voice `audio`; place a recording with `audio import`): `clip` adds, moves, trims, splits, repeats, sets or removes one clip (`phyzome guide audio`, `guide stretch`). `voice_processing` sets a de-esser threshold (`de_ess_db`) and a true-peak limiter ceiling (`ceiling_dbtp`) on an audio layer; `clear_voice_processing` removes them (`guide audio`). `harmony` adds a new audio layer of diatonic harmony clips made from one forward, unsplit clip, chosen by its clip `index` ([vocal harmony](docs/harmony.md), `guide harmony`).
 - `duck` lowers a layer by `drop_db` while another layer, the key, sounds; `clear_duck` removes it (`guide audio`).
