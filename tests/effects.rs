@@ -1048,13 +1048,13 @@ fn passes_open_change_no_sample() {
         rig.words(&[open[0].clone(), open[1].clone(), peak.clone()], &[]),
         rig.words(&[], &[])
     );
-    // Opened again after a sweep, they are out of the way within the 4 ms that
-    // smooth every lane.
+    // Opened again after a sweep, they are out of the way once the 4 ms that
+    // smooth every lane and a fade of 10 ms are over.
     let dry = rig.words(&[], &[]);
     for (param, open) in PASSES {
         let swept = rig.words(&[lane(param, &[(0., 900.), (2., open)]), peak.clone()], &[]);
         assert!(swept[..BEAT] != dry[..BEAT], "{param}");
-        assert_eq!(swept[2 * BEAT + 200..], dry[2 * BEAT + 200..], "{param}");
+        assert_eq!(swept[2 * BEAT + 700..], dry[2 * BEAT + 700..], "{param}");
     }
 }
 
@@ -1071,6 +1071,12 @@ fn passes_keep_one_side_and_fall_twelve_db_an_octave() {
         assert!((-25. ..-23.).contains(&one), "{param} {one}");
         assert!((-14. ..-11.8).contains(&(two - one)), "{param} {one} {two}");
     }
+    // As steep next to the open end.
+    let low = |hz| response(&[lane("high_pass_hz", &[(0., 30.)])], hz);
+    assert!((low(30.) + 3.01).abs() < 0.1, "{}", low(30.));
+    assert!((-13. ..-11.5).contains(&low(15.)), "{}", low(15.));
+    let high = response(&[lane("low_pass_hz", &[(0., 18000.)])], 18000.);
+    assert!((high + 3.01).abs() < 0.1, "{high}");
 }
 
 #[test]
@@ -1124,6 +1130,23 @@ fn passes_sweep_without_a_click_and_survive_jumps() {
     ] {
         let moving = rig.print(&lanes, &[]);
         assert!(step(&channel(&moving[..N], 0)) < 1.1 * still, "{lanes:?}");
+    }
+    // A jump out of, into or past the open end is no louder a step than one
+    // between two cutoffs.
+    let jump = |param: &str, from: f64, to: f64| {
+        let points = json!([{"beat":0,"value":from,"curve":"hold"},{"beat":1,"value":to}]);
+        let out = rig.print(&[json!({"param":param,"points":points})], &[]);
+        step(&channel(&out[BEAT / 2..3 * BEAT / 2], 0))
+    };
+    for (param, open, one, two) in [
+        ("high_pass_hz", 20., 41., 2000.),
+        ("low_pass_hz", 20000., 15000., 300.),
+    ] {
+        for (a, b) in [(one, two), (two, one)] {
+            let end = |x: f64| if x == one { open } else { x };
+            let (plain, opened) = (jump(param, a, b), jump(param, end(a), end(b)));
+            assert!(opened <= 1.2 * plain, "{param} {a} {b}: {opened} {plain}");
+        }
     }
     let rig = Rig::new(&noise(0.999, N));
     let jumps = |param: &str, by: usize, values: [f64; 5]| {

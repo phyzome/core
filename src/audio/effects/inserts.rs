@@ -37,16 +37,19 @@ impl Bell {
 
 /// Where the pass filters are out of the way entirely.
 const OPEN: [f64; 2] = [20., 20000.];
+/// Ten milliseconds.
+const FADE: u16 = 480;
 
 /// A high-pass, then a low-pass, 12 dB per octave each: the same trapezoidal
-/// filter as `Bell`, which stays stable while its frequency moves. Towards an
-/// open end each fades into its own input, so opening one fully gives back the
-/// exact samples without a step.
+/// filter as `Bell`, which stays stable while its frequency moves. Fully
+/// open, each fades out of the way and gives back the exact samples.
 #[derive(Clone, Default)]
 pub(super) struct Pass {
     set: [f32; 3],
-    /// Per filter: a1, a2, a3, damping and the filtered share.
-    coefficients: [[f64; 5]; 2],
+    /// Per filter: a1, a2, a3 and damping.
+    coefficients: [[f64; 4]; 2],
+    /// Per filter: how far it is faded in, 0..=FADE. None before the first frame.
+    faded: Option<[u16; 2]>,
     state: [[[f64; 2]; 2]; 2],
 }
 
@@ -57,20 +60,30 @@ impl Pass {
             // The Q runs from Butterworth to 12, as for the noise bed.
             const FLAT: f64 = std::f64::consts::FRAC_1_SQRT_2;
             let damping = 1. / (FLAT * (12. / FLAT).powf(f64::from(peak)));
-            let shares = [
-                f64::from(high) / OPEN[0] - 1.,
-                4. * (OPEN[1] / f64::from(low) - 1.),
-            ];
             for (i, hz) in [high, low].into_iter().enumerate() {
                 let g = (std::f64::consts::PI * f64::from(hz) / RATE as f64).tan();
                 let a = 1. / (1. + g * (g + damping));
-                self.coefficients[i] = [a, g * a, g * g * a, damping, shares[i].clamp(0., 1.)];
+                self.coefficients[i] = [a, g * a, g * g * a, damping];
             }
         }
+        // An open filter is left out. It comes and goes over FADE frames, however
+        // fast its lane jumps, and a layer that starts filtered needs no fade.
+        let wanted = [high > OPEN[0] as f32, low < OPEN[1] as f32];
+        let faded = self
+            .faded
+            .get_or_insert(wanted.map(|w| if w { FADE } else { 0 }));
+        for (f, w) in faded.iter_mut().zip(wanted) {
+            *f = if w {
+                (*f + 1).min(FADE)
+            } else {
+                f.saturating_sub(1)
+            };
+        }
+        let shares = faded.map(|f| f64::from(f) / f64::from(FADE));
         std::array::from_fn(|ch| {
             let mut x = f64::from(input[ch]);
             let mut moved = false;
-            for (i, [a1, a2, a3, damping, share]) in self.coefficients.into_iter().enumerate() {
+            for (i, [a1, a2, a3, damping]) in self.coefficients.into_iter().enumerate() {
                 let [band, low] = &mut self.state[i][ch];
                 let v3 = x - *low;
                 let v1 = a1 * *band + a2 * v3;
@@ -82,6 +95,7 @@ impl Pass {
                     *low = 0.;
                 }
                 // Track the input while open, ready for the next sweep.
+                let share = shares[i];
                 if share > 0. {
                     let wet = if i == 0 { x - damping * v1 - v2 } else { v2 };
                     x += share * (wet - x);
