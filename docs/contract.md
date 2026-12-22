@@ -62,6 +62,17 @@ Compared with 0.6.1, 0.7.0 added:
 - `params --voice VOICE`, `schema edit OP` and `diff FILE JSON --revision`; `values` in a `set` op; the `notes` op.
 - Rust 1.100 minimum (may rise in any minor release); no project-format change.
 
+## What 0.7.1 added
+
+Compared with 0.7.0, 0.7.1 added inputs only, all optional:
+
+- `set`: `cutoff_hz`, `resonance`, `pulse_width` (each also `auto`), `filter_mode`, `osc_wave`, `lfo2_hz`, `lfo2_depth`, `lfo2_wave`, `lfo2_target`, `sweep_semitones`, `sweep_ms`; more choices for `lfo_wave` and `lfo_target`.
+- Lanes and gesture links: `crush`, `fold`, `hard_clip`, `ping_pong`, `delay_sync_beats`, `noise_resonance`, `pulse_width`.
+- `performance`: `fm_index`, `cutoff_tracking`, and the `mod_attack_ms`, `vel_mod_amount` and `noise_level` families.
+- `resonators`: `resonator_key`, and up to eight modes.
+
+The project format stays version 1. Projects without these render identically.
+
 ## Project files
 
 1. **Saved by 0.5.1 or later:** a project file opens and renders in every later 0.x version.

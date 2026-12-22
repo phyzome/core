@@ -2665,9 +2665,12 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "resonators.modes",
-        "Replace all modes on thump, rim or tick.",
+        "Replace all modes on thump, rim or tick, 1 to 8 of them.",
     ),
-    ("resonator.frequency_hz", "Absolute sine frequency in Hz."),
+    (
+        "resonator.frequency_hz",
+        "Sine frequency in Hz, as heard at resonator_key or, without one, at every key.",
+    ),
     ("resonator.amplitude", "Linear weight before hit gain."),
     (
         "resonator.decay_ms",
@@ -2717,7 +2720,7 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "tone",
-        "Base brightness of the layer: 0 dark, 1 bright; CC1, lanes and the LFO move around it.",
+        "Base brightness of the layer: 0 dark, 1 bright; CC1, lanes and an LFO on the filter move around it.",
     ),
     (
         "space",
@@ -2737,11 +2740,11 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "layer.performance",
-        "How the voice plays: legato lines, glide, amp and filter contours, drift (see phyzome params); omit for defaults.",
+        "How each note plays: legato and glide, envelopes, velocity, FM, note noise, drift (see phyzome params); omit for defaults.",
     ),
     (
         "lanes",
-        "Curves over time, one per parameter (cutoff, sends, EQ, gain and more), each overriding that parameter's static value.",
+        "Curves over time, one per parameter (cutoff, sends, inserts, gain and more), each overriding that parameter's static value.",
     ),
     (
         "gestures",
@@ -2824,48 +2827,60 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "lfo_depth",
-        "LFO amount: 0 off; 1 sweeps the filter about ±1.65 octaves or the pitch about ±45 cents.",
+        "LFO amount, 0 off. At 1: filter ±1.65 octaves, pitch ±45 cents, level dips to silence, pan reaches both sides, pulse_width moves ±0.45.",
     ),
     (
         "lfo_target",
-        "What the LFO moves: the filter (brightness), pitch (vibrato), level, pan or pulse_width.",
+        "What the LFO moves: filter (brightness), pitch (vibrato), level (tremolo), pan or pulse_width (poly and velvet).",
     ),
     (
         "lfo_wave",
-        "The LFO's shape: sine (smooth), triangle, square, sample_hold or smooth_random.",
+        "LFO shape: sine, triangle, square, sample_hold (a new random level each cycle) or smooth_random (glides between them).",
     ),
     (
         "cutoff_hz",
-        "Filter cutoff in Hz; omitted, the voice's own, which set restores with \"auto\".",
+        "Fixed filter cutoff in Hz: tone, CC1, velocity and key no longer move it. Omitted, the voice's own, which set restores with \"auto\".",
     ),
     (
         "resonance",
-        "Filter resonance, 0..1; omitted, the voice's own, which set restores with \"auto\".",
+        "Peak at the cutoff, 0..1 (1 is about 12 dB); omitted, the voice's own, which set restores with \"auto\".",
     ),
     (
         "pulse_width",
-        "Poly and velvet: pulse width; omitted, the voice's own, which set restores with \"auto\".",
+        "Poly and velvet: pulse width, 0.5 hollow, towards 0.05 or 0.95 thin; omitted, the voice's own, which set restores with \"auto\".",
     ),
-    ("filter_mode", "What the filter passes: low, band or high."),
+    (
+        "filter_mode",
+        "What the filter keeps: low (below the cutoff), band (around it) or high (above it). Band and high are quieter; use gain_db.",
+    ),
     (
         "osc_wave",
-        "Oscillator waveform; default is the voice's own.",
+        "Oscillator waveform; default is the voice's own. Round keeps its sine sub, velvet its lower octave.",
     ),
-    ("lfo2_hz", "Second LFO rate in cycles per second."),
-    ("lfo2_depth", "Second LFO amount; 0 is off."),
-    ("lfo2_wave", "The second LFO's shape."),
-    ("lfo2_target", "What the second LFO moves."),
+    (
+        "lfo2_hz",
+        "Second LFO rate in cycles per second; no lane moves it.",
+    ),
+    (
+        "lfo2_depth",
+        "Second LFO amount, 0 off; it reaches as far as lfo_depth.",
+    ),
+    ("lfo2_wave", "The second LFO's shape, as lfo_wave."),
+    (
+        "lfo2_target",
+        "What the second LFO moves, as lfo_target; two on one target add up.",
+    ),
     (
         "sweep_semitones",
-        "Pitch distance of each strike's sweep, in semitones; 0 is none.",
+        "Where each strike's tone starts, in semitones from its pitch, before it settles; the noise stays. 0 is none.",
     ),
     (
         "sweep_ms",
-        "Length of the strike's pitch sweep, in milliseconds.",
+        "How fast the strike's sweep settles, in milliseconds: about a third is left after this time.",
     ),
     (
         "resonator_key",
-        "MIDI key at which the custom bank sounds as written; omitted, note keys leave it unchanged.",
+        "MIDI key at which the custom bank sounds as written; other keys and tune_semitones move it. Omitted, every key sounds alike.",
     ),
     (
         "mod_attack_ms",
@@ -2877,11 +2892,11 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "mod_sustain",
-        "Modulation envelope: level held while the note lasts, 0..1.",
+        "Modulation envelope: level held while the note lasts, 0..1 of each amount.",
     ),
     (
         "mod_release_ms",
-        "Modulation envelope: release time after the note ends, in milliseconds.",
+        "Modulation envelope: release time after the note ends, in milliseconds; it does not lengthen the note.",
     ),
     (
         "mod_pitch_semitones",
@@ -2893,45 +2908,51 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "mod_resonance",
-        "How far the modulation envelope moves the resonance.",
+        "How far the modulation envelope moves the resonance, within 0..1.",
     ),
     (
         "mod_fm_index",
-        "How far the modulation envelope moves the FM index, in radians.",
+        "How far the modulation envelope moves the FM index, in radians: 2 with a short decay is a bell.",
     ),
     (
         "mod_level_db",
-        "How far the modulation envelope moves the level, in dB.",
+        "How far the modulation envelope moves the note's level, in dB.",
     ),
-    ("performance.fm_index", "FM index of each note, in radians."),
+    (
+        "performance.fm_index",
+        "FM index of each note, in radians; an fm_index lane or gesture wins over it.",
+    ),
     (
         "mod_filter",
-        "How much the modulator shakes the filter cutoff, 0..1.",
+        "Share of the operator (fm_index, am_depth, ring_mix) sent through the voice's filter instead of around it, 0..1.",
     ),
     (
         "cutoff_tracking",
-        "How far a set or laned cutoff follows the note's key; 0 not at all.",
+        "How far a set or laned cutoff follows the note's key: 1 is an octave per octave from key 60, 0 not at all.",
     ),
     (
         "vel_cutoff_octaves",
-        "How far velocity moves the cutoff, in octaves.",
+        "How far full velocity moves the cutoff, in octaves; softer notes move it less.",
     ),
     (
         "vel_fm_index",
-        "How far velocity moves the FM index, in radians.",
+        "How far full velocity moves the FM index, in radians; softer notes move it less.",
     ),
     (
         "vel_mod_amount",
-        "How much velocity scales the modulation envelope, 0..1.",
+        "How much velocity scales the five mod_ amounts: 0 not at all, 1 fully.",
     ),
-    ("noise_level", "Level of the noise inside each note, 0..1."),
+    (
+        "noise_level",
+        "Noise inside each note, before the filter, 0..1; at 1 about as loud as the oscillators.",
+    ),
     (
         "noise_attack_ms",
         "The note noise's rise time in milliseconds.",
     ),
     (
         "noise_decay_ms",
-        "The note noise's decay time in milliseconds.",
+        "The note noise's decay time in milliseconds, down to silence; it never outlasts the note.",
     ),
     (
         "detune_cents",
@@ -2991,7 +3012,7 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "stable",
-        "Drops the note's start time from its small variations (seeded by key, not by time). The synths' LFO still follows the clock, so identical strikes there also need lfo_depth 0.",
+        "Drops the note's start time from its small variations (seeded by key, not by time). The synths' LFOs still follow the clock, so identical strikes there also need lfo_depth and lfo2_depth 0.",
     ),
     (
         "legato",

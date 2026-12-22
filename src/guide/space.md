@@ -14,13 +14,17 @@ Values finished pieces made with PHYZOME used: `pad: space 0.17–0.77`, `velvet
 
 The lane controls `delay_send`, `room_send` and `chorus_send` feed separate effects, each shaped on its own:
 
-- Echo: `delay_ms` sets the time (in milliseconds, not tied to the tempo), `delay_feedback` how many repeats, `delay_hz` how dark the repeats get.
+- Echo: `delay_ms` sets the time in milliseconds, or `delay_sync_beats` in beats, `delay_feedback` how many repeats, `delay_hz` how dark the repeats get.
 - Room: `room_decay` sets roughly how long it rings, in seconds; `room_damping` darkens it.
 - Chorus: two gently moving copies on the opposite sides.
 
 A send controls what goes in: closing it lets echoes already sent finish, and opening it does not echo notes that came before. Set one with a one-point lane, or move it with several points:
 
 `{"op":"lane","layer":"pad","lane":{"param":"room_send","points":[{"beat":0,"value":0.4}]}}`
+
+For echoes in time, `delay_sync_beats 0.75` is a dotted eighth; above zero it replaces `delay_ms`. It follows the base `bpm`, not a tempo map, and a time outside `delay_ms 10–1500` is held at that limit. Switch it with `hold` points: a slope would run through every time in between.
+
+`ping_pong 1` makes the repeats alternate left and right, whatever the source; a sound already on one side echoes about three decibels quieter.
 
 Values the same pieces used: `velvet: room_decay 2.45–2.85`, `velvet: room_damping 0.46–0.53`, and in two pieces `pad: room_decay 3.28–3.41`, `pad: room_send 0.64–0.67`.
 

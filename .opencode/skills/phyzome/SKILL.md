@@ -62,10 +62,16 @@ change song.json '{"op":"set","layer":"bass","values":{"tone":0.3,"gain_db":{"by
 "$p" audition song.json bass-alone.wav '{"start":32,"end":64,"solo":["bass"]}'
 ```
 
-One note: `modify` replaces note `index` (indexes from `phyzome inspect FILE`), `remove` deletes it (highest index first) and `velocity` adds `delta` to notes starting in a beat range:
+One note: `modify` replaces note `index` (see `phyzome inspect FILE`), `remove` deletes it (highest index first), `velocity` adds `delta` to notes starting in a beat range:
 
 ```sh
 change song.json '[{"op":"modify","layer":"lead","index":1,"note":{"beat":10,"len":2,"key":74,"vel":84}},{"op":"velocity","layer":"hat","start":16,"end":24,"delta":-8}]'
+```
+
+Transpose a layer in place (up to 256 notes): capture the full score length, replay it over itself, drop the motif. `phyzome schema edit replay` shows the shape.
+
+```sh
+change song.json '[{"op":"capture","id":"all","layer":"lead","start":0,"end":64},{"op":"replay","id":"all","layer":"lead","start":0,"transpose":12,"replace":true},{"op":"remove_motif","id":"all"}]'
 ```
 
 Deeper: `phyzome guide mixing`, `phyzome guide space`, `phyzome guide motion`; `phyzome schema audition`.
@@ -73,7 +79,7 @@ Deeper: `phyzome guide mixing`, `phyzome guide space`, `phyzome guide motion`; `
 ## 3. Hit an exact length and marked moments
 
 1. Ask `fit` for tempos that put every marker (seconds) on the beat grid. Take `bpm` and `score_beats` from the first candidate whose `misses` is empty.
-2. Create the project with those values (`beats`, not `bars`) and start a note at each marker's `score_beat`. Below, a held D minor chord (keys 50, 57, 62) runs under the whole cue.
+2. Create the project with those values (`beats`, not `bars`) and start a note at each marker's `score_beat`.
 3. Check the score against the same request with `"land":"note"`; `pass` must be true. A failed check still exits 0, so read `pass`.
 
 ```sh
@@ -130,13 +136,13 @@ Reference ranges are the middle half of settings in finished pieces. See `phyzom
 
 **Register first.** Try shifting an octave before reshaping the patch (`phyzome guide bass`).
 
-**Synths.** `poly` suits chords and drifting stereo parts, `velvet` thick pads and leads, `round` bass (mono). `tone` sets brightness, `drive` saturation, `detune_cents` the spread between oscillators; the LFO (`lfo_hz`, `lfo_depth`) moves the filter or pitch. Reference ranges: `poly: tone 0.31–0.43`, `round: tone 0.27–0.44`, `velvet: thickness 0.48–0.78`. Set `voice` first: changing it resets `synth`/`drum` (so `drive`, `detune_cents` and the LFO), but not `tone`. `phyzome params --voice poly` lists just its controls and ranges.
+**Synths.** `poly` suits chords and drifting stereo parts, `velvet` thick pads and leads, `round` bass (mono). `tone` sets brightness, `drive` saturation, `detune_cents` the spread between oscillators; the LFO (`lfo_hz`, `lfo_depth`) moves brightness, pitch, level, pan or pulse width (`phyzome guide modulation`). Reference ranges: `poly: tone 0.31–0.43`, `round: tone 0.27–0.44`, `velvet: thickness 0.48–0.78`. Set `voice` first: changing it resets `synth`/`drum` (so `drive`, `detune_cents` and the LFO), but not `tone`.
 
 **Defaults are not the reference.** `new` and `add_layer` write each voice's default patch, more detuned than finished pieces were and with the LFO moving: `round: detune_cents 3`, `poly: detune_cents 7`, `round: lfo_depth 0.12`, `poly: lfo_depth 0.28`. Finished pieces used `round: detune_cents 0.85–1.4` and `poly: detune_cents 2.54–4.5`. `phyzome guide synths` compares every field.
 
-**Drums.** `thump` (kick), `rim` (snare) and `tick` (hat) take `noise`, `strike`, `damping`, `decay_ms`, `body` and `tune_semitones`. For less hiss, more `damping` lowered the top band by five to eight decibels on every kit voice tested; less `noise` did more on `rim` and `thump`, and on `tick` it depends on the key (`phyzome guide drums`).
+**Drums.** `thump` (kick), `rim` (snare) and `tick` (hat) take `noise`, `strike`, `damping`, `decay_ms`, `body` and `tune_semitones`. For less hiss, more `damping` lowered the top band by five to eight decibels; less `noise` did more on `rim` and `thump`, and on `tick` it depends on the key (`phyzome guide drums`).
 
-**Small moves.** For `set`, use exactly one of `value` (absolute) or numeric `by` (relative, only for `gain_db` and `tone`). `{"op":"set","layer":"bass","param":"gain_db","by":3}` adds three decibels: `gain 0.42` becomes about `gain 0.593266`. Silence stays silent. Maximum ≈+6.02 dB. That is `gain 2`; use "silence" for zero. For brightness try `{"op":"set","layer":"bass","param":"tone","by":0.05}` to go from `tone 0.40` to `tone 0.45`. Stay within `tone 0–1`. Out-of-range results are refused, not clamped. Common trim can lower all stems when one gets louder.
+**Small moves.** For `set`, use exactly one of `value` (absolute) or numeric `by` (relative, only for `gain_db` and `tone`). `{"op":"set","layer":"bass","param":"gain_db","by":3}` adds three decibels: `gain 0.42` becomes about `gain 0.593266`. Maximum ≈+6.02 dB; use "silence" for zero. For brightness try `{"op":"set","layer":"bass","param":"tone","by":0.05}` to go from `tone 0.40` to `tone 0.45`. Stay within `tone 0–1`. Out-of-range results are refused, not clamped. Common trim can lower all stems when one gets louder.
 
 **Common mistakes.**
 

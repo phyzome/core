@@ -416,20 +416,66 @@ Only `pad.wav` should be listed (if every stem changed, compare the two response
 
 ## Shape a patch
 
-For `poly`, `round` and `velvet`, the optional `layer.synth` object stores the patch. Omit the whole object for voice defaults. With `edit`, use the **bare field name** as `param`, not `synth.lfo_hz`. `tone` is the baseline timbre. The LFO repeats in seconds; CC1 is an independent lane of points in beats. Changing the LFO does not rewrite that lane.
+For `poly`, `round` and `velvet`, the optional `layer.synth` object stores the patch. Omit the whole object for voice defaults. With `edit`, use the **bare field name** as `param`, not `synth.lfo_hz`. `tone` is the baseline timbre. The LFOs repeat in seconds; CC1 is an independent lane of points in beats. Changing an LFO does not rewrite that lane.
 
 | Synth parameter | Accepted values | Controls |
 | --- | --- | --- |
 | `lfo_hz` | 0.01–12 | Cycles per second, independent of BPM |
 | `lfo_depth` | 0–1 | Modulation amount |
-| `lfo_target` | `"filter"` or `"pitch"` | What moves |
-| `lfo_wave` | `"sine"` or `"triangle"` | Shape of the cycle |
+| `lfo_target` | `"filter"`, `"pitch"`, `"level"`, `"pan"` or `"pulse_width"` (not on `round`) | What moves |
+| `lfo_wave` | `"sine"`, `"triangle"`, `"square"`, `"sample_hold"` or `"smooth_random"` | Shape of the cycle; the last two take a new random level each cycle, jumping or gliding, the same in every render |
+| `lfo2_hz`, `lfo2_depth`, `lfo2_wave`, `lfo2_target` | As the first LFO; defaults 1, 0 (off), `"sine"`, `"filter"` | A second LFO. On one target the two add up; `lfo_hz` and `lfo_depth` lanes move only the first |
+| `osc_wave` | `"default"`, `"saw"`, `"pulse"`, `"triangle"` or `"sine"` | Waveform of the main oscillators, still filtered and driven. `round` keeps its sine sub, `velvet` its lower octave |
+| `pulse_width` | 0.05–0.95 or `"auto"` (`poly` and `velvet` only) | Width of the pulse: 0.5 hollow, towards either end thin. Exactly steady only at `drift` 0; no effect with `osc_wave` saw, triangle or sine |
+| `cutoff_hz` | 35–16000 or `"auto"` | Fixed filter cutoff in Hz. `tone`, CC1, velocity and the key stop moving it; LFOs and envelopes still do |
+| `resonance` | 0–1 or `"auto"` | Peak at the cutoff, about 12 dB at 1 |
+| `filter_mode` | `"low"`, `"band"` or `"high"` | What the filter keeps: below, around or above the cutoff |
 | `detune_cents` | 0–30 | Pitch spread in cents |
 | `drive` | 0–1 | Saturation |
 | `attack_ms` | 1–2500 | Rise time in milliseconds |
 | `release_ms` | 10–3000 | Fade time after note-off in milliseconds |
 | `thickness` | 0–1 | Detuned oscillator pairs and lower octave contribution (`velvet` only) |
 | `pwm` | 0–1 | Pulse-width modulation amount (`velvet` only) |
+
+`"auto"` removes a set `cutoff_hz`, `resonance` or `pulse_width` and gives the voice back its own. A lane or gesture on the same control wins over the set value.
+
+At depth 1 an LFO moves the filter by about ±1.65 octaves, the pitch by ±45 cents, the pan to both sides of where it is and the pulse width by ±0.45. On `level` it only makes the note quieter, down to silence at depth 1. Level and pan act on the notes before the effects and leave a `continuous` noise bed alone.
+
+`band` and `high` are not corrected for loudness. On a test chord with the cutoff at 1200 Hz both were about 6 dB quieter than `low`, and on a low `round` note 12 dB. Raise `gain_db` to match. Very narrow pulses alias on high keys, more than a saw does.
+
+### Movement inside each note
+
+These `performance` options work on `poly`, `round` and `velvet`. The `performance` op replaces the whole object, so send every option you want to keep.
+
+| Performance option | Range (default) | What it does |
+| --- | --- | --- |
+| `mod_attack_ms`, `mod_decay_ms`, `mod_sustain`, `mod_release_ms` | 1–2500 (10), 1–5000 (300), 0–1 (0), 10–3000 (200) | Times and held level of a modulation envelope in each note. It never lengthens the note, and a legato join does not restart it |
+| `mod_pitch_semitones` | −12–12 (0) | How far that envelope moves the pitch |
+| `mod_cutoff_octaves` | −5–5 (0) | The cutoff, set or the voice's own; adds to `filter_octaves` |
+| `mod_resonance` | −1–1 (0) | The resonance, held within 0–1 |
+| `mod_fm_index` | −2–2 (0) | The FM index |
+| `mod_level_db` | −24–24 (0) | The level of the note, before the effects |
+| `vel_cutoff_octaves` | −5–5 (0) | How far full velocity moves the cutoff |
+| `vel_fm_index` | −2–2 (0) | How far full velocity moves the FM index |
+| `vel_mod_amount` | 0–1 (0) | How much velocity scales the five `mod_` amounts above; not `filter_octaves` or the `vel_` options |
+| `cutoff_tracking` | 0–2 (0) | How far a set or laned cutoff follows the key: 1 is an octave per octave, counted from key 60. The voice's own cutoff follows the key already |
+| `fm_index` | 0–2 (0) | A fixed FM index; an `fm_index` lane or gesture wins over it |
+| `mod_filter` | 0–1 (0) | Share of the operator (`fm_index`, `am_depth`, `ring_mix`) that goes through the voice's filter and saturation instead of around them; nothing without an operator |
+| `noise_level` | 0–1 (0) | White noise in each note, before the filter; 1 is about as loud as the oscillators |
+| `noise_attack_ms`, `noise_decay_ms` | 1–2500 (10), 1–5000 (300) | How the noise rises and dies away; it never outlasts the note |
+
+**A bell:** `mod_fm_index` 2 with `mod_attack_ms` 1, `mod_decay_ms` 300 and `mod_sustain` 0 strikes bright and settles to a pure sine. While `mod_fm_index` or `vel_fm_index` is in use, the operator replaces the voice by the base index plus the positive amounts, at most fully, for soft notes as much as for loud ones; the index then sets only the brightness. High keys with a high `mod_ratio` lose their upper overtones.
+
+**Noise beside an operator:** where the operator replaces only part of the voice and `drive` is up, switching `noise_level` on also makes the voice a little louder, by up to about 3 dB at full drive. `gear_mix` replaces the noise as it replaces the voice.
+
+```jsonl
+{"op":"set","layer":"chord","values":{"cutoff_hz":900,"resonance":0.6,"lfo2_target":"pan","lfo2_hz":0.3,"lfo2_depth":0.5}}
+{"op":"set","layer":"chord","param":"cutoff_hz","value":"auto"}
+{"op":"performance","layer":"chord","performance":{"mod_fm_index":2,"mod_attack_ms":1,"mod_decay_ms":300,"decay_ms":1500,"sustain":0}}
+{"op":"performance","layer":"chord","performance":{"noise_level":0.3,"noise_attack_ms":1,"noise_decay_ms":40}}
+```
+
+See `phyzome guide filter` and `phyzome guide modulation`.
 
 **Slow the filter movement:** on a new one-layer `velvet` score holding a G major chord, set the LFO rate to 0.05 Hz: a cycle lasts 20 seconds. This is one undo step.
 
@@ -462,7 +508,7 @@ The JSON and the MIDI differ only at `chords.synth.lfo_hz`: the MIDI bytes chang
 
 ## Compare drum sounds
 
-The eight-bar score below uses `thump` on `kick`, `rim` on `snare`, and `tick` on `hat`. The new voices store settings under `layer.drum`. Omit the entire object for voice defaults or provide all six fields. Use flat `set` parameters, e.g. `noise`, not `drum.noise`. The original `kick`, `snare` and `hat` voices do not have these fields. Set `voice` before editing the new patch.
+The eight-bar score below uses `thump` on `kick`, `rim` on `snare`, and `tick` on `hat`. The new voices store settings under `layer.drum`. Omit the entire object for voice defaults or provide the first six fields below; the sweep is optional. Use flat `set` parameters, e.g. `noise`, not `drum.noise`. The original `kick`, `snare` and `hat` voices do not have these fields. Set `voice` before editing the new patch.
 
 | Drum parameter | Range | What to listen for |
 | --- | --- | --- |
@@ -472,6 +518,10 @@ The eight-bar score below uses `thump` on `kick`, `rim` on `snare`, and `tick` o
 | `decay_ms` | 20–600 | Dry envelope limit in milliseconds; the note gate may shorten it, and effects can outlast it |
 | `tune_semitones` | −12–12 | Tuning relative to the note, in semitones |
 | `body` | 0–1 | Weight of the lower modes beneath the attack |
+| `sweep_semitones` | −24–24 (default 0) | Where the tone of each strike starts, relative to its pitch, before it settles: 12 is a harder knock, a negative value rises. The noise does not move |
+| `sweep_ms` | 1–500 (default 60) | How fast the sweep settles; about a third is left after this time |
+
+The sweep works on the stock tones and on custom `resonators`, and has no lane. Tones pushed very high fade out instead of aliasing: stock tones from 15 to 19 kHz, moved custom modes from 18 to 19.5 kHz.
 
 This keeps the score's notes, CC1, gains and backing fixed and makes `hat` and `snare` darker and less hissy: snare `noise` from its default 0.16 to 0.07 and `tone` from 0.41 to 0.31; the hat's `noise` from 0.04 to 0 and its `tone` from 0.36 to 0.26.
 
@@ -514,7 +564,28 @@ Compare the **same passage** in the mixes at a similar listening level first; do
 
 Three independent layer fields use the same flat `set` syntax. `pan` (−1 left, 0 center, +1 right) balances the channels. `width` (0–1.6, default 1) scales the difference between the channels; zero collapses them before pan. It cannot widen an identical left/right signal. `bass_mono_hz` (default 0 off, otherwise 40–300 Hz) reduces low-frequency differences gradually, not at a hard cutoff. The CLI omits both fields at their defaults. A wide pad might use width 1.4 with a cutoff near 120 Hz.
 
-The renderer combines dry sound, Space and any independent returns before optional EQ, compression and color. It preserves the mid signal, reduces low frequencies in the side signal and scales the remaining side by `width`. DC filtering, pan, gain and the end fade follow. A panned layer can still lean to one side at low frequencies. Compare the same passage in the mix and the changed stem at matched playback levels. Check bass side energy, left/right balance, correlation, mono fold and peaks before accepting a move. Don't widen or center everything automatically.
+The renderer combines dry sound, Space and any independent returns before optional EQ, compression, `color`, `crush`, `fold` and `hard_clip`, in that order. It preserves the mid signal, reduces low frequencies in the side signal and scales the remaining side by `width`. DC filtering, pan, gain and the end fade follow. A panned layer can still lean to one side at low frequencies. Compare the same passage in the mix and the changed stem at matched playback levels. Check bass side energy, left/right balance, correlation, mono fold and peaks before accepting a move. Don't widen or center everything automatically.
+
+### Echo and grit lanes
+
+These lane controls work on every voice, audio layers included, and are off at 0. Give one a single point for a fixed value.
+
+| Lane | Range | What it does |
+| --- | --- | --- |
+| `delay_sync_beats` | 0–4 beats | Above 0, the time of the `delay_send` echo in beats, in place of `delay_ms`. It follows the base `bpm`, not the tempo map, and is held within 10–1500 ms. Use `hold` points to switch it on or off |
+| `ping_pong` | 0–1 | At 1 the echoes alternate left and right. A source on one side echoes about 3 dB quieter |
+| `crush` | 0–1 | Fewer bits and a lower sample rate: at 1 about 4 bits and a sixteenth of the rate |
+| `fold` | 0–1 | Peaks past full scale turn back and add overtones. Adds level: 0.3 added about 5 dB on a test chord |
+| `hard_clip` | 0–1 | Up to 24 dB of drive into a flat ceiling at full scale. Adds level: 0.3 added about 8 dB on the same chord |
+
+`crush`, `fold` and `hard_clip` alias by design. Compare them at matched loudness: lower `gain` first.
+
+```jsonl
+{"op":"lane","layer":"chord","lane":{"param":"delay_send","points":[{"beat":0,"value":0.4}]}}
+{"op":"lane","layer":"chord","lane":{"param":"delay_sync_beats","points":[{"beat":0,"value":0.75}]}}
+{"op":"lane","layer":"chord","lane":{"param":"ping_pong","points":[{"beat":0,"value":1}]}}
+{"op":"lane","layer":"hat","lane":{"param":"crush","points":[{"beat":0,"value":0.3}]}}
+```
 
 ### Frame-aligned comparison
 
@@ -692,14 +763,14 @@ To reach an exact endpoint, prefer `value`. Bounds apply to the parsed floating-
 
 Every intermediate state must validate. For an ordinary, well-formed batch within limits, `diff` and `edit` report one diagnostic per failing operation in `error`, in input order (zero-based). Each operation sees successful predecessors but not changes from failed ones. Fix the whole batch and preview again: an earlier failure can cause later errors. Invalid JSON, unreadable numbers, batch limits and the standalone `harmony` rule can reject the request before individual checks. Any validation failure rejects the batch without saving. A no-op adds no undo step.
 
-Successful `diff` and `edit` may include `warnings` (strings with zero-based op indexes). They describe the final score, not intermediate states. A fixed value such as `tone` under a lane or gesture is saved but overridden. This check excludes `pan` and `lfo_hz`, whose fixed settings can still affect samples. A continuous bed without notes ignores `cutoff_hz` and `resonance`; use noise filters. Custom resonators bypass `tune_semitones`, `body` and `strike`; with noise off they also bypass `damping`, `decay_ms`, `tone` and CC1. A `poly` lane holding `fm_index` at or above 1 masks `tone`. Warnings are advisory, not an exhaustive test for audible changes.
+Successful `diff` and `edit` may include `warnings` (strings with zero-based op indexes). They describe the final score, not intermediate states. A fixed value such as `tone` under a lane or gesture is saved but overridden. This check excludes `pan` and `lfo_hz`, whose fixed settings can still affect samples. A continuous bed without notes ignores `cutoff_hz` and `resonance`; use noise filters. Custom resonators bypass `body` and `strike`, and `tune_semitones` unless `resonator_key` is set; with noise off they also bypass `damping`, `decay_ms`, `tone` and CC1. A `poly` lane holding `fm_index` at or above 1 masks `tone`, unless `mod_filter` or `noise_level` is in use. `cutoff_tracking` needs a set or laned `cutoff_hz`, `noise_resonance` needs `noise_lowpass_hz`, and `pulse_width` needs an `osc_wave` with a pulse. `delay_sync_beats` warns when its time passes 1.5 seconds or the score has a tempo map. Warnings are advisory, not an exhaustive test for audible changes.
 
 The remaining ops follow the same batch, guard and undo rules. `phyzome schema edit` gives every field and limit.
 
 - Audio layers (voice `audio`; place a recording with `audio import`): `clip` adds, moves, trims, splits, repeats, sets or removes one clip (`phyzome guide audio`, `guide stretch`). `voice_processing` sets a de-esser threshold (`de_ess_db`) and a true-peak limiter ceiling (`ceiling_dbtp`) on an audio layer; `clear_voice_processing` removes them (`guide audio`). `harmony` adds a new audio layer of diatonic harmony clips made from one forward, unsplit clip, chosen by its clip `index` ([vocal harmony](docs/harmony.md), `guide harmony`).
 - `duck` lowers a layer by `drop_db` while another layer, the key, sounds; `clear_duck` removes it (`guide audio`).
-- `continuous` gives a `poly`, `round` or `velvet` layer a seeded `white`, `pink` or `brown` noise source that sounds without notes, shaped by `noise_lowpass_hz` and `noise_highpass_hz` lanes; `clear_continuous` removes it (`params`).
-- `resonators` replaces the pitched modes of a `thump`, `rim` or `tick` layer with one to five fixed-frequency modes; `clear_resonators` restores them (`guide drums`).
+- `continuous` gives a `poly`, `round` or `velvet` layer a seeded `white`, `pink` or `brown` noise source that sounds without notes, shaped by `noise_lowpass_hz` and `noise_highpass_hz` lanes, with a peak at the low-pass from a `noise_resonance` lane (0–1; nothing without `noise_lowpass_hz`); `clear_continuous` removes it (`params`).
+- `resonators` replaces the pitched modes of a `thump`, `rim` or `tick` layer with one to eight modes. Without `resonator_key` they sound the same on every key; with it (a MIDI key, 0–127) the bank sounds as written at that key and follows other keys and `tune_semitones`, with unchanged decay times. The op replaces both; `clear_resonators` restores the stock modes (`guide drums`).
 - `section`, `remove_section`, `capture`, `replay`, `remove_motif`, `lock`, `unlock`, `preferences` and `reset_preferences` edit the score's memory: named sections, captured phrases, locks and preferences (`guide memory`).
 
 ### Project and MIDI limits
