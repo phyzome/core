@@ -327,9 +327,22 @@ fn no_declared_control_is_heard_yet() {
     let d = tmp.path();
     let plain = print(d, "plain");
     let mut ops = vec![];
+    // Times, scales and shares with nothing to act on.
+    let idle = [
+        "mod_attack_ms",
+        "mod_decay_ms",
+        "mod_sustain",
+        "mod_release_ms",
+        "mod_filter",
+        "cutoff_tracking",
+        "vel_mod_amount",
+        "noise_attack_ms",
+        "noise_decay_ms",
+    ];
     for layer in ["poly", "velvet"] {
         let performance: serde_json::Map<_, _> = PERFORMANCE
             .iter()
+            .filter(|(f, ..)| idle.contains(f))
             .map(|&(f, v, _)| (f.to_string(), json!(v)))
             .collect();
         ops.push(json!({"op":"performance","layer":layer,"performance":performance}));
