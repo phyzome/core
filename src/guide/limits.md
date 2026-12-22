@@ -20,7 +20,8 @@ What PHYZOME does not do, and the size limits of a project.
 - A score of at most 360 seconds before the tail, and a tempo from 30 to 300 beats per minute with up to 128 tempo points (`phyzome guide delivery`).
 - A print of at most 3 GiB, stems and mix together: 32 layers fit up to about five and a half minutes.
 - 8,192 notes and 8,192 CC1 points per project; native lane and gesture points have their own budget.
-- 1 to 256 operations per edit batch.
+- 1 to 256 operations and 131,072 bytes per edit, from a file too: send longer work as several edits.
+- 512 MiB of recordings per project once converted, about 23 minutes in all: every command that opens the project loads them.
 - Titles up to 256 bytes; ids of lowercase letters, digits and underscores, starting with a letter, up to 32 characters.
 
 ## Sound and numbers

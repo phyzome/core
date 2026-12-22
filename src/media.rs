@@ -5,8 +5,18 @@ use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path};
 
 const INPUT_LIMIT: usize = 512 << 20;
+/// All of a project's converted recordings, held in memory at once.
+pub(crate) const PROJECT_AUDIO: usize = 512 << 20;
 
 pub(crate) fn resolve(file: &Path, project: &mut crate::model::Project) -> Result<(), String> {
+    resolve_within(file, project, PROJECT_AUDIO)
+}
+
+fn resolve_within(
+    file: &Path,
+    project: &mut crate::model::Project,
+    total: usize,
+) -> Result<(), String> {
     use std::{
         collections::{HashMap, HashSet},
         sync::Arc,
@@ -15,7 +25,7 @@ pub(crate) fn resolve(file: &Path, project: &mut crate::model::Project) -> Resul
     let mut checked = HashSet::new();
     let mut input_budget = 2_usize << 30;
     let mut loaded = HashMap::new();
-    let mut remaining = 512_usize << 20;
+    let mut remaining = total;
     for clip in project.layers.iter_mut().flat_map(|l| &mut l.clips) {
         directory(&dir)?;
         if checked.insert((clip.source.clone(), clip.converted.clone())) {
@@ -39,9 +49,16 @@ pub(crate) fn resolve(file: &Path, project: &mut crate::model::Project) -> Resul
         }
         let path = dir.join(format!("{}.f32", clip.converted));
         if !loaded.contains_key(&clip.converted) {
-            let limit = remaining.min(600 * 48000 * 8);
+            let limit = 600 * 48000 * 8;
             let mut file = store::regular(&path, limit)?;
             let size = file.metadata().map_err(|e| e.to_string())?.len() as usize;
+            if size > remaining {
+                return Err(format!(
+                    "the project's recordings are too long together: at most {} MiB once converted to 48 kHz stereo (8 bytes a frame), and {} goes past it; remove the clips of a recording you no longer need, or shorten it outside and import that",
+                    total >> 20,
+                    path.display()
+                ));
+            }
             if size > limit || !size.is_multiple_of(8) {
                 return Err(format!("audio file changed: {}", path.display()));
             }
@@ -324,7 +341,7 @@ pub(crate) fn import(file: &Path, path: &Path) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_pitch_count, observed_median};
+    use super::*;
 
     #[test]
     fn pitch_refuses_short_or_excess_counts() {
@@ -339,5 +356,43 @@ mod tests {
     fn bimodal_run_uses_lower_observed_median() {
         let mut run = [72., 60., 72., 60., 72., 60.];
         assert_eq!(observed_median(&mut run), 60.);
+    }
+
+    #[test]
+    fn recordings_over_the_total_are_named_as_that() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("p");
+        let mut score = json!({"version":1,"title":"Tapes","bpm":120,"beats":2,"seed":1,
+            "layers":[{"id":"tape","voice":"audio","gain":1,"pan":0,"space":0,"tone":0.5,
+                       "mute":false,"notes":[],"automation":[]}]});
+        fs::write(&file, score.to_string()).unwrap();
+        let mut clips = vec![];
+        for (i, frames) in [30_000_u32, 40_000].into_iter().enumerate() {
+            let mut wav = b"RIFF".to_vec();
+            wav.extend((36 + frames * 4).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16_u32.to_le_bytes());
+            wav.extend([1, 0, 2, 0]);
+            wav.extend(48_000_u32.to_le_bytes());
+            wav.extend(192_000_u32.to_le_bytes());
+            wav.extend([4, 0, 16, 0]);
+            wav.extend(b"data");
+            wav.extend((frames * 4).to_le_bytes());
+            wav.extend((0..frames).flat_map(|n| (n as i16 / 2).to_le_bytes().repeat(2)));
+            let path = tmp.path().join(format!("{i}.wav"));
+            fs::write(&path, wav).unwrap();
+            let got = import(&file, &path).unwrap();
+            clips.push(json!({"source":got["source"],"converted":got["converted"],
+                "beat":i,"to":0.5}));
+        }
+        score["layers"][0]["clips"] = json!(clips);
+        let load = |total: usize| {
+            let mut project = serde_json::from_value(score.clone()).unwrap();
+            resolve_within(&file, &mut project, total)
+        };
+        load(70_000 * 8).unwrap();
+        let e = load(70_000 * 8 - 1).unwrap_err();
+        assert!(e.contains("recordings are too long together"), "{e}");
+        assert!(!e.contains("regular file"), "{e}");
     }
 }

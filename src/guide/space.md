@@ -33,7 +33,8 @@ For a send-only sound, set `space` to zero: otherwise both run in parallel.
 ## Choosing how much
 
 - In those pieces, pads took the most and the kick and the `round` bass none (above).
-- `space` fills the rests between notes with echoes and room. On a test lead line the rests went from silence with no `space` to echo at about forty-six decibels below full scale with `velvet: space 0.5`, while the overall level rose by under one decibel. So lowering `space` on one part clears its gaps without making it much quieter.
+- `space` fills the rests between notes with echoes and room. On a test lead line the rests went from silence with no `space` to echo at about forty-six decibels below full scale with `velvet: space 0.5`, while the overall level rose by under one decibel. So lowering it clears a part's gaps, hardly its level.
+- Moving `delay_ms` while an echo sounds gives false tones, not a tape bend. For a bend, print the layer, import it and use `speed_curve` (`phyzome guide stretch`).
 - A delay time that lands on the beat can collide with the next note; one that falls between notes answers them.
 - Echo and room on a layer pass through its `gain`, so turning a part down turns its space down too.
 - Wide echoes can make a layer partly cancel in mono: check `check_mono` in `phyzome diagnose FILE MIX.wav`.

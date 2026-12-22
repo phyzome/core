@@ -42,6 +42,10 @@ fn set_target(layer: &str, param: &str) -> Option<Target> {
             ..target(Source::Base, "gain")
         });
     }
+    // The second LFO has no lane, and so no `Param`.
+    if param == "lfo2_depth" {
+        return Some(target(Source::Base, "lfo2_depth"));
+    }
     Param::ALL
         .iter()
         .find(|p| p.id() == param)
@@ -144,6 +148,7 @@ fn fixed(l: &Layer, param: &str) -> Option<f64> {
         "drive" => l.synth?.drive,
         "detune_cents" => l.synth?.detune_cents,
         "lfo_depth" => l.synth?.lfo_depth,
+        "lfo2_depth" => l.synth?.lfo2_depth,
         "thickness" => l.synth?.thickness?,
         "pwm" => l.synth?.pwm?,
         "cutoff_hz" => l.synth?.cutoff_hz?,
@@ -384,6 +389,13 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
         }
         "cutoff_hz" | "resonance" if l.continuous.is_some() && l.notes.is_empty() => {
             Some("the continuous bed has no notes; use noise_lowpass_hz or noise_highpass_hz")
+        }
+        "lfo_depth" | "lfo2_depth"
+            if l.continuous.is_some()
+                && l.notes.is_empty()
+                && peak(l, param).or(fixed(l, param)) != Some(0.) =>
+        {
+            Some("LFOs move notes, and the continuous bed has none; move it with lanes")
         }
         "body" | "strike" if l.resonators.is_some() => {
             Some("custom resonators replace the pitched bank; edit the modes instead")

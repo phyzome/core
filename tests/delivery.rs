@@ -1121,6 +1121,7 @@ fn delivery_limiter_reaches_above_strict_max() {
         "true_peak_dbtp",
         "gain_reduction_db",
         "limited_frames",
+        "limiter_trim_db",
     ] {
         assert_eq!(result[field], loudness_check(&fit)[field]);
     }
@@ -1593,4 +1594,34 @@ fn loudest_near_the_gate_is_measured() {
     );
     assert!(plain == with);
     assert_eq!(met["target_met"], true);
+}
+
+/// One loud hit in a quiet, held note: the limiter works for a moment, and a
+/// last constant trim, which reaches every frame, is told apart from it.
+#[test]
+fn limited_frames_counts_what_the_limiter_turned_down() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let new = r#"{"title":"One hit","bpm":60,"beats":16,"layers":[{"id":"k","voice":"thump"},{"id":"p","voice":"poly"}]}"#;
+    ok(d, &["new", "one.json", new]);
+    let edits = json!([
+        {"op":"set","layer":"k","values":{"space":0,"gain":1}},
+        {"op":"set","layer":"p","values":{"space":0,"gain":0.2}},
+        {"op":"notes","layer":"k","rows":[[8,1,33,127]]},
+        {"op":"notes","layer":"p","rows":[[0,16,60,60]]}
+    ]);
+    ok(d, &["edit", "one.json", &edits.to_string()]);
+    let mut trimmed = 0;
+    for target in [-26, -24, -22] {
+        let req = json!({"seconds":16,"target_lufs":target,"limiter":true,"overwrite":true});
+        let out = ok(d, &["deliver", "one.json", "one.wav", &req.to_string()]);
+        let frames = out["limited_frames"].as_u64().unwrap();
+        assert!((1..96_000).contains(&frames), "{target}: {frames}");
+        let trim = number(&out["limiter_trim_db"]);
+        assert!((0. ..0.1).contains(&trim), "{target}: {trim}");
+        assert!(number(&out["gain_reduction_db"]) > trim, "{target}");
+        assert_eq!(out["requantized"], true);
+        trimmed += u32::from(trim > 0.);
+    }
+    assert!(trimmed > 0, "no case here needs the trim");
 }
