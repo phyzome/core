@@ -115,6 +115,9 @@ impl Cursor {
             let first = points[0].value;
             result.values[param as usize] = Some(first as f32);
             if points.len() > 1 {
+                // The delay crossfades to a new time by itself. Smoothing a
+                // synced one up from 0 would ask for the shortest time first.
+                let smoothed = spec.scope != "onset" && param != Param::DelaySyncBeats;
                 result.tracks.push(Track {
                     param,
                     points,
@@ -126,7 +129,7 @@ impl Cursor {
                         _ => None,
                     }
                     .map(|index| (index, if first > 0. { WINDOW } else { 0 })),
-                    smooth: (spec.scope != "onset").then_some(Window {
+                    smooth: smoothed.then_some(Window {
                         samples: [first; WINDOW],
                         sum: first * WINDOW as f64,
                         last: first,
