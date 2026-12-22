@@ -9,6 +9,8 @@ struct Event {
     index: usize,
 }
 
+// Not boxed: a strike must not allocate.
+#[allow(clippy::large_enum_variant)]
 enum Voice {
     Classic(classic::Voice),
     Kit(kit::Voice),

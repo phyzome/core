@@ -83,6 +83,11 @@ fn a_recorded_part_and_one_it_ducks_are_their_stems() {
             .collect();
         assert!(got == words, "{id} is not its stem");
     }
+    // A name that is no hash never becomes a path.
+    let mut strange = project.clone();
+    strange.layers[0].clips[0].source = "../song".into();
+    let why = live::load_recordings(&mut strange, &path).unwrap_err();
+    assert!(why.contains("hashes must match"), "{why}");
     // A recording that was changed is refused, as everywhere.
     let source = imported["source"].as_str().unwrap();
     fs::write(dir.join(format!("song.audio/{source}.wav")), b"other").unwrap();

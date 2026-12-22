@@ -46,6 +46,12 @@ fn filter(state: &mut f32, input: f32, coefficient: f32) {
     }
 }
 
+/// The level, from 0 to 1 over 10 ms, of what is opened under a sounding note.
+pub(super) fn open_gently(open: &mut f32) -> f32 {
+    *open = (*open + 1. / 480.).min(1.);
+    *open * *open * (3. - 2. * *open)
+}
+
 #[derive(Clone)]
 struct Space {
     echo: [Line; 2],
@@ -71,8 +77,7 @@ impl Space {
         // Opened in the middle of a note, it takes the sound in over 10 ms, or
         // the first echo would begin with an edge.
         let mono = if self.open < 1. {
-            self.open = (self.open + 1. / 480.).min(1.);
-            mono * self.open * self.open * (3. - 2. * self.open)
+            mono * open_gently(&mut self.open)
         } else {
             mono
         };
