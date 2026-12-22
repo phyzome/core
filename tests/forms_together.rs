@@ -217,6 +217,9 @@ fn schema_edit_set_declares_the_values_branch_with_every_eligible_param() {
         .filter(|name| name != "voice")
         .collect();
     assert_eq!(eligible.len(), 35, "{eligible:?}");
+    let lanes = params["set"]["lane"].as_array().unwrap();
+    let mut eligible = eligible;
+    eligible.extend(lanes.iter().map(|v| v.as_str().unwrap().to_string()));
 
     let doc = &set["schema"];
     let branches = doc["$defs"]["edit_op"]["oneOf"][0]["oneOf"]

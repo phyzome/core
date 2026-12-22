@@ -42,6 +42,9 @@ fn set_target(layer: &str, param: &str) -> Option<Target> {
             ..target(Source::Base, "gain")
         });
     }
+    if let Some(p) = Param::lane_only(param) {
+        return Some(target(Source::Lane, p.id()));
+    }
     // The second LFO has no lane, and so no `Param`.
     if param == "lfo2_depth" {
         return Some(target(Source::Base, "lfo2_depth"));
@@ -78,7 +81,8 @@ pub(super) fn targets(edit: &Edit) -> Vec<Target> {
         });
     }
     // Removing the low-pass leaves its resonance idle as well.
-    if let Edit::Lane { layer, .. }
+    if let Edit::Set(super::SetOp { layer, .. })
+    | Edit::Lane { layer, .. }
     | Edit::RemoveLane { layer, .. }
     | Edit::Gesture { layer, .. }
     | Edit::RemoveGesture { layer, .. } = edit

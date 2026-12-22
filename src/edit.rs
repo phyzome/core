@@ -292,6 +292,8 @@ pub(crate) enum Edit {
         start: f64,
         end: f64,
         delta: i8,
+        #[serde(default, deserialize_with = "model::present")]
+        delta_to: Option<i8>,
     },
     Tempo {
         bpm: f64,
@@ -538,6 +540,7 @@ pub(crate) fn layer_ids(project: &Project) -> String {
 }
 
 /// The params `set` takes, by group: what each `set` error lists.
+/// `Param::lane_only` holds the rest.
 pub(crate) const SET_LAYER: [&str; 9] = [
     "gain",
     "gain_db",
@@ -860,6 +863,47 @@ fn apply_param(
         "body" => drum?.body = number()?,
         "sweep_semitones" => drum?.sweep_semitones = number()?,
         "sweep_ms" => drum?.sweep_ms = number()?,
+        _ if let Some(lane) = Param::lane_only(param) => {
+            let spec = lane.spec();
+            if !spec.voices.contains(&voice.as_str()) {
+                return Err(format!(
+                    "{voice_prefix}{shown} needs one of {}; this layer's voice is {voice}",
+                    spec.voices.join(", ")
+                ));
+            }
+            let value = number()?;
+            model::range(param, value, spec.min, spec.max)?;
+            if let Some(g) = layer
+                .gestures
+                .iter()
+                .find(|g| g.links.iter().any(|l| l.param == lane))
+            {
+                return Err(format!(
+                    "{voice_prefix}{shown} is moved by gesture {}; change that gesture, or remove it first",
+                    g.id
+                ));
+            }
+            let point = crate::control::Point {
+                beat: 0.,
+                value,
+                curve: Default::default(),
+                c1: None,
+                c2: None,
+            };
+            match layer.lanes.iter_mut().find(|l| l.param == lane) {
+                Some(l) if l.points.len() > 1 => {
+                    return Err(format!(
+                        "{voice_prefix}{shown} moves in a lane of {} points; replace it with the lane op, or remove_lane first",
+                        l.points.len()
+                    ));
+                }
+                Some(l) => l.points = vec![point],
+                None => layer.lanes.push(Lane {
+                    param: lane,
+                    points: vec![point],
+                }),
+            }
+        }
         _ => {
             // A note's fields are not layer settings: point at
             // the op that changes them.
@@ -874,7 +918,7 @@ fn apply_param(
             };
             if in_values {
                 return Err(format!(
-                    "unknown parameter: {}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
+                    "unknown parameter: {}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick), or a send, insert or other name under set.lane in `phyzome params`{hint}",
                     shown_or_empty(param),
                     VALUES_LAYER.join(", "),
                     SET_SYNTH.join(", "),
@@ -882,7 +926,7 @@ fn apply_param(
                 ));
             }
             return Err(format!(
-                "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick){hint}",
+                "param: unknown parameter: {shown}; allowed: {}, {} (poly, round, velvet) and {} (thump, rim, tick), or a send, insert or other name under set.lane in `phyzome params`{hint}",
                 SET_LAYER.join(", "),
                 SET_SYNTH.join(", "),
                 SET_DRUM.join(", ")
@@ -1366,6 +1410,7 @@ impl Edit {
                 start,
                 end,
                 delta,
+                delta_to,
             } => {
                 if !(0. <= start && start < end && end <= project.beats) {
                     return Err(format!(
@@ -1377,6 +1422,9 @@ impl Edit {
                 for (i, note) in target(project, &layer)?.notes.iter_mut().enumerate() {
                     if (start..end).contains(&note.beat) {
                         found = true;
+                        let (a, b) = (f64::from(delta), f64::from(delta_to.unwrap_or(delta)));
+                        let delta =
+                            (a + (b - a) * (note.beat - start) / (end - start)).round() as i8;
                         note.vel = note.vel.checked_add_signed(delta).ok_or_else(|| {
                             format!(
                                 "delta: velocity outside 1..=127: notes[{i}] has vel {} and delta is {delta}",

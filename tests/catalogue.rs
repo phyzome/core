@@ -643,6 +643,12 @@ fn every_wire_control_has_one_complete_row() {
         if fields.get("param").is_none() {
             continue;
         }
+        // Lane targets without a field share one branch and keep their
+        // `lane` row, checked above.
+        if let Some(names) = fields["param"].get("enum") {
+            assert_eq!(names, &params["set"]["lane"]);
+            continue;
+        }
         let id = fields["param"]["const"].as_str().unwrap();
         let row = rows
             .remove(&("set", id))

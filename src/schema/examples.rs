@@ -225,6 +225,7 @@ fn edit_batch() -> Value {
         json!({"op": "set", "layer": "pad", "param": "tone", "by": -0.05}),
         json!({"op": "set", "layer": "pad", "values": {
             "pan": -0.1, "space": 0.3, "tone": {"by": 0.1}}}),
+        json!({"op": "set", "layer": "keys", "param": "room_send", "value": 0.4}),
         json!({"op": "insert", "layer": "keys", "note": {"beat": 0, "len": 4, "key": 60, "vel": 80}}),
         json!({"op": "notes", "layer": "keys", "rows": [
             [5, 1, 64, 70], [6, 1, [67, 71, 74], 75]]}),
@@ -267,6 +268,7 @@ fn edit_batch() -> Value {
         json!({"op": "pattern", "pattern": {"layer": "bass", "start": 8, "end": 16, "step": 2, "held": "pad",
                "gate": 0.75, "vel": 85}}),
         json!({"op": "velocity", "layer": "bass", "start": 0, "end": 4, "delta": -6}),
+        json!({"op": "velocity", "layer": "bass", "start": 0, "end": 4, "delta": -12, "delta_to": 6}),
         json!({"op": "tempo", "bpm": 100, "tempo_map": [
             {"beat": 0, "bpm": 100, "curve": "ramp"},
             {"beat": 4, "bpm": 120}, {"beat": 8, "bpm": 100, "curve": "step"}]}),

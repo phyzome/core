@@ -79,6 +79,7 @@ All optional; without them projects render identically:
 
 - Edit ops: `chop`, `group`, `clear_group`. The voice `group` and a layer's `group`; a print holds the group's stem, not its layers'.
 - Lanes and gesture links: `low_pass_hz`, `high_pass_hz`, `pass_resonance`.
+- `set` on the lane targets listed in `params` under `set.lane`; `delta_to` in `velocity`.
 - Higher `limits`.
 - `deliver` and `fit FILE JSON`: `loudest`; the reply says if the target was met.
 - `limiter_trim_db` beside `limited_frames`.
@@ -89,7 +90,7 @@ All optional; without them projects render identically:
 1. **Saved by 0.5.1 or later:** a project file opens and renders in every later 0.x version.
 2. **If the format must change** before a major version, the newer version will read the old format and convert it, not refuse the file. The `"version": 1` field of every project file says which format it is in. So far there is only format 1.
 3. **A major version** (1.0 and later) may break project files or convert them.
-4. **Sound.** The same version (one build of it) renders the same file to identical audio on the same machine. Later versions are meant to keep existing files sounding the same, but not bit for bit. A version that changes how existing files sound will say so in its release notes, and will be the first to record in each project file which version saved it. Files saved by 0.5.1 carry no such record. 0.6.0 does not change how files saved by 0.5.1 sound, and records none either.
+4. **Sound.** The same version (one build of it) renders the same file to identical audio on the same machine. Later versions are meant to keep existing files sounding the same, but not bit for bit. A version that changes how existing files sound will say so in its release notes, and will be the first to record in each project file which version saved it. Files saved by 0.5.1 carry no such record.
 5. **Not promised:** an older version opening a file saved by a newer one.
 6. **Exported files** are standard: WAV (48 kHz, 24-bit, stereo PCM) and Standard MIDI files stay usable whatever becomes of PHYZOME.
 

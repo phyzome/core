@@ -36,7 +36,7 @@ For chords, `order` is `played`, `up`, `down`, `up_down`, `down_up`, or a list o
 
 ## Shaping an existing part
 
-- The `velocity` op adds to the velocity of the notes that start in a beat range: `{"op":"velocity","layer":"hat","start":8,"end":16,"delta":-10}`.
+- The `velocity` op adds to the velocity of the notes that start in a beat range: `{"op":"velocity","layer":"hat","start":8,"end":16,"delta":-10}`. With `delta_to` the amount goes evenly from `delta` to it, for a growing roll or a long crescendo: `{"op":"velocity","layer":"hat","start":8,"end":16,"delta":-20,"delta_to":10}`.
 - Change one note with `modify`, which replaces note `index` with a whole note: `{"op":"modify","layer":"lead","index":1,"note":{"beat":10,"len":1,"key":71,"vel":84}}`. Indexes are array positions, as `phyzome inspect FILE` prints them.
 - Remove single hits with `remove` (highest index first, since later indexes shift down).
 - Leaving something out is also a move: a bar without hats, a kick that skips a beat before a change.

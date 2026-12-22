@@ -1348,6 +1348,47 @@ fn edit_op() -> Value {
             set.push(branch);
         }
     }
+    let mut names = vec![];
+    for p in control::Param::all_lane_only() {
+        let spec = p.spec();
+        names.push(p.id());
+        let entry = num(spec.min, spec.max);
+        values_props.push((
+            p.id(),
+            if spec.voices.len() == model::VOICES.len() {
+                entry
+            } else {
+                cross(entry, "a layer whose voice is poly, round or velvet")
+            },
+        ));
+    }
+    set.push(op(
+        "set",
+        vec![
+            (
+                "layer",
+                id("an existing layer; poly, round or velvet where `phyzome params` says so"),
+            ),
+            (
+                "param",
+                cross(
+                    strings(&names),
+                    "no gesture and no lane of several points moves it",
+                ),
+            ),
+            (
+                "value",
+                doc(
+                    cross(
+                        number(),
+                        "within the limits listed for the param under values",
+                    ),
+                    "Kept as a lane with one point; remove_lane takes it away.",
+                ),
+            ),
+        ],
+        &["layer", "param", "value"],
+    ));
     set.push(op(
         "set",
         vec![
@@ -1528,6 +1569,10 @@ fn edit_op() -> Value {
                 ),
                 (
                     "delta",
+                    cross(int(-128, 127), "every changed vel stays in 1..=127"),
+                ),
+                (
+                    "delta_to",
                     cross(int(-128, 127), "every changed vel stays in 1..=127"),
                 ),
             ],
@@ -3404,6 +3449,10 @@ const MEANINGS: &[(&str, &str)] = &[
     (
         "delta",
         "Added to the velocity of every note starting in the window.",
+    ),
+    (
+        "velocity.delta_to",
+        "The amount goes evenly from delta at start to this at end: a crescendo or a fading roll. Omitted, it stays at delta.",
     ),
     (
         "tempo.bpm",

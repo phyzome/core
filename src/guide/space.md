@@ -18,9 +18,9 @@ The lane controls `delay_send`, `room_send` and `chorus_send` feed separate effe
 - Room: `room_decay` sets roughly how long it rings, in seconds; `room_damping` darkens it.
 - Chorus: two gently moving copies on the opposite sides.
 
-A send controls what goes in: closing it lets echoes already sent finish, and opening it does not echo notes that came before. Set one with a one-point lane, or move it with several points:
+A send controls what goes in: closing it lets echoes already sent finish, and opening it does not echo notes that came before. Fix one with `set`, or move it with a lane of several points:
 
-`{"op":"lane","layer":"pad","lane":{"param":"room_send","points":[{"beat":0,"value":0.4}]}}`
+`{"op":"set","layer":"pad","values":{"room_send":0.4,"room_decay":2.5}}`
 
 For echoes in time, `delay_sync_beats 0.75` is a dotted eighth; above zero it replaces `delay_ms`. It follows the base `bpm`, not a tempo map, and a time outside `delay_ms 10–1500` is held at that limit. Switch it with `hold` points: a slope would run through every time in between.
 
