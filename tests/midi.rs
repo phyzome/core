@@ -271,3 +271,52 @@ fn validates_model_before_export() {
         project = original.clone();
     }
 }
+
+#[test]
+fn layers_past_sixteen_keep_their_own_notes() {
+    let mut project = common::project("ensemble");
+    project.layers.truncate(1);
+    let first = project.layers[0].clone();
+    for i in 1..32 {
+        let mut layer = first.clone();
+        layer.id = format!("part{i}");
+        for note in &mut layer.notes {
+            note.key = 30 + i;
+        }
+        project.layers.push(layer);
+    }
+    let bytes = midi::encode(&project).unwrap();
+    assert_eq!(midi::decode(&bytes).unwrap(), project);
+    let parsed = Smf::parse(&bytes).unwrap();
+    let port = |track: usize| {
+        parsed.tracks[track].iter().find_map(|e| match e.kind {
+            midly::TrackEventKind::Meta(midly::MetaMessage::MidiPort(p)) => Some(p.as_int()),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        (port(1), port(16), port(17), port(32)),
+        (None, None, Some(1), Some(1))
+    );
+}
+
+#[test]
+fn a_score_with_every_clip_it_may_hold_is_exported() {
+    let clip = |i: usize| {
+        json!({"source":"a".repeat(64),"converted":"b".repeat(64),"beat":i as f64 / 7.,
+            "from":0.123456789,"to":0.223456789,"speed":1.123456789,"gain":0.987654321,
+            "fade_in":0.012345678,"fade_out":0.012345678,"reverse":true})
+    };
+    let layers: Vec<_> = (0..4)
+        .map(|l| {
+            json!({"id":format!("tape{l}"),"voice":"audio","gain":0.3,"pan":0,"space":0,"tone":0.5,
+                "mute":false,"notes":[],"automation":[],
+                "clips":(0..2048).map(clip).collect::<Vec<_>>()})
+        })
+        .collect();
+    let score = json!({"version":1,"title":"Full","bpm":120,"beats":400,"seed":1,"layers":layers});
+    let project: Project = serde_json::from_value(score).unwrap();
+    let bytes = midi::encode(&project).unwrap();
+    assert!(bytes.len() > 2 << 20, "{}", bytes.len());
+    assert_eq!(midi::decode(&bytes).unwrap(), project);
+}
