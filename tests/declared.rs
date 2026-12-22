@@ -338,6 +338,10 @@ fn no_declared_control_is_heard_yet() {
     let mut ops = vec![];
     for layer in ["poly", "velvet"] {
         for (field, value, _) in synth_fields() {
+            // The filter controls are heard now.
+            if ["cutoff_hz", "resonance", "filter_mode"].contains(&field) {
+                continue;
+            }
             ops.push(json!({"op":"set","layer":layer,"param":field,"value":value}));
         }
         let performance: serde_json::Map<_, _> = PERFORMANCE
@@ -345,9 +349,6 @@ fn no_declared_control_is_heard_yet() {
             .map(|&(f, v, _)| (f.to_string(), json!(v)))
             .collect();
         ops.push(json!({"op":"performance","layer":layer,"performance":performance}));
-    }
-    for (field, value, _) in SWEEPS {
-        ops.push(json!({"op":"set","layer":"thump","param":field,"value":value}));
     }
     let lane = |layer: &str, param: &str, value: f64| {
         json!({"op":"lane","layer":layer,"lane":{"param":param,

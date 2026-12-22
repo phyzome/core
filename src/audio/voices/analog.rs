@@ -1,7 +1,7 @@
 //! Oscillator bank and resonant low-pass shared by poly, velvet and round.
 use super::{DT, Layer, Noise, Note, RATE, Stereo, decay, smooth};
 use crate::control::Performance;
-use crate::model::{Synth, Target, Wave};
+use crate::model::{FilterMode, Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
 mod gear;
@@ -92,6 +92,23 @@ impl LowPass {
         self.low = 2. * low - self.low;
         low
     }
+
+    // The same step, heard at another output. `tick` leaves the mean of the
+    // old and new states at this sample's band, and high is what remains of
+    // the input. Damping scales the band to the same peak at any resonance.
+    fn pass(&mut self, input: f32, g: f32, damping: f32, mode: FilterMode) -> f32 {
+        let before = self.band;
+        let low = self.tick(input, g, damping);
+        if mode == FilterMode::Low {
+            return low;
+        }
+        let band = damping * 0.5 * (before + self.band);
+        if mode == FilterMode::Band {
+            band
+        } else {
+            input - band - low
+        }
+    }
 }
 
 pub(super) fn sound(
@@ -170,7 +187,7 @@ impl Controls {
             .unwrap();
         let p = layer.performance.unwrap_or_default();
         let detune = (patch.detune_cents as f32 / 1200.).exp2();
-        Self {
+        let mut controls = Self {
             patch,
             p,
             bass: layer.voice == "round",
@@ -192,7 +209,19 @@ impl Controls {
             pitch_ratio: 1.,
             modulation: modulation::Settings::default(),
             sweep: 1.,
-        }
+        };
+        controls.set_filter(None, None);
+        controls
+    }
+
+    // A lane or gesture wins over the patch's own value; with neither, the
+    // voice chooses.
+    fn set_filter(&mut self, cutoff: Option<f32>, resonance: Option<f32>) {
+        self.cutoff = cutoff.or(self.patch.cutoff_hz.map(|v| v as f32));
+        // TPT damping = 1/Q; never approach undamped feedback.
+        self.damping = resonance
+            .or(self.patch.resonance.map(|v| v as f32))
+            .map(|r| 1.6 - 1.35 * r);
     }
 
     fn lfo(&mut self, p: f32, depth: f32) {
@@ -346,6 +375,11 @@ impl Voice {
         let hz = (base * c.pitch_ratio).min(16_000.);
         let tracked = (tracking * c.pitch_ratio).min(16_000.);
         let vel = self.velocity.at(i);
+        // Only a set or laned cutoff is tracked: the voice's own follows the key.
+        let fixed = c.cutoff.map(|hz| match c.p.cutoff_tracking {
+            0. => hz,
+            amount => hz * (tracked / frequency(60.)).powf(amount as f32),
+        });
         let level = if c.bass { 0.49 } else { 0.32 };
         let tone = c.tone;
         let color = 0.48 * tone + 0.45 * m + 0.07 * vel;
@@ -360,6 +394,7 @@ impl Voice {
         let [mid, left, right] = &mut self.bank;
         let [inner_l, inner_r] = &mut self.pair;
         let filters = &mut self.filters;
+        let mode = c.patch.filter_mode;
         let lfo = self.lfo;
         // The saturator sees the carried filter state. Slew its high-register
         // taper even when the oscillator changes pitch immediately.
@@ -376,11 +411,11 @@ impl Voice {
             // This pre-filter bandwidth guard follows the actual oscillator.
             let upper = 1. - smooth((hz - 2100.) / 1700.);
             let source = 0.98 * sub - upper * (0.44 * edge + 0.53 * octave);
-            let cutoff = c
-                .cutoff
-                .unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
+            let cutoff =
+                fixed.unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
-            let x = filters[0].tick(source, g, c.damping.unwrap_or(1.39 - 0.43 * color));
+            let damping = c.damping.unwrap_or(1.39 - 0.43 * color);
+            let x = filters[0].pass(source, g, damping, mode);
             let y = gain * warm(x) * (0.88 + 0.12 * bite);
             frame[0] += y;
             frame[1] += y;
@@ -407,21 +442,25 @@ impl Voice {
             ];
             let push = 0.14 * decay(t, 5.4) + 0.09 * smooth(t * 0.65);
             let sheen = (color + push + 0.072 * sway).max(0.);
-            let cutoff = c
-                .cutoff
-                .unwrap_or(tracked * 1.56 + 90. + 3500. * sheen * sheen)
-                * sweep;
+            let cutoff = fixed.unwrap_or(tracked * 1.56 + 90. + 3500. * sheen * sheen) * sweep;
             let first_hz = if c.cutoff.is_some() {
                 cutoff.clamp(35., 16_000.)
             } else {
                 cutoff.clamp(55., 15_000.)
             };
             let g = (PI * DT * first_hz).tan();
-            let g2 = (PI * DT * (1.65 * cutoff).clamp(90., 16_000.)).tan();
+            // Following the cutoff, the second low-pass would take away what
+            // band and high let through. Left open it still tames aliasing.
+            let second_hz = match mode {
+                FilterMode::Low => (1.65 * cutoff).clamp(90., 16_000.),
+                _ => 16_000.,
+            };
+            let g2 = (PI * DT * second_hz).tan();
+            let damping = c.damping.unwrap_or(1.32 - 0.53 * color);
             for ch in 0..2 {
                 let stack = outer[ch] * (0.27 + 0.49 * mass) + inside[ch] * (0.53 * mass);
                 let source = center + weight * stack;
-                let first = filters[ch].tick(source, g, c.damping.unwrap_or(1.32 - 0.53 * color));
+                let first = filters[ch].pass(source, g, damping, mode);
                 let second = self.polish[ch].tick(warm(first), g2, 1.42);
                 frame[ch] += gain * (0.88 + 0.16 * m) * second;
             }
@@ -440,14 +479,13 @@ impl Voice {
             let sides = weight * (0.48 + 0.37 * held);
             let bite = decay(t, 6. + 8. * tap) * (1. - held);
             let sheen = color + 0.065 * slow_wave + 0.17 * bite + 0.08 * held * smooth(t * 0.49);
-            let cutoff = c
-                .cutoff
-                .unwrap_or(tracked * 1.45 + 105. + 3380. * sheen * sheen);
+            let cutoff = fixed.unwrap_or(tracked * 1.45 + 105. + 3380. * sheen * sheen);
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
             let damping = c.damping.unwrap_or(1.39 - 0.61 * color);
             let level = gain * (0.85 + 0.19 * m + 0.19 * bite);
             for (ch, osc) in [a, b].into_iter().enumerate() {
-                let filtered = filters[ch].tick(center + sides * osc, g, damping);
+                let source = center + sides * osc;
+                let filtered = filters[ch].pass(source, g, damping, mode);
                 frame[ch] += level * warm(filtered);
             }
         }

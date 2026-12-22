@@ -337,7 +337,7 @@ fn reason(l: &Layer, param: &str, base: bool) -> Option<&'static str> {
         }
         // With a `resonator_key` the bank follows the note, and its tuning.
         "tune_semitones" if l.resonators.is_some() && l.resonator_key.is_none() => {
-            Some("custom resonators replace the pitched bank; edit the modes instead")
+            Some("custom resonators are tuned only with resonator_key; set it or edit the modes")
         }
         "cutoff_tracking"
             if l.synth.is_none_or(|s| s.cutoff_hz.is_none())
