@@ -1,12 +1,13 @@
 //! Oscillator bank and resonant low-pass shared by poly, velvet and round.
 use super::{DT, Layer, Noise, Note, RATE, Stereo, decay, smooth};
 use crate::control::Performance;
-use crate::model::{FilterMode, Synth, Target, Wave};
+use crate::model::{FilterMode, OscWave, Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
 mod gear;
 mod modulation;
 mod performance;
+mod shape;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -44,10 +45,6 @@ impl Osc {
             drift: 0.00135 * drift,
             last_edge: None,
         }
-    }
-
-    fn wave(&mut self, pitch: f32, t: f32, pulse: f32) -> f32 {
-        self.shaped(pitch, t, pulse, 0.45, 0.115)
     }
 
     fn shaped(&mut self, pitch: f32, t: f32, pulse: f32, width: f32, depth: f32) -> f32 {
@@ -121,6 +118,7 @@ pub(super) fn sound(
     start: usize,
 ) {
     let mut controls = Controls::new(layer);
+    debug_assert!(!controls.extended, "needs the scheduler");
     let mut voice = Voice::new(note, gate, seed, &controls);
     let cycles = controls.patch.lfo_hz / RATE as f64;
     for (i, frame) in audio.iter_mut().take(gate + controls.amp.tail).enumerate() {
@@ -177,6 +175,14 @@ struct Controls {
     pitch_ratio: f32,
     modulation: modulation::Settings,
     sweep: f32,
+    /// See `extended`.
+    extended: bool,
+}
+
+// Whether the layer asks for more than the voice's own oscillators. Settled
+// once for a whole layer, so that one which does not pays nothing for it.
+fn extended(layer: &Layer) -> bool {
+    layer.synth.is_some_and(|s| s.osc_wave != OscWave::Default)
 }
 
 impl Controls {
@@ -209,6 +215,7 @@ impl Controls {
             pitch_ratio: 1.,
             modulation: modulation::Settings::default(),
             sweep: 1.,
+            extended: extended(layer),
         };
         controls.set_filter(None, None);
         controls
@@ -354,6 +361,18 @@ impl Voice {
     }
 
     fn tick(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
+        self.sample::<false>(frame, i, m, c);
+    }
+
+    // `tick` for a layer that is `extended`. Out of line, and `sample` compiled
+    // twice, so that its choices cost the others nothing.
+    #[inline(never)]
+    fn tick_extended(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
+        self.sample::<true>(frame, i, m, c);
+    }
+
+    #[inline(always)]
+    fn sample<const EXTENDED: bool>(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
         let t = i as f32 * DT;
         let env = c.amp.at(i, self.gate);
         let mut sweep = c.sweep;
@@ -396,6 +415,22 @@ impl Voice {
         let filters = &mut self.filters;
         let mode = c.patch.filter_mode;
         let lfo = self.lfo;
+        let shape = c.patch.osc_wave;
+        let osc = |osc: &mut Osc, pitch, pulse, width, depth| {
+            if EXTENDED && shape != OscWave::Default {
+                osc.chosen(shape, pitch, t, width, depth)
+            } else {
+                osc.shaped(pitch, t, pulse, width, depth)
+            }
+        };
+        let own = |width| {
+            if EXTENDED && shape == OscWave::Pulse {
+                // Half and half, exactly so when nothing drifts.
+                (0.5, 0.115 * drift)
+            } else {
+                (width, 0.115)
+            }
+        };
         // The saturator sees the carried filter state. Slew its high-register
         // taper even when the oscillator changes pitch immediately.
         let drive = c.drive * (1. - smooth((tracking - 1250.) / 2800.));
@@ -406,11 +441,17 @@ impl Voice {
             let bite = decay(t, 10.);
             self.phase = (self.phase + hz * DT * (1. + 0.014 * scoop * bite)).fract();
             let sub = (self.phase * TAU).sin();
-            let octave = left.wave(hz * 2. * detune, t, 0.48);
-            let edge = ramp(self.phase, hz * DT);
+            let (width, depth) = own(0.45);
+            let octave = osc(left, hz * 2. * detune, 0.48, width, depth);
             // This pre-filter bandwidth guard follows the actual oscillator.
             let upper = 1. - smooth((hz - 2100.) / 1700.);
-            let source = 0.98 * sub - upper * (0.44 * edge + 0.53 * octave);
+            // A chosen shape takes the place of the edge and the octave.
+            let above = if EXTENDED && shape != OscWave::Default {
+                0.6 * octave
+            } else {
+                0.44 * ramp(self.phase, hz * DT) + 0.53 * octave
+            };
+            let source = 0.98 * sub - upper * above;
             let cutoff =
                 fixed.unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
@@ -428,17 +469,18 @@ impl Voice {
             let inner = c.inner;
             let sway = (0.87 * t + lfo).sin();
             let pitch = hz * (1. + 0.0006 * drift * sway - 0.006 * scoop * decay(t, 29.));
-            let width = 0.49 + pwm * 0.15 * sway;
-            let core = mid.shaped(pitch, t, 0.70, width, pwm * 0.08);
+            let (edge, depth) = own(0.49);
+            let width = edge + pwm * 0.15 * sway;
+            let core = osc(mid, pitch, 0.70, width, pwm * 0.08);
             self.phase = (self.phase + 0.5 * pitch * DT).fract();
             let center = 0.92 * core - 0.28 * mass * weight * support * (self.phase * TAU).sin();
             let outer = [
-                left.wave(pitch / detune, t, 0.),
-                right.wave(pitch * detune, t, 0.),
+                osc(left, pitch / detune, 0., edge, depth),
+                osc(right, pitch * detune, 0., edge, depth),
             ];
             let inside = [
-                inner_l.shaped(pitch * inner, t, 0.43, 1. - width, pwm * 0.07),
-                inner_r.shaped(pitch / inner, t, 0.43, 1. - width, pwm * 0.07),
+                osc(inner_l, pitch * inner, 0.43, 1. - width, pwm * 0.07),
+                osc(inner_r, pitch / inner, 0.43, 1. - width, pwm * 0.07),
             ];
             let push = 0.14 * decay(t, 5.4) + 0.09 * smooth(t * 0.65);
             let sheen = (color + push + 0.072 * sway).max(0.);
@@ -472,9 +514,10 @@ impl Voice {
             let pitch = hz
                 * (1. + 0.00065 * drift * slow_wave + 0.0026 * drift * m * shim
                     - 0.008 * scoop * decay(t, 32.));
-            let core = mid.wave(pitch, t, 0.59 - 0.27 * tone);
-            let a = left.wave(pitch / detune, t, 0.);
-            let b = right.wave(pitch * detune, t, 0.);
+            let (width, depth) = own(0.45);
+            let core = osc(mid, pitch, 0.59 - 0.27 * tone, width, depth);
+            let a = osc(left, pitch / detune, 0., width, depth);
+            let b = osc(right, pitch * detune, 0., width, depth);
             let center = (0.88 - 0.21 * held) * core;
             let sides = weight * (0.48 + 0.37 * held);
             let bite = decay(t, 6. + 8. * tap) * (1. - held);

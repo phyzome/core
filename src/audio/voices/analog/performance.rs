@@ -1,5 +1,5 @@
 //! One time-ordered scheduler for held controls, including during release.
-use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, smooth};
+use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, extended, smooth};
 use crate::control::{Cursor, Param};
 
 pub(in crate::audio::voices) const HELD: [Param; 15] = [
@@ -27,6 +27,7 @@ pub(in crate::audio) fn needs_scheduler(layer: &Layer) -> bool {
     let held = |param| HELD.contains(&param);
     matches!(layer.voice.as_str(), "poly" | "round" | "velvet")
         && (layer.performance.is_some()
+            || extended(layer)
             || layer.lanes.iter().any(|lane| held(lane.param))
             || layer
                 .gestures
@@ -256,7 +257,11 @@ impl Scheduler {
         c.set_filter(cursor.get(Param::CutoffHz), cursor.get(Param::Resonance));
         active.retain_mut(|v| {
             let mut sample = [0.; 2];
-            v.voice.tick(&mut sample, now - v.start, cc, c);
+            if c.extended {
+                v.voice.tick_extended(&mut sample, now - v.start, cc, c);
+            } else {
+                v.voice.tick(&mut sample, now - v.start, cc, c);
+            }
             let gain = v
                 .fade
                 .map_or(1., |at| 1. - smooth((now - at) as f32 / SLEW as f32));
