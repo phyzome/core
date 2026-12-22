@@ -128,7 +128,7 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
         ));
     }
     if new == old && swing == 0.5 {
-        return Err("late_ms, spread_ms: the notes in the window cannot move any earlier".into());
+        return Err("late_ms, spread_ms: no note in the window would move; one at beat 0 cannot come earlier".into());
     }
     if new == old {
         return Err(format!(
@@ -151,7 +151,7 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
         let moved = |&&j: &&usize| new[i] != old[i] || new[j].0 != old[j].0;
         let next = rest.iter().filter(after).find(|j| legato || same(j));
         let next = next.filter(moved);
-        let again = rest.iter().filter(after).find(same).filter(moved);
+        let again = rest.iter().filter(after).find(same);
         let again = again.map(|&j| new[j].0);
         let touching = rest.iter().filter(|&&j| tick(old[j].0) == off);
         let touching = touching.filter(moved);
@@ -167,9 +167,9 @@ pub(crate) fn apply(project: &mut Project, t: Groove) -> Result<(), String> {
                 new[i].1 = if off == from { to } else { new[i].1.max(to) };
             }
         }
-        // A legato note can run over the next, but not into its own key again.
-        if let Some(to) = again {
-            new[i].1 = new[i].1.min(to);
+        // Following the next note must not carry it into its own key again.
+        if let Some(to) = again.filter(|&to| tick(new[i].1) > tick(to)) {
+            new[i].1 = to;
         }
     }
     for (i, &(on, off)) in new.iter().enumerate() {

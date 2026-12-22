@@ -441,6 +441,11 @@ fn groove_keeps_legato_keys_apart_and_leaves_the_rest_alone() {
         json!({"op":"performance","layer":"line","performance":{"legato":true}}),
     );
     edit(dir, groove(json!({"swing":0.62})));
+    // A note that follows the next one stops where its own key returns.
+    let tmp = setup(json!([[0, 1, 60, 80], [1, 1, 62, 80], [1.25, 0.5, 60, 80]]));
+    let dir = tmp.path();
+    edit(dir, groove(json!({"swing":0.75,"step":1})));
+    near(&times(dir), &[(0., 1.25), (1.5, 2.), (1.25, 1.75)]);
     // At the start of the score there is nothing earlier to move to.
     let tmp = setup(json!([
         [0, 0.05, 60, 80],
@@ -454,5 +459,5 @@ fn groove_keeps_legato_keys_apart_and_leaves_the_rest_alone() {
     let new = times(dir);
     assert_eq!((new[0], &new[2..]), (old[0], &old[2..]));
     assert!(new[1].0 < 0.97 && (new[1].1 - new[1].0 - 0.05).abs() < 1e-5);
-    assert!(refused(dir, groove(json!({"end":0.5,"late_ms":-30}))).contains("earlier"));
+    assert!(refused(dir, groove(json!({"end":0.5,"late_ms":-30}))).contains("would move"));
 }
