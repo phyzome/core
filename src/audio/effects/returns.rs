@@ -7,6 +7,8 @@ pub(super) struct Sends {
     delay: Option<Delay>,
     room: Option<Room>,
     chorus: Option<Buffer>,
+    /// Frames per beat at the base tempo, for a synced delay.
+    beat: f64,
 }
 
 impl Sends {
@@ -15,7 +17,12 @@ impl Sends {
             delay: controls.active(DelaySend).then(Delay::new),
             room: controls.active(RoomSend).then(Room::new),
             chorus: controls.active(ChorusSend).then(|| Buffer::new(1024)),
+            beat: 0.,
         }
+    }
+
+    pub(super) fn at_tempo(self, beat: f64) -> Self {
+        Self { beat, ..self }
     }
 
     // Parallel taps, not inserts: ride the write level, never the output
@@ -27,9 +34,16 @@ impl Sends {
         };
         if let Some(delay) = &mut self.delay {
             let send = c.get(DelaySend).unwrap();
+            let beats = c.get(DelaySyncBeats).unwrap_or(0.);
+            let ms = if beats > 0. {
+                let ms = f64::from(beats) * self.beat / (RATE / 1000) as f64;
+                (ms as f32).clamp(10., 1500.)
+            } else {
+                c.get(DelayMs).unwrap_or(375.)
+            };
             let wet = delay.process(
                 dry.map(|x| x * send),
-                c.get(DelayMs).unwrap_or(375.),
+                ms,
                 c.get(DelayFeedback).unwrap_or(0.32),
                 c.get(DelayHz).unwrap_or(6000.),
             );

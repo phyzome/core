@@ -180,7 +180,7 @@ impl Finish {
     pub(super) fn new(layer: &Layer, beat: f64, controls: &Cursor, len: usize) -> Self {
         Self {
             len,
-            sends: returns::Sends::new(controls),
+            sends: returns::Sends::new(controls).at_tempo(beat),
             eq: controls.active(EqDb).then(inserts::Bell::default),
             comp: controls.active(CompMix).then(inserts::Compressor::default),
             crush: controls.active(Crush).then(inserts::Crush::default),
