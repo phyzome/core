@@ -4,7 +4,7 @@ What changed between public versions of PHYZOME. [The contract](docs/contract.md
 
 ## 0.7.4
 
-Unreleased.
+22 December 2026. Faster changes in songs that duck. Existing scores render identically.
 
 ### Changed
 
