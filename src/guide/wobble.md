@@ -23,9 +23,11 @@ Keep the deep bass out of it: a second layer with a plain sine, no LFO, under a 
 
 ## Room for the drums
 
-`duck` turns a layer down while another sounds. `also` names more triggers. `length_ms` counts from the start of each of their notes or clips, however long they ring, so a long kick no longer holds the bass down:
+`duck` turns a layer down while another sounds. `also` names more triggers. `length_ms` counts from the start of each of their notes or clips, however long they ring, so a long kick no longer holds the bass down. The dip is smooth and starts `attack_ms` early, so it is there when the drum is:
 
-`{"op":"duck","layer":"bass","settings":{"layer":"kick","also":["hat"],"drop_db":12,"attack_ms":1,"release_ms":60,"length_ms":50}}`
+`{"op":"duck","layer":"bass","settings":{"layer":"kick","also":["hat"],"drop_db":12,"attack_ms":5,"release_ms":60,"length_ms":50}}`
+
+A faster fall than `attack_ms 5` ticks on a low, pure bass. Without `length_ms` use `attack_ms 15` there.
 
 With `length_ms` a quiet hit ducks as much as a loud one. Without it, a trigger must pass −30 dBFS.
 

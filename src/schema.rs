@@ -3042,7 +3042,7 @@ const MEANINGS: &[(&str, &str)] = &[
     ),
     (
         "duck.length_ms",
-        "Holds the layer down this long from the start of each note or clip of a trigger, in milliseconds. Left out, the trigger's sound decides.",
+        "Holds the layer down this long from the start of each note or clip of a trigger, in milliseconds. The way down is smooth and starts attack_ms early, at most 20, to be there in time. Left out, the trigger's sound decides.",
     ),
     (
         "duck.settings",

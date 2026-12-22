@@ -570,3 +570,73 @@ fn a_clip_strikes_where_it_starts() {
     assert!((66. ..=84.).contains(&down(&dry, &wet, 1.5)));
     assert_eq!(down(&dry, &wet, 2.), 0.);
 }
+
+/// The loudest moment above 700 Hz, in full scale units, after the first 0.2 s.
+fn highs(x: &[f64]) -> f64 {
+    let mut x = x.to_vec();
+    for q in [0.541, 1.307] {
+        let w = TAU * 700. / RATE;
+        let a = w.sin() / (2. * q);
+        let (b, c) = ((1. + w.cos()) / 2., w.cos());
+        let [mut x1, mut x2, mut y1, mut y2] = [0.; 4];
+        for v in &mut x {
+            let y = (b * (*v - 2. * x1 + x2) + 2. * c * y1 - (1. - a) * y2) / (1. + a);
+            (x2, x1, y2, y1) = (x1, *v, y1, y);
+            *v = y;
+        }
+    }
+    x[9600..].iter().fold(0., |m, v| m.max(v.abs()))
+}
+
+#[test]
+fn a_timed_duck_does_not_tick_on_a_deep_sine_and_a_fast_one_is_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    new(
+        dir,
+        140.,
+        json!([{"id":"kick","voice":"thump","gain":0.6},{"id":"sub","voice":"round","gain":0.5}]),
+    );
+    edit(
+        dir,
+        json!([{"op":"set","layer":"sub","values":{"osc_wave":"sine","lfo_depth":0,"drive":0,
+                "detune_cents":0,"release_ms":300}},
+        {"op":"notes","layer":"kick","rows":[[1,0.5,34,112],[2.1,0.5,34,112],[3.3,0.5,34,112],[4.45,0.5,34,112]]},
+        {"op":"notes","layer":"sub","rows":[[0,8,29,100]]}]),
+    );
+    let ducked = |attack: f64, length: bool| {
+        let mut settings = json!({"layer":"kick","drop_db":12,"attack_ms":attack,"release_ms":60});
+        if length {
+            settings["length_ms"] = json!(60);
+        }
+        let reply = edit(dir, json!({"op":"duck","layer":"sub","settings":settings}));
+        (reply["warnings"].clone(), stem(dir, "sub"))
+    };
+    let dry = stem(dir, "sub");
+    let level = dry.iter().fold(0., |m: f64, v| m.max(v.abs()));
+    let (said, soft) = ducked(5., true);
+    assert_eq!(said, Value::Null);
+    let (said, fast) = ducked(1., false);
+    assert!(
+        said[0]
+            .as_str()
+            .unwrap()
+            .contains("attack_ms below 5 can tick")
+    );
+    // At least 60 dB under the tone, and 20 under what the fast fall leaves.
+    assert!(highs(&soft) < level / 1000., "{} of {level}", highs(&soft));
+    assert!(
+        highs(&soft) < highs(&fast) / 10.,
+        "{} {}",
+        highs(&soft),
+        highs(&fast)
+    );
+    // Down by the time the drum is heard.
+    let at = (60. / 140. * RATE) as usize;
+    let near = |x: &[f64]| rms(&x[at + 96..at + 1200]);
+    assert!(
+        near(&soft) < near(&dry) * 0.4,
+        "{}",
+        near(&soft) / near(&dry)
+    );
+}

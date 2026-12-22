@@ -21,6 +21,8 @@ enum Source {
     Tempo,
     /// A duck with a length, which counts from notes and clips.
     Strikes,
+    /// A duck that may fall too fast for a low tone.
+    Ticks,
 }
 
 pub(super) struct Target {
@@ -137,9 +139,10 @@ fn written(edit: &Edit) -> Vec<Target> {
         Edit::Performance { layer, performance } if performance.cutoff_tracking != 0. => {
             vec![target(layer, Source::Performance, "cutoff_tracking")]
         }
-        Edit::Duck { layer, settings } if settings.length_ms.is_some() => {
-            vec![target(layer, Source::Strikes, "length_ms")]
-        }
+        Edit::Duck { layer, .. } => vec![
+            target(layer, Source::Strikes, "length_ms"),
+            target(layer, Source::Ticks, "attack_ms"),
+        ],
         _ => vec![],
     }
 }
@@ -238,6 +241,7 @@ impl Target {
         let tracking = |l: &Layer| l.performance.map_or(0., |p| p.cutoff_tracking);
         match &self.source {
             Source::Tempo => true,
+            Source::Ticks => ticks(new) && old.is_none_or(|l| l.duck != new.duck),
             Source::Strikes => {
                 new.duck.as_ref().is_some_and(|d| d.length_ms.is_some())
                     && old.is_none_or(|l| l.duck != new.duck)
@@ -368,6 +372,11 @@ impl Changes {
                 if t.source == Source::Tempo {
                     return None;
                 }
+                if t.source == Source::Ticks {
+                    return Some(format!(
+                        "{at}: attack_ms below {SOFT_MS} can tick on notes this low; use {SOFT_MS} or more"
+                    ));
+                }
                 if t.source == Source::Strikes {
                     return unstruck(after, l).then(|| {
                         format!("{at}: length_ms counts from notes and clips, and no trigger has any; leave it out to duck by sound")
@@ -429,6 +438,23 @@ fn delay_sync(project: &Project, l: &Layer) -> Option<String> {
         ));
     }
     (!why.is_empty()).then(|| why.join("; "))
+}
+
+/// The fastest a duck should fall on a low tone.
+const SOFT_MS: f64 = 5.;
+
+// A fall this fast and deep is a tick of its own where a layer has little above
+// its low notes to hide it. Drums, recordings and groups are left to the ear.
+fn ticks(l: &Layer) -> bool {
+    const LOW: u8 = 40;
+    !matches!(
+        l.voice.as_str(),
+        "kick" | "hat" | "snare" | "thump" | "rim" | "tick" | "audio" | "group"
+    ) && l
+        .duck
+        .as_ref()
+        .is_some_and(|d| d.attack_ms < SOFT_MS && d.drop_db >= 6.)
+        && l.notes.iter().any(|n| n.key < LOW)
 }
 
 // Triggers that sound but have no start to count a duck's length from.

@@ -618,28 +618,35 @@ fn strikes(keys: &[&Layer], beat: f64) -> Vec<usize> {
     at
 }
 
-/// As `duck`, held down for `ms` from each strike however long it sounds.
+/// As `duck`, held down for `ms` from each strike however long it sounds. The
+/// strikes are known, so the way down starts early and is there in time, and
+/// three equal stages leave it no corner: a corner ticks on a low tone.
 fn duck_for(bed: &mut [Stereo], strikes: &[usize], ms: f64, d: &crate::model::Duck) {
-    let coefficient = |ms: f64| 1. - (-1. / (48. * ms)).exp();
+    const EARLIEST_MS: f64 = 20.;
+    let coefficient = |ms: f64| 1. - (-3. / (48. * ms)).exp();
     let attack = coefficient(d.attack_ms);
     let release = coefficient(d.release_ms);
     let floor = 10f64.powf(-d.drop_db / 20.);
+    let early = (d.attack_ms.min(EARLIEST_MS) * 48.).round() as usize;
     let length = (ms * 48.).round() as usize;
     let mut next = strikes.iter().copied().peekable();
-    let mut gain = 1.;
-    let mut hold = 0;
+    let mut stages = [1.; 3];
+    let mut until = 0;
     for (i, frame) in bed.iter_mut().enumerate() {
-        while next.next_if(|&at| at <= i).is_some() {
-            hold = length;
+        while let Some(at) = next.next_if(|&at| at <= i + early) {
+            until = at + length;
         }
-        if hold > 0 {
-            gain += attack * (floor - gain);
-            hold -= 1;
+        let (mut toward, rate) = if i < until {
+            (floor, attack)
         } else {
-            gain += release * (1. - gain);
+            (1., release)
+        };
+        for stage in &mut stages {
+            *stage += rate * (toward - *stage);
+            toward = *stage;
         }
         for x in frame {
-            *x *= gain as f32;
+            *x *= toward as f32;
         }
     }
 }
