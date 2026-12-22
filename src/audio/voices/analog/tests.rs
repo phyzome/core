@@ -10,6 +10,7 @@ mod filter;
 mod lfo;
 mod movement;
 mod osc;
+mod together;
 
 const BEAT: usize = 12_000;
 const FRAMES: usize = 18_000;
