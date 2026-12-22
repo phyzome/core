@@ -170,6 +170,74 @@ fn cached_prints_are_clean_prints_and_report_every_layer() {
     assert_eq!(tree(&dir.join("quiet")), clean);
 }
 
+/// A bed ducked by two later layers and a group ducked by a third, hot enough
+/// for a common trim: every trigger is needed before its own turn, twice.
+#[test]
+fn a_duck_reuses_its_triggers_and_prints_the_same_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    score(dir);
+    let edits = json!([
+        {"op":"add_layer","id":"bus","voice":"group","gain":1,"pan":0,"tone":0.5,"space":0},
+        {"op":"group","layers":["pad"],"group":"bus"},
+        {"op":"duck","layer":"kick","settings":{"layer":"pluck","also":["hat"],
+            "drop_db":12,"attack_ms":5,"release_ms":80}},
+        {"op":"duck","layer":"bus","settings":{"layer":"hat","drop_db":9,
+            "attack_ms":5,"release_ms":80}},
+        {"op":"set","layer":"snare","values":{"gain":2.0}},
+        {"op":"set","layer":"lead","values":{"gain":2.0}},
+    ]);
+    run(dir, &[], &["edit", "p", &edits.to_string()]).unwrap();
+    let env = [("PHYZOME_CACHE", "off"), ("PHYZOME_CACHE_LOG", "1")];
+    let (off, _) = run(dir, &env, &["render", "p", "off"]).unwrap();
+    assert!(off["common_trim_db"].as_f64().unwrap() < 0.);
+    let clean = tree(&dir.join("off"));
+
+    let cold = render(dir, &[], "cold");
+    assert_eq!(tree(&dir.join("cold")), clean);
+    // Each layer is made once, however many ducks and passes read it.
+    let mut made = BTreeMap::new();
+    for (layer, result) in results(&cold) {
+        *made.entry(layer).or_insert(0) += usize::from(result == "miss");
+    }
+    assert!(made.values().all(|n| *n == 1), "{made:?}");
+    // A trigger is asked for with the first layer it ducks, so it comes before
+    // its own turn, in the log and in every reply. Pass two only reads.
+    let order = ["kick", "pluck", "hat", "bass", "snare", "lead", "pad"];
+    let asked = [
+        "kick", "pluck", "hat", "bass", "snare", "hat", "pluck", "lead", "pad", "hat",
+    ];
+    let passes = asked.iter().chain(&asked).map(|l| l.to_string());
+    assert!(results(&cold).into_iter().map(|(l, _)| l).eq(passes));
+    assert!(results(&cold)[10..].iter().all(|(_, r)| r == "hit"));
+    assert_eq!(cold["synthesized"], json!(order));
+    assert_eq!(off["synthesized"], json!(order));
+
+    let warm = render(dir, &[], "warm");
+    assert_eq!(warm["synthesized"], json!([]));
+    assert_eq!(tree(&dir.join("warm")), clean);
+    render(dir, &[("PHYZOME_CACHE", "verify")], "verify");
+    assert_eq!(tree(&dir.join("verify")), clean);
+
+    // Another trigger only makes that trigger again; the ducks still follow it.
+    let tone = json!({"op":"set","layer":"hat","values":{"tone":0.9}}).to_string();
+    run(dir, &[], &["edit", "p", &tone]).unwrap();
+    let edited = render(dir, &[], "edited");
+    assert_eq!(edited["synthesized"], json!(["hat"]));
+    render(dir, &[("PHYZOME_CACHE", "off")], "edited-off");
+    assert_eq!(tree(&dir.join("edited")), tree(&dir.join("edited-off")));
+
+    // A muted trigger ducks nothing, and is neither made nor kept.
+    let mute = json!({"op":"set","layer":"hat","values":{"mute":true}}).to_string();
+    run(dir, &[], &["edit", "p", &mute]).unwrap();
+    let muted = render(dir, &[], "muted");
+    assert_eq!(muted["synthesized"], json!([]));
+    let hats = results(&muted).into_iter().filter(|(l, _)| l == "hat");
+    assert!(hats.map(|(_, r)| r).eq(["silent"; 6]));
+    render(dir, &[("PHYZOME_CACHE", "off")], "muted-off");
+    assert_eq!(tree(&dir.join("muted")), tree(&dir.join("muted-off")));
+}
+
 #[test]
 fn continuous_seed_color_and_filter_lane_invalidate_a_noted_stem() {
     let temp = tempfile::tempdir().unwrap();

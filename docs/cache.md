@@ -59,6 +59,7 @@ Before each entry is written, the cache's filesystem must have room for the entr
 
 - `result` is `hit` (read from the cache and checked), `miss` (synthesized), `rejected` (an entry existed but was unusable; `reason` says why; synthesized again and replaced), `silent` (muted, no notes, or zero gain without a gain lane: nothing to synthesize or store) or `uncached` (no usable cache).
 - `synthesized` lists every layer that was synthesized in this command. After a one-layer edit it should name only that layer.
+- A layer can appear more than once in a pass: once for its own stem, and once for each duck that listens to it for its loudness. If a layer it ducks stands earlier in the score, its first line is that read. A duck with `length_ms` needs only the notes of its triggers and adds nothing here.
 - `pass` is 2 for the second pass of a print that needed a common trim. That pass reads the first pass's entries back instead of synthesizing again.
 - `stored:false` means the entry would not fit under the cap without evicting an entry this command is using.
 - `verified:true` marks hits that verify mode re-synthesized and compared.

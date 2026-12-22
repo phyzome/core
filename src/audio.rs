@@ -242,9 +242,11 @@ fn ducked(
         if let Some(ms) = d.length_ms {
             duck_for(&mut bed.0, &strikes(&keys, beat), ms, d);
         } else {
-            let (mut side, _) = layer_audio(keys[0], frames, beat, project.seed);
+            // A trigger before its own duck: what the cache keeps for its stem,
+            // so no trigger is made again for each layer it ducks.
+            let (mut side, _) = cache.layer_audio(keys[0], frames, beat, project.seed, pass)?;
             for key in &keys[1..] {
-                let (more, _) = layer_audio(key, frames, beat, project.seed);
+                let (more, _) = cache.layer_audio(key, frames, beat, project.seed, pass)?;
                 for (a, b) in side.iter_mut().zip(more) {
                     *a = [a[0].abs().max(b[0].abs()), a[1].abs().max(b[1].abs())];
                 }

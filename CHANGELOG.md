@@ -2,6 +2,14 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.7.4
+
+Unreleased.
+
+### Changed
+
+- **Ducks reuse their triggers.** A layer that others duck under was synthesized again for every one of them, on every print. When the stem cache holds it, it is now read back instead. The rendered bytes are the same. `PHYZOME_CACHE_LOG` lists these reads, and a trigger can stand earlier in `synthesized`, `reused` and `silent`. Ducks with `length_ms` never needed that audio, and with the cache off nothing changes in speed.
+
 ## 0.7.3
 
 22 December 2026. Wobbles that keep time, ducks that keep their length, and vowels. Existing scores render identically.
