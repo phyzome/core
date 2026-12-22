@@ -1,12 +1,14 @@
 //! Oscillator bank and resonant low-pass shared by poly, velvet and round.
 use super::{DT, Layer, Noise, Note, RATE, Stereo, decay, smooth};
-use crate::control::Performance;
-use crate::model::{FilterMode, Synth, Target, Wave};
+use crate::control::{Param, Performance};
+use crate::model::{FilterMode, OscWave, Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
 mod gear;
+mod lfo;
 mod modulation;
 mod performance;
+mod shape;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -44,10 +46,6 @@ impl Osc {
             drift: 0.00135 * drift,
             last_edge: None,
         }
-    }
-
-    fn wave(&mut self, pitch: f32, t: f32, pulse: f32) -> f32 {
-        self.shaped(pitch, t, pulse, 0.45, 0.115)
     }
 
     fn shaped(&mut self, pitch: f32, t: f32, pulse: f32, width: f32, depth: f32) -> f32 {
@@ -121,6 +119,7 @@ pub(super) fn sound(
     start: usize,
 ) {
     let mut controls = Controls::new(layer);
+    debug_assert!(!controls.extended, "needs the scheduler");
     let mut voice = Voice::new(note, gate, seed, &controls);
     let cycles = controls.patch.lfo_hz / RATE as f64;
     for (i, frame) in audio.iter_mut().take(gate + controls.amp.tail).enumerate() {
@@ -177,6 +176,38 @@ struct Controls {
     pitch_ratio: f32,
     modulation: modulation::Settings,
     sweep: f32,
+    /// See `extended`.
+    extended: bool,
+    /// Where the pulse edge stands in this frame, how far it sways, and
+    /// whether anything but the voice itself has a say in it.
+    width: f32,
+    sway: f32,
+    follows: bool,
+    /// What the LFOs do to the two sides of each note.
+    place: Option<Stereo>,
+}
+
+// Whether a lane or gesture of the layer writes this param.
+fn moved(layer: &Layer, param: Param) -> bool {
+    layer.lanes.iter().any(|lane| lane.param == param)
+        || layer
+            .gestures
+            .iter()
+            .any(|g| g.links.iter().any(|link| link.param == param))
+}
+
+// Whether the layer asks for more than the voice's own oscillators and one
+// sine or triangle LFO on pitch or filter. Settled once for a whole layer, so
+// that one which does not pays nothing for what it leaves alone.
+fn extended(layer: &Layer) -> bool {
+    layer.synth.is_some_and(|s| {
+        s.osc_wave != OscWave::Default
+            || s.pulse_width.is_some()
+            || moved(layer, Param::PulseWidth)
+            || !matches!(s.lfo_wave, Wave::Sine | Wave::Triangle)
+            || !matches!(s.lfo_target, Target::Filter | Target::Pitch)
+            || s.lfo2_depth != 0.
+    })
 }
 
 impl Controls {
@@ -187,6 +218,14 @@ impl Controls {
             .unwrap();
         let p = layer.performance.unwrap_or_default();
         let detune = (patch.detune_cents as f32 / 1200.).exp2();
+        // A width that was asked for is exact when nothing drifts. A lane has
+        // a value from the first frame, so this can't switch under a note.
+        let asked = patch.osc_wave == OscWave::Pulse
+            || patch.pulse_width.is_some()
+            || moved(layer, Param::PulseWidth);
+        let swung = patch.lfo_target == Target::PulseWidth
+            && (patch.lfo_depth != 0. || moved(layer, Param::LfoDepth))
+            || patch.lfo2_target == Target::PulseWidth && patch.lfo2_depth != 0.;
         let mut controls = Self {
             patch,
             p,
@@ -209,8 +248,14 @@ impl Controls {
             pitch_ratio: 1.,
             modulation: modulation::Settings::default(),
             sweep: 1.,
+            extended: extended(layer),
+            width: 0.,
+            sway: if asked { 0.115 * p.drift as f32 } else { 0.115 },
+            follows: asked || swung,
+            place: None,
         };
         controls.set_filter(None, None);
+        controls.set_width(None, 0.);
         controls
     }
 
@@ -224,36 +269,51 @@ impl Controls {
             .map(|r| 1.6 - 1.35 * r);
     }
 
-    fn lfo(&mut self, p: f32, depth: f32) {
-        let value = wave(self.patch.lfo_wave, p) * depth;
-        self.modulate(self.patch.lfo_target, value);
+    // As `set_filter`, and around that value the LFOs swing.
+    fn set_width(&mut self, width: Option<f32>, swing: f32) {
+        let own = match self.patch.osc_wave {
+            OscWave::Pulse => 0.5,
+            _ if self.patch.thickness.is_some() => 0.49,
+            _ => 0.45,
+        };
+        let set = self.patch.pulse_width.map(|v| v as f32);
+        self.width = (width.or(set).unwrap_or(own) + swing).clamp(0.05, 0.95);
     }
 
-    // This assigns rather than accumulates. A second source aimed at the same
-    // target has to be combined with the first, not applied after it.
-    fn modulate(&mut self, target: Target, value: f32) {
-        match target {
-            Target::Pitch => self.pitch_ratio = (value * 45. / 1200.).exp2(),
-            Target::Filter => {
-                self.pitch_ratio = 1.;
-                self.sweep = (value * 1.65).exp2();
-            }
-            // Declared only: these targets sound as if the LFO were off.
-            Target::Level | Target::Pan | Target::PulseWidth => {
-                self.pitch_ratio = 1.;
-                self.sweep = 1.;
-            }
+    // The LFO of a layer that is not `extended`. It writes one ratio and stops:
+    // working out both costs every sample an exponential.
+    fn lfo(&mut self, p: f32, depth: f32) {
+        let value = lfo::turning(self.patch.lfo_wave, p) * depth;
+        self.pitch_ratio = 1.;
+        if self.patch.lfo_target == Target::Pitch {
+            self.pitch_ratio = lfo::cents(value);
+        } else {
+            self.sweep = lfo::octaves(value);
         }
     }
-}
 
-// An LFO's value, -1..1, at a phase given in cycles.
-fn wave(shape: Wave, p: f32) -> f32 {
-    match shape {
-        Wave::Sine => (TAU * p).sin(),
-        Wave::Triangle => 1. - 4. * (p - 0.5).abs(),
-        // Declared only: these shapes sound as if the LFO were off.
-        Wave::Square | Wave::SampleHold | Wave::SmoothRandom => 0.,
+    // Both LFOs of an `extended` layer. Lanes move only the first one's depth.
+    #[inline(never)]
+    fn lfos(&mut self, clocks: &[lfo::Clock; 2], depth: f32, seed: u64, width: Option<f32>) {
+        let patch = &self.patch;
+        let depth2 = patch.lfo2_depth as f32;
+        let mut moves = lfo::Moves::NONE;
+        for (which, (wave, target, depth)) in [
+            (patch.lfo_wave, patch.lfo_target, depth),
+            (patch.lfo2_wave, patch.lfo2_target, depth2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if depth != 0. {
+                let value = lfo::value(wave, &clocks[which], seed, which);
+                moves.add(target, value, depth);
+            }
+        }
+        self.pitch_ratio = lfo::cents(moves.pitch);
+        self.sweep = lfo::octaves(moves.filter);
+        self.place = moves.gains();
+        self.set_width(width, moves.width);
     }
 }
 
@@ -354,6 +414,23 @@ impl Voice {
     }
 
     fn tick(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
+        self.sample::<false>(frame, i, m, c);
+    }
+
+    // `tick` for a layer that is `extended`. Out of line, and `sample` compiled
+    // twice, so that its choices cost the others nothing. It is always
+    // scheduled, so the scratch frame holds this voice alone.
+    #[inline(never)]
+    fn tick_extended(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
+        self.sample::<true>(frame, i, m, c);
+        if let Some([left, right]) = c.place {
+            frame[0] *= left;
+            frame[1] *= right;
+        }
+    }
+
+    #[inline(always)]
+    fn sample<const EXTENDED: bool>(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
         let t = i as f32 * DT;
         let env = c.amp.at(i, self.gate);
         let mut sweep = c.sweep;
@@ -396,6 +473,21 @@ impl Voice {
         let filters = &mut self.filters;
         let mode = c.patch.filter_mode;
         let lfo = self.lfo;
+        let shape = c.patch.osc_wave;
+        let osc = |osc: &mut Osc, pitch, pulse, width, depth| {
+            if EXTENDED && (shape != OscWave::Default || c.follows) {
+                osc.chosen(shape, pitch, t, pulse, width, depth)
+            } else {
+                osc.shaped(pitch, t, pulse, width, depth)
+            }
+        };
+        let own = |width| {
+            if EXTENDED {
+                (c.width, c.sway)
+            } else {
+                (width, 0.115)
+            }
+        };
         // The saturator sees the carried filter state. Slew its high-register
         // taper even when the oscillator changes pitch immediately.
         let drive = c.drive * (1. - smooth((tracking - 1250.) / 2800.));
@@ -406,11 +498,17 @@ impl Voice {
             let bite = decay(t, 10.);
             self.phase = (self.phase + hz * DT * (1. + 0.014 * scoop * bite)).fract();
             let sub = (self.phase * TAU).sin();
-            let octave = left.wave(hz * 2. * detune, t, 0.48);
-            let edge = ramp(self.phase, hz * DT);
+            let (width, depth) = own(0.45);
+            let octave = osc(left, hz * 2. * detune, 0.48, width, depth);
             // This pre-filter bandwidth guard follows the actual oscillator.
             let upper = 1. - smooth((hz - 2100.) / 1700.);
-            let source = 0.98 * sub - upper * (0.44 * edge + 0.53 * octave);
+            // A chosen shape takes the place of the edge and the octave.
+            let above = if EXTENDED && shape != OscWave::Default {
+                0.6 * octave
+            } else {
+                0.44 * ramp(self.phase, hz * DT) + 0.53 * octave
+            };
+            let source = 0.98 * sub - upper * above;
             let cutoff =
                 fixed.unwrap_or(tracked * 1.6 + 65. + color * color * (700. + 1600. * bite));
             let g = (PI * DT * (cutoff * sweep).clamp(35., 16_000.)).tan();
@@ -428,17 +526,18 @@ impl Voice {
             let inner = c.inner;
             let sway = (0.87 * t + lfo).sin();
             let pitch = hz * (1. + 0.0006 * drift * sway - 0.006 * scoop * decay(t, 29.));
-            let width = 0.49 + pwm * 0.15 * sway;
-            let core = mid.shaped(pitch, t, 0.70, width, pwm * 0.08);
+            let (edge, depth) = own(0.49);
+            let width = edge + pwm * 0.15 * sway;
+            let core = osc(mid, pitch, 0.70, width, pwm * 0.08);
             self.phase = (self.phase + 0.5 * pitch * DT).fract();
             let center = 0.92 * core - 0.28 * mass * weight * support * (self.phase * TAU).sin();
             let outer = [
-                left.wave(pitch / detune, t, 0.),
-                right.wave(pitch * detune, t, 0.),
+                osc(left, pitch / detune, 0., edge, depth),
+                osc(right, pitch * detune, 0., edge, depth),
             ];
             let inside = [
-                inner_l.shaped(pitch * inner, t, 0.43, 1. - width, pwm * 0.07),
-                inner_r.shaped(pitch / inner, t, 0.43, 1. - width, pwm * 0.07),
+                osc(inner_l, pitch * inner, 0.43, 1. - width, pwm * 0.07),
+                osc(inner_r, pitch / inner, 0.43, 1. - width, pwm * 0.07),
             ];
             let push = 0.14 * decay(t, 5.4) + 0.09 * smooth(t * 0.65);
             let sheen = (color + push + 0.072 * sway).max(0.);
@@ -472,9 +571,10 @@ impl Voice {
             let pitch = hz
                 * (1. + 0.00065 * drift * slow_wave + 0.0026 * drift * m * shim
                     - 0.008 * scoop * decay(t, 32.));
-            let core = mid.wave(pitch, t, 0.59 - 0.27 * tone);
-            let a = left.wave(pitch / detune, t, 0.);
-            let b = right.wave(pitch * detune, t, 0.);
+            let (width, depth) = own(0.45);
+            let core = osc(mid, pitch, 0.59 - 0.27 * tone, width, depth);
+            let a = osc(left, pitch / detune, 0., width, depth);
+            let b = osc(right, pitch * detune, 0., width, depth);
             let center = (0.88 - 0.21 * held) * core;
             let sides = weight * (0.48 + 0.37 * held);
             let bite = decay(t, 6. + 8. * tap) * (1. - held);

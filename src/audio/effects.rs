@@ -130,7 +130,7 @@ impl Meters {
     }
 }
 
-fn pan_gains(pan: f64) -> Stereo {
+pub(super) fn pan_gains(pan: f64) -> Stereo {
     let angle = (1. + pan) * std::f64::consts::FRAC_PI_4;
     [angle.cos() as f32, angle.sin() as f32]
 }
