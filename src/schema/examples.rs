@@ -159,6 +159,8 @@ fn edit_batch() -> Value {
             "speed_curve": [{"at": 0, "value": 0.75}, {"at": 1, "value": 1}],
             "pitch_curve": [{"at": 0, "value": 3}, {"at": 0.5, "value": 7}, {"at": 1, "value": 0}],
             "stretch_curve": [{"at": 0, "value": 1.25}, {"at": 1, "value": 1}]}}),
+        json!({"op": "chop", "chop": {"layer": "audio_demo", "source": "c".repeat(64), "converted": "d".repeat(64),
+               "to": 3.4, "bpm": 140, "bar": 16, "pattern": ["0/4 4/4r 8/2*4^ 10/2 12/4t"]}}),
         json!({"op": "remove_layer", "layer": "audio_demo"}),
     ];
     let set = |layer: &str, param: &str, value: Value| json!({"op": "set", "layer": layer, "param": param, "value": value});

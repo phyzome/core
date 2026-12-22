@@ -33,6 +33,7 @@ pub(crate) const SKILL: &str = include_str!("guide/skill.md");
 const TOPICS: &[(&str, &str)] = &[
     ("audio", include_str!("guide/audio.md")),
     ("slices", include_str!("guide/slices.md")),
+    ("chop", include_str!("guide/chop.md")),
     ("pitch", include_str!("guide/pitch.md")),
     ("metal", include_str!("guide/metal.md")),
     ("stretch", include_str!("guide/stretch.md")),

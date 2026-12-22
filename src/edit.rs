@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-mod clip_edit;
+pub(crate) mod clip_edit;
 mod warnings;
 
 /// Most edits in one batch, and the largest edit argument.
@@ -324,6 +324,10 @@ pub(crate) enum Edit {
         #[serde(deserialize_with = "object")]
         pattern: crate::pattern::Pattern,
     },
+    Chop {
+        #[serde(deserialize_with = "object")]
+        chop: crate::chop::Chop,
+    },
     /// A new, empty layer at the end, set up exactly as `new` sets one up.
     AddLayer(crate::new::LayerSpec),
     RemoveLayer {
@@ -366,6 +370,7 @@ impl Edit {
             Self::Preferences { .. } => "preferences",
             Self::ResetPreferences {} => "reset_preferences",
             Self::Pattern { .. } => "pattern",
+            Self::Chop { .. } => "chop",
             Self::AddLayer(_) => "add_layer",
             Self::Clip { .. } => "clip",
             Self::Duck { .. } => "duck",
@@ -486,7 +491,7 @@ pub fn diff(before: &Project, after: &Project) -> Vec<Value> {
     out
 }
 
-fn target<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut Layer, String> {
+pub(crate) fn target<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut Layer, String> {
     let known = layer_ids(project);
     project
         .layers
@@ -1406,6 +1411,7 @@ impl Edit {
             }
             Self::ResetPreferences {} => project.memory.get_or_insert_default().preferences = None,
             Self::Pattern { pattern } => crate::pattern::apply(project, pattern)?,
+            Self::Chop { chop } => crate::chop::apply(project, chop)?,
             Self::AddLayer(spec) => {
                 unlocked(project, "add a layer", "requires the same layers")?;
                 if let Some(i) = project.layers.iter().position(|l| l.id == spec.id) {

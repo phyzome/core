@@ -6,7 +6,7 @@ Run `phyzome audio probe SOURCE.wav` first. Read the duration, sample rate, chan
 
 Input is mono or stereo RIFF WAV: signed PCM at 16, 24 or 32 bits, or finite float32 (clipped to full scale). Convert MP3, M4A or FLAC to WAV first. Limit: ten minutes, 512 MiB and 60 million input frames per file. Import converts to 48 kHz. A project can load 2 GiB of distinct originals and 512 MiB of converted samples.
 
-Cuts: `phyzome guide slices`. Singing: `phyzome guide pitch`.
+Cuts: `phyzome guide slices`. Breaks: `phyzome guide chop`. Singing: `phyzome guide pitch`.
 
 ## First clip
 
