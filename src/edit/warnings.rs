@@ -1,6 +1,7 @@
 //! Advisory only. Track writes during validation, then check the winning
 //! writers against the final score, not transient states of the batch.
 use super::{Edit, Layer, Param, Project};
+use crate::model::{self, OscWave};
 
 #[derive(PartialEq)]
 enum Source {
@@ -11,6 +12,8 @@ enum Source {
     Performance,
     /// A `set` that may have removed the cutoff `cutoff_tracking` follows.
     CutoffCleared,
+    /// A write after which `pulse_width` may be asked for and never heard.
+    Width,
 }
 
 pub(super) struct Target {
@@ -55,6 +58,18 @@ pub(super) fn targets(edit: &Edit) -> Vec<Target> {
         })
         .collect();
     all.extend(cleared);
+    // Any write here can leave a width idle; `changed` tells whether it did.
+    if let Edit::Set(super::SetOp { layer, .. })
+    | Edit::Lane { layer, .. }
+    | Edit::Gesture { layer, .. } = edit
+    {
+        all.push(Target {
+            layer: layer.clone(),
+            source: Source::Width,
+            param: "pulse_width",
+            db: false,
+        });
+    }
     all
 }
 
@@ -140,6 +155,29 @@ fn link<'a>(l: &'a Layer, param: &str) -> Option<(&'a super::Gesture, &'a crate:
     })
 }
 
+// What moves a pulse width that the chosen shape has no edge to show: the set
+// value, a lane or gesture, and the depth of each LFO aimed at it.
+fn idle_width(l: &Layer) -> Option<impl PartialEq + '_> {
+    let synth = l.synth?;
+    if matches!(synth.osc_wave, OscWave::Default | OscWave::Pulse) {
+        return None;
+    }
+    let lfo = |target, depth: f64, lane_of: Option<&str>| {
+        (target == model::Target::PulseWidth
+            && (depth != 0.
+                || lane_of.is_some_and(|p| lane(l, p).is_some() || link(l, p).is_some())))
+        .then_some(depth)
+    };
+    let ways = (
+        synth.pulse_width,
+        lane(l, "pulse_width"),
+        link(l, "pulse_width").map(|(g, a)| (&g.points, a)),
+        lfo(synth.lfo_target, synth.lfo_depth, Some("lfo_depth")),
+        lfo(synth.lfo2_target, synth.lfo2_depth, None),
+    );
+    (ways != (None, None, None, None, None)).then_some((synth.osc_wave, ways))
+}
+
 impl Target {
     fn changed(&self, old: Option<&Layer>, new: &Layer) -> bool {
         let p = self.param;
@@ -154,6 +192,10 @@ impl Target {
                     && tracking(new) != 0.
                     && tracking(l) == tracking(new)
             }),
+            Source::Width => {
+                let now = idle_width(new);
+                now.is_some() && now != old.and_then(idle_width)
+            }
             Source::Performance => tracking(new) != 0. && old.map(tracking) != Some(tracking(new)),
             Source::Lane => lane(new, p).is_some_and(|v| Some(v) != old.and_then(|l| lane(l, p))),
             Source::Gesture(id) => link(new, p).is_some_and(|(g, a)| {
@@ -216,6 +258,11 @@ impl Changes {
                 let at = format!("op {index} ({})", l.id);
                 if t.param == "delay_sync_beats" {
                     return delay_sync(after, l).map(|why| format!("{at}: {why}"));
+                }
+                if t.source == Source::Width {
+                    return Some(format!(
+                        "{at}: pulse_width has no effect here; this osc_wave has no pulse edge; choose default or pulse"
+                    ));
                 }
                 let why = reason(l, t.param, t.source == Source::Base)?;
                 let name = if t.db { "gain_db" } else { t.param };

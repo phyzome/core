@@ -1,6 +1,6 @@
 //! Oscillator bank and resonant low-pass shared by poly, velvet and round.
 use super::{DT, Layer, Noise, Note, RATE, Stereo, decay, smooth};
-use crate::control::Performance;
+use crate::control::{Param, Performance};
 use crate::model::{FilterMode, OscWave, Synth, Target, Wave};
 use std::f32::consts::{PI, TAU};
 
@@ -178,8 +178,22 @@ struct Controls {
     sweep: f32,
     /// See `extended`.
     extended: bool,
+    /// Where the pulse edge stands in this frame, how far it sways, and
+    /// whether anything but the voice itself has a say in it.
+    width: f32,
+    sway: f32,
+    follows: bool,
     /// What the LFOs do to the two sides of each note.
     place: Option<Stereo>,
+}
+
+// Whether a lane or gesture of the layer writes this param.
+fn moved(layer: &Layer, param: Param) -> bool {
+    layer.lanes.iter().any(|lane| lane.param == param)
+        || layer
+            .gestures
+            .iter()
+            .any(|g| g.links.iter().any(|link| link.param == param))
 }
 
 // Whether the layer asks for more than the voice's own oscillators and one
@@ -188,6 +202,8 @@ struct Controls {
 fn extended(layer: &Layer) -> bool {
     layer.synth.is_some_and(|s| {
         s.osc_wave != OscWave::Default
+            || s.pulse_width.is_some()
+            || moved(layer, Param::PulseWidth)
             || !matches!(s.lfo_wave, Wave::Sine | Wave::Triangle)
             || !matches!(s.lfo_target, Target::Filter | Target::Pitch)
             || s.lfo2_depth != 0.
@@ -202,6 +218,14 @@ impl Controls {
             .unwrap();
         let p = layer.performance.unwrap_or_default();
         let detune = (patch.detune_cents as f32 / 1200.).exp2();
+        // A width that was asked for is exact when nothing drifts. A lane has
+        // a value from the first frame, so this can't switch under a note.
+        let asked = patch.osc_wave == OscWave::Pulse
+            || patch.pulse_width.is_some()
+            || moved(layer, Param::PulseWidth);
+        let swung = patch.lfo_target == Target::PulseWidth
+            && (patch.lfo_depth != 0. || moved(layer, Param::LfoDepth))
+            || patch.lfo2_target == Target::PulseWidth && patch.lfo2_depth != 0.;
         let mut controls = Self {
             patch,
             p,
@@ -225,9 +249,13 @@ impl Controls {
             modulation: modulation::Settings::default(),
             sweep: 1.,
             extended: extended(layer),
+            width: 0.,
+            sway: if asked { 0.115 * p.drift as f32 } else { 0.115 },
+            follows: asked || swung,
             place: None,
         };
         controls.set_filter(None, None);
+        controls.set_width(None, 0.);
         controls
     }
 
@@ -239,6 +267,17 @@ impl Controls {
         self.damping = resonance
             .or(self.patch.resonance.map(|v| v as f32))
             .map(|r| 1.6 - 1.35 * r);
+    }
+
+    // As `set_filter`, and around that value the LFOs swing.
+    fn set_width(&mut self, width: Option<f32>, swing: f32) {
+        let own = match self.patch.osc_wave {
+            OscWave::Pulse => 0.5,
+            _ if self.patch.thickness.is_some() => 0.49,
+            _ => 0.45,
+        };
+        let set = self.patch.pulse_width.map(|v| v as f32);
+        self.width = (width.or(set).unwrap_or(own) + swing).clamp(0.05, 0.95);
     }
 
     // The LFO of a layer that is not `extended`. It writes one ratio and stops:
@@ -255,7 +294,7 @@ impl Controls {
 
     // Both LFOs of an `extended` layer. Lanes move only the first one's depth.
     #[inline(never)]
-    fn lfos(&mut self, clocks: &[lfo::Clock; 2], depth: f32, seed: u64) {
+    fn lfos(&mut self, clocks: &[lfo::Clock; 2], depth: f32, seed: u64, width: Option<f32>) {
         let patch = &self.patch;
         let depth2 = patch.lfo2_depth as f32;
         let mut moves = lfo::Moves::NONE;
@@ -274,6 +313,7 @@ impl Controls {
         self.pitch_ratio = lfo::cents(moves.pitch);
         self.sweep = lfo::octaves(moves.filter);
         self.place = moves.gains();
+        self.set_width(width, moves.width);
     }
 }
 
@@ -435,16 +475,15 @@ impl Voice {
         let lfo = self.lfo;
         let shape = c.patch.osc_wave;
         let osc = |osc: &mut Osc, pitch, pulse, width, depth| {
-            if EXTENDED && shape != OscWave::Default {
-                osc.chosen(shape, pitch, t, width, depth)
+            if EXTENDED && (shape != OscWave::Default || c.follows) {
+                osc.chosen(shape, pitch, t, pulse, width, depth)
             } else {
                 osc.shaped(pitch, t, pulse, width, depth)
             }
         };
         let own = |width| {
-            if EXTENDED && shape == OscWave::Pulse {
-                // Half and half, exactly so when nothing drifts.
-                (0.5, 0.115 * drift)
+            if EXTENDED {
+                (c.width, c.sway)
             } else {
                 (width, 0.115)
             }

@@ -1,4 +1,5 @@
-//! The oscillator when `osc_wave` chooses its shape.
+//! The oscillator when `osc_wave` or a pulse width is in use. A layer with
+//! neither never comes here.
 use super::{DT, Osc, ramp, smooth};
 use crate::model::OscWave;
 use std::f32::consts::{PI, TAU};
@@ -23,13 +24,16 @@ fn triangle(p: f32, step: f32) -> f32 {
 }
 
 impl Osc {
-    /// The chosen shape. `width` and `depth` are those of `shaped`.
+    /// The chosen shape or, by default, the voice's own saw and pulse. `pulse`,
+    /// `width` and `depth` are those of `shaped`; only the pulse shape has the
+    /// other edge at full strength.
     #[inline(never)]
     pub(super) fn chosen(
         &mut self,
         shape: OscWave,
         pitch: f32,
         t: f32,
+        pulse: f32,
         width: f32,
         depth: f32,
     ) -> f32 {
@@ -50,6 +54,7 @@ impl Osc {
             OscWave::Sine => return SINE_LEVEL * (self.phase * TAU).sin(),
             OscWave::Triangle => triangle(self.phase, step),
             OscWave::Pulse => PULSE_LEVEL * (ramp(self.phase, step) - other()),
+            OscWave::Default if pulse != 0. => ramp(self.phase, step) - pulse * other(),
             OscWave::Default | OscWave::Saw => ramp(self.phase, step),
         };
         if pitch <= 3800. {
@@ -60,6 +65,7 @@ impl Osc {
         let fundamental = match shape {
             OscWave::Pulse => PULSE_LEVEL * -2. / PI * (angle.sin() - (angle + shift * TAU).sin()),
             OscWave::Triangle => -8. / (PI * PI) * angle.cos(),
+            OscWave::Default => -0.73 * angle.sin(),
             _ => -2. / PI * angle.sin(),
         };
         x + smooth((pitch - 3800.) / 2600.) * (fundamental - x)

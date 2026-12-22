@@ -249,7 +249,12 @@ impl Scheduler {
             .get(Param::LfoDepth)
             .unwrap_or(c.patch.lfo_depth as f32);
         if c.extended {
-            c.lfos(&self.clocks, depth, self.seed);
+            c.lfos(
+                &self.clocks,
+                depth,
+                self.seed,
+                cursor.get(Param::PulseWidth),
+            );
         } else {
             c.lfo(lfo as f32, depth);
         }

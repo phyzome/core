@@ -81,6 +81,7 @@ pub(super) fn value(shape: Wave, clock: &Clock, seed: u64, which: usize) -> f32 
 pub(super) struct Moves {
     pub(super) pitch: f32,
     pub(super) filter: f32,
+    pub(super) width: f32,
     level: f32,
     pan: f32,
 }
@@ -89,6 +90,7 @@ impl Moves {
     pub(super) const NONE: Self = Self {
         pitch: 0.,
         filter: 0.,
+        width: 0.,
         level: 1.,
         pan: 0.,
     };
@@ -102,8 +104,7 @@ impl Moves {
             // Only ever quieter: 1 at the top, 1 - depth at the bottom.
             Target::Level => self.level *= 1. - depth * (1. - value) * 0.5,
             Target::Pan => self.pan += swing,
-            // Declared only: it sounds as if the LFO were off.
-            Target::PulseWidth => {}
+            Target::PulseWidth => self.width += swing * 0.45,
         }
     }
 
