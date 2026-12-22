@@ -122,6 +122,8 @@ impl Buffer {
 struct Delay {
     line: Buffer,
     low: Stereo,
+    /// The low-pass coefficient, with the bits of the frequency it is for.
+    alpha: Option<(u32, f32)>,
     tap: f32,
     next: f32,
     elapsed: usize,
@@ -132,6 +134,7 @@ impl Delay {
         Self {
             line: Buffer::new(3 * RATE / 2 + 2),
             low: [0.; 2],
+            alpha: None,
             tap: 0.,
             next: 0.,
             elapsed: 0,
@@ -153,8 +156,15 @@ impl Delay {
         let blend = t * t * (3. - 2. * t);
         // Exact one-pole -3 dB point. Interpolation, crossfade and low-pass
         // are all convex: the cross-feedback path cannot gain above 0.85.
-        let u = 1. - (TAU * hz / RATE as f32).cos();
-        let alpha = (u * (u + 2.)).sqrt() - u;
+        let alpha = match self.alpha {
+            Some((bits, alpha)) if bits == hz.to_bits() => alpha,
+            _ => {
+                let u = 1. - (TAU * hz / RATE as f32).cos();
+                let alpha = (u * (u + 2.)).sqrt() - u;
+                self.alpha = Some((hz.to_bits(), alpha));
+                alpha
+            }
+        };
         for ch in 0..2 {
             let mut x = self.line.read(ch, self.tap);
             if self.next != self.tap {
@@ -179,6 +189,13 @@ impl Delay {
 
 #[derive(Clone)]
 struct Room {
+    /// The bits of the decay and damping that `pair` and `gains` are for.
+    set: Option<[u32; 2]>,
+    /// The all-pass pair for the damping.
+    pair: [f32; 2],
+    /// Each line's loss.
+    gains: [f32; 8],
+    dampers: [f32; 8],
     lines: [Line; 8],
     bass: Stereo,
 }
@@ -186,6 +203,10 @@ struct Room {
 impl Room {
     fn new() -> Self {
         Self {
+            set: None,
+            pair: [0.; 2],
+            gains: [0.; 8],
+            dampers: [0.; 8],
             lines: [1301, 1553, 1759, 1987, 2203, 2557, 2917, 3301].map(Line::new),
             bass: [0.; 2],
         }
@@ -201,20 +222,33 @@ impl Room {
         // Orthogonal reflection; each line loses 60 dB per `decay` seconds
         // at DC. The normalized all-pass lattice preserves energy even as
         // damping moves. Averaging its output with the input gives a low-pass.
-        let loss = -3. * std::f32::consts::LN_10 / (decay * RATE as f32);
-        let hz = 18000. * (-4. * damping).exp2();
-        let g = (PI * hz / RATE as f32).tan();
-        let a = (1. - g) / (1. + g);
-        let b = (1. - a * a).sqrt();
-        for (i, line) in self.lines.iter_mut().enumerate() {
-            let gain = (loss * line.data.len() as f32).exp();
-            let feed = if i % 4 < 2 { 0.35 } else { -0.35 };
-            let x = feed * input[i % 2] + gain * (taps[i] - common);
-            let y = 0.5 * ((1. - a) * x + b * line.damper);
-            line.damper = b * x + a * line.damper;
-            if line.damper.abs() < 1e-20 {
-                line.damper = 0.;
+        let set = Some([decay.to_bits(), damping.to_bits()]);
+        if self.set != set {
+            self.set = set;
+            let loss = -3. * std::f32::consts::LN_10 / (decay * RATE as f32);
+            let hz = 18000. * (-4. * damping).exp2();
+            let g = (PI * hz / RATE as f32).tan();
+            let a = (1. - g) / (1. + g);
+            self.pair = [a, (1. - a * a).sqrt()];
+            for (gain, line) in self.gains.iter_mut().zip(&self.lines) {
+                *gain = (loss * line.data.len() as f32).exp();
             }
+        }
+        let [a, b] = self.pair;
+        // Eight lanes, each with the arithmetic of one line, in the same order.
+        const FEED: [f32; 8] = [0.35, 0.35, -0.35, -0.35, 0.35, 0.35, -0.35, -0.35];
+        let mut out = [0f32; 8];
+        let input = [
+            input[0], input[1], input[0], input[1], input[0], input[1], input[0], input[1],
+        ];
+        for i in 0..8 {
+            let x = FEED[i] * input[i] + self.gains[i] * (taps[i] - common);
+            let damper = self.dampers[i];
+            out[i] = 0.5 * ((1. - a) * x + b * damper);
+            let damper = b * x + a * damper;
+            self.dampers[i] = if damper.abs() < 1e-20 { 0. } else { damper };
+        }
+        for (line, y) in self.lines.iter_mut().zip(out) {
             line.store(y);
         }
         let [p, q, r, s, t, u, v, w] = taps;
@@ -226,6 +260,35 @@ impl Room {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Settings that move, rest and come back, over a noisy input.
+    fn ride(i: usize) -> (Stereo, f32) {
+        let u = match i / 500 % 4 {
+            0 => 0.25,
+            1 => (i % 500) as f32 / 500.,
+            2 => 0.75,
+            _ => 0.25 + (i % 3) as f32 * 0.1,
+        };
+        let x = ((i * 7919) % 1000) as f32 / 500. - 1.;
+        ([x, -0.3 * x], u)
+    }
+
+    #[test]
+    fn kept_coefficients_are_those_worked_out_afresh() {
+        let (mut kept, mut fresh) = (Room::new(), Room::new());
+        let (mut line, mut fresh_line) = (Delay::new(), Delay::new());
+        for i in 0..8000 {
+            let (input, u) = ride(i);
+            fresh.set = None;
+            let out = kept.process(input, 0.2 + 4. * u, u);
+            let same = fresh.process(input, 0.2 + 4. * u, u);
+            assert_eq!(out.map(f32::to_bits), same.map(f32::to_bits), "room {i}");
+            fresh_line.alpha = None;
+            let out = line.process(input, 20., 0.4, 500. + 9000. * u);
+            let same = fresh_line.process(input, 20., 0.4, 500. + 9000. * u);
+            assert_eq!(out.map(f32::to_bits), same.map(f32::to_bits), "delay {i}");
+        }
+    }
 
     #[test]
     fn closed_sends_keep_old_taps_and_reject_new_input_in_parallel() {

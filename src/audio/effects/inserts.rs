@@ -5,16 +5,24 @@ use crate::control::{Cursor, Param::*};
 /// the same coordinates across a frequency sweep (no biquad state resets).
 #[derive(Clone, Default)]
 pub(super) struct Bell {
+    /// The bits of the gain, frequency and Q that the coefficients are for.
+    set: Option<[u32; 3]>,
+    /// g, scale and boost.
+    coefficients: [f64; 3],
     state: [[f64; 2]; 2],
 }
 
 impl Bell {
     pub(super) fn process(&mut self, input: Stereo, db: f32, hz: f32, q: f32) -> Stereo {
-        let a = 10f64.powf(f64::from(db) / 40.);
-        let g = (std::f64::consts::PI * f64::from(hz) / RATE as f64).tan();
-        let k = 1. / (f64::from(q) * a);
-        let scale = 1. / (1. + g * (g + k));
-        let boost = k * (a * a - 1.);
+        let set = Some([db.to_bits(), hz.to_bits(), q.to_bits()]);
+        if self.set != set {
+            self.set = set;
+            let a = 10f64.powf(f64::from(db) / 40.);
+            let g = (std::f64::consts::PI * f64::from(hz) / RATE as f64).tan();
+            let k = 1. / (f64::from(q) * a);
+            self.coefficients = [g, 1. / (1. + g * (g + k)), k * (a * a - 1.)];
+        }
+        let [g, scale, boost] = self.coefficients;
         std::array::from_fn(|ch| {
             let [band, low] = &mut self.state[ch];
             let x = f64::from(input[ch]);
@@ -177,6 +185,8 @@ impl Vowel {
 #[derive(Clone, Default)]
 pub(super) struct Compressor {
     envelope: f64,
+    /// For the release, then the attack: the bits of its time, and its rate.
+    rates: [Option<(u32, f64)>; 2],
     pub(super) max_reduction_db: f32,
 }
 
@@ -185,12 +195,21 @@ impl Compressor {
         // One linear peak follower, ahead of the hard-knee dB curve. It keeps
         // tracking during a dry passage so a wet ride doesn't restart attack.
         let level = f64::from(input[0].abs().max(input[1].abs()));
-        let ms = if level > self.envelope {
+        let rising = level > self.envelope;
+        let ms = if rising {
             controls.get(CompAttackMs).unwrap_or(25.)
         } else {
             controls.get(CompReleaseMs).unwrap_or(180.)
         };
-        let rate = -(-1000. / (RATE as f64 * f64::from(ms))).exp_m1();
+        let kept = &mut self.rates[usize::from(rising)];
+        let rate = match *kept {
+            Some((bits, rate)) if bits == ms.to_bits() => rate,
+            _ => {
+                let rate = -(-1000. / (RATE as f64 * f64::from(ms))).exp_m1();
+                *kept = Some((ms.to_bits(), rate));
+                rate
+            }
+        };
         self.envelope += rate * (level - self.envelope);
         if self.envelope < 1e-20 {
             self.envelope = 0.;
@@ -279,6 +298,42 @@ pub(super) fn hard_clip(input: Stereo, amount: f32) -> Stereo {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn kept_coefficients_are_those_worked_out_afresh() {
+        let mut layer = crate::testing::ensemble().layers.remove(0);
+        let ride = |param: &str, a: f64, b: f64| {
+            json!({"param": param, "points": [
+                {"beat": 0, "value": a}, {"beat": 0.05, "value": a, "curve": "linear"},
+                {"beat": 0.1, "value": b}, {"beat": 0.2, "value": b, "curve": "linear"},
+                {"beat": 0.25, "value": a}]})
+        };
+        layer.lanes = serde_json::from_value(json!([
+            {"param": "comp_mix", "points": [{"beat": 0, "value": 1}]},
+            ride("comp_attack_ms", 1., 40.),
+            ride("comp_release_ms", 30., 300.),
+            ride("eq_db", -6., 9.),
+            ride("eq_hz", 200., 4000.),
+            ride("eq_q", 0.5, 3.),
+        ]))
+        .unwrap();
+        let mut controls = Cursor::new(&layer, 24000.);
+        let (mut bell, mut fresh_bell) = (Bell::default(), Bell::default());
+        let (mut comp, mut fresh_comp) = (Compressor::default(), Compressor::default());
+        for i in 0..8000 {
+            controls.advance();
+            let x = ((i * 7919) % 1000) as f32 / 500. - 1.;
+            let get = |p| controls.get(p).unwrap();
+            fresh_bell.set = None;
+            fresh_comp.rates = [None; 2];
+            let a = bell.process([x, 0.5 * x], get(EqDb), get(EqHz), get(EqQ));
+            let b = fresh_bell.process([x, 0.5 * x], get(EqDb), get(EqHz), get(EqQ));
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "bell {i}");
+            let a = comp.process(a, &controls);
+            let b = fresh_comp.process(b, &controls);
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "compressor {i}");
+        }
+    }
 
     #[test]
     fn bell_hits_its_center_and_survives_fast_full_range_sweeps() {
