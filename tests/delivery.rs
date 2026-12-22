@@ -1338,3 +1338,259 @@ fn fit_file_fails_a_marker_after_the_score() {
     assert_eq!(f["checks"][2]["pass"], true);
     assert!(f["checks"][2]["reason"].is_null());
 }
+
+/// Deliver, and keep the file's bytes with the response.
+fn delivered(dir: &Path, out: &str, req: Value) -> (Value, Vec<u8>) {
+    let r = deliver(dir, out, req);
+    (r, fs::read(dir.join(out)).unwrap())
+}
+
+fn refused(dir: &Path, out: &str, req: &Value) -> String {
+    let err = run(dir, &[], &["deliver", "p", out, &req.to_string()]).unwrap_err();
+    assert!(!dir.join(out).exists(), "{req}");
+    err["error"].as_str().unwrap().to_string()
+}
+
+fn number(v: &Value) -> f64 {
+    v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
+}
+
+/// Both ceilings: the written words, and the true peak measured on them.
+fn within_ceilings(dir: &Path, out: &str, r: &Value, dbfs: f64, dbtp: f64) {
+    let limit = (8_388_608. * 10f64.powf(dbfs / 20.)).floor();
+    assert!(
+        words(&data(&dir.join(out)))
+            .iter()
+            .all(|&x| f64::from(x).abs() <= limit)
+    );
+    assert!(number(&r["true_peak_dbtp"]) <= dbtp, "{r}");
+}
+
+#[test]
+fn loudest_is_the_reported_maximum_under_both_ceilings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    for (dbfs, dbtp) in [(-1., -1.), (-6., -1.), (-1., -9.)] {
+        let mut req = json!({"seconds":5,"ceiling_dbfs":dbfs,"ceiling_dbtp":dbtp});
+        let f = ok(d, &["fit", "p", &req.to_string()]);
+        let max = number(&loudness_check(&f)["max_target_lufs"]);
+        req["loudest"] = json!(true);
+        let r = deliver(d, "loud.wav", req.clone());
+        assert_eq!(r["integrated_lufs"], max);
+        assert_eq!(r["target_lufs"], Value::Null);
+        assert_eq!(r.get("target_met"), Some(&Value::Null));
+        within_ceilings(d, "loud.wav", &r, dbfs, dbtp);
+        // One constant gain, at least what a request for that maximum uses.
+        req.as_object_mut().unwrap().remove("loudest");
+        req["target_lufs"] = json!((max * 100.).floor() / 100.);
+        let retried = deliver(d, "retried.wav", req.clone());
+        assert!(number(&r["gain"]) >= number(&retried["gain"]));
+        assert_eq!(r["limited_frames"], 0);
+    }
+    // Read back from disk (`diagnose` wants a file as long as the print).
+    let seconds = print_frames() as f64 / RATE;
+    let r = deliver(d, "whole.wav", json!({"seconds":seconds,"loudest":true}));
+    let read = ok(d, &["diagnose", "p", "whole.wav"]);
+    assert_eq!(read["loudness"]["integrated_lufs"], r["integrated_lufs"]);
+    within_ceilings(d, "whole.wav", &r, -1., -1.);
+    // The sample ceiling defaults to -1 dBFS, as it does with a target.
+    let r = deliver(d, "default.wav", json!({"seconds":5,"loudest":true}));
+    assert_eq!(r["ceiling_dbfs"], -1.);
+    within_ceilings(d, "default.wav", &r, -1., -1.);
+    let f = ok(d, &["fit", "p", r#"{"seconds":5,"loudest":true}"#]);
+    let loud = loudness_check(&f);
+    assert_eq!(loud["pass"], true);
+    assert_eq!(loud.get("target_met"), Some(&Value::Null));
+    for field in ["gain", "integrated_lufs", "true_peak_dbtp"] {
+        assert_eq!(loud[field], r[field]);
+    }
+    assert_eq!(loud["max_target_lufs"], r["integrated_lufs"]);
+}
+
+#[test]
+fn loudest_with_a_target_takes_the_target_when_it_fits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    let (plain, a) = delivered(d, "a.wav", json!({"seconds":5,"target_lufs":-24}));
+    let (mut with, b) = delivered(
+        d,
+        "b.wav",
+        json!({"seconds":5,"target_lufs":-24,"loudest":true}),
+    );
+    assert!(a == b);
+    assert!(plain.get("target_met").is_none());
+    assert_eq!(
+        with.as_object_mut().unwrap().remove("target_met"),
+        Some(json!(true))
+    );
+    with.as_object_mut().unwrap().remove("synthesized");
+    with.as_object_mut().unwrap().remove("reused");
+    for (key, value) in with.as_object().unwrap() {
+        assert_eq!(&plain[key], value, "{key}");
+    }
+    assert_eq!(
+        plain.as_object().unwrap().len(),
+        with.as_object().unwrap().len() + 2
+    );
+}
+
+#[test]
+fn loudest_delivers_instead_of_refusing_a_target_above_the_ceilings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    let (alone, a) = delivered(d, "alone.wav", json!({"seconds":5,"loudest":true}));
+    let req = json!({"seconds":5,"target_lufs":-1,"loudest":true});
+    let (r, b) = delivered(d, "asked.wav", req.clone());
+    assert!(a == b);
+    assert_eq!(r["target_lufs"], -1.);
+    assert_eq!(r["target_met"], false);
+    assert_eq!(r["integrated_lufs"], alone["integrated_lufs"]);
+    let f = ok(d, &["fit", "p", &req.to_string()]);
+    let loud = loudness_check(&f);
+    assert_eq!(f["pass"], loud["pass"]);
+    assert_eq!(loud["pass"], true);
+    assert_eq!(loud["target_met"], false);
+    assert_eq!(loud["integrated_lufs"], r["integrated_lufs"]);
+    assert!(loud.get("retry").is_none() && loud.get("reason").is_none());
+    // Redelivery over a verified delivery needs no overwrite.
+    deliver(d, "asked.wav", req);
+    deliver(d, "asked.wav", json!({"seconds":5,"target_lufs":-24}));
+    deliver(d, "asked.wav", json!({"seconds":5,"loudest":true}));
+    assert!(fs::read(d.join("asked.wav")).unwrap() == a);
+}
+
+#[test]
+fn loudest_falls_back_from_the_limiter_only_when_it_refuses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("p"), include_bytes!("scores/ensemble.json")).unwrap();
+    let f = ok(d, &["fit", "p", r#"{"seconds":2}"#]);
+    let target = number(&loudness_check(&f)["max_target_lufs"]) + 1.;
+    let mut req = json!({"seconds":2,"target_lufs":target,"limiter":true});
+    let (plain, a) = delivered(d, "plain.wav", req.clone());
+    req["loudest"] = json!(true);
+    let (with, b) = delivered(d, "with.wav", req);
+    assert!(a == b);
+    assert_eq!(with["target_met"], true);
+    assert!(number(&with["limited_frames"]) > 0.);
+    assert_eq!(with["gain"], plain["gain"]);
+    // The limiter cannot reach this one: constant gain, nothing limited.
+    let req = json!({"seconds":1,"target_lufs":0,"ceiling_dbtp":-40,"limiter":true});
+    refused(d, "no.wav", &req);
+    let mut req = req;
+    req["loudest"] = json!(true);
+    let (r, a) = delivered(d, "fallback.wav", req);
+    let (_, b) = delivered(
+        d,
+        "constant.wav",
+        json!({"seconds":1,"ceiling_dbtp":-40,"loudest":true}),
+    );
+    assert!(a == b);
+    assert_eq!(r["target_met"], false);
+    assert_eq!(r["limiter"], true);
+    assert_eq!(r["limited_frames"], 0);
+    assert_eq!(r["gain_reduction_db"], 0.);
+    within_ceilings(d, "fallback.wav", &r, -1., -40.);
+}
+
+#[test]
+fn loudest_refuses_what_it_cannot_mean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    let text = refused(d, "x.wav", &json!({"seconds":2,"loudest":true,"gain":1}));
+    assert!(text.contains("choose loudest or gain"), "{text}");
+    let text = refused(
+        d,
+        "x.wav",
+        &json!({"seconds":2,"loudest":true,"limiter":true}),
+    );
+    assert!(text.contains("add target_lufs or remove limiter"), "{text}");
+    let text = refused(d, "x.wav", &json!({"seconds":2,"loudest":null}));
+    assert!(text.contains("loudest"), "{text}");
+    let err = run(d, &[], &["fit", r#"{"seconds":2,"loudest":true}"#]).unwrap_err();
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("loudest needs a score")
+    );
+}
+
+#[test]
+fn loudest_false_is_the_same_as_leaving_it_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    for req in [
+        json!({"seconds":2}),
+        json!({"seconds":2,"target_lufs":-24}),
+        json!({"seconds":2,"gain":0.5}),
+    ] {
+        let (plain, a) = delivered(d, "a.wav", req.clone());
+        let mut off = req;
+        off["loudest"] = json!(false);
+        let (with, b) = delivered(d, "a.wav", off);
+        assert!(a == b);
+        assert!(with.get("target_met").is_none());
+        assert_eq!(with["ceiling_dbfs"], plain["ceiling_dbfs"]);
+    }
+    for req in [
+        json!({"seconds":2,"target_lufs":-1}),
+        json!({"seconds":2,"gain":20}),
+    ] {
+        let plain = refused(d, "no.wav", &req);
+        let mut off = req;
+        off["loudest"] = json!(false);
+        assert_eq!(refused(d, "no.wav", &off), plain);
+    }
+}
+
+#[test]
+fn loudest_leaves_silence_and_short_files_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    score(d);
+    for seconds in [0.000021, 0.1] {
+        let text = refused(d, "x.wav", &json!({"seconds":seconds,"loudest":true}));
+        assert!(
+            text.contains("loudest needs a measurable loudness"),
+            "{text}"
+        );
+        assert!(!text.contains("retry"), "{text}");
+        let mut req = json!({"seconds":seconds,"target_lufs":-20});
+        let plain = refused(d, "x.wav", &req);
+        req["loudest"] = json!(true);
+        assert_eq!(refused(d, "x.wav", &req), plain);
+    }
+}
+
+#[test]
+fn loudest_near_the_gate_is_measured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    quiet(d);
+    let f = ok(d, &["fit", "p", r#"{"seconds":5}"#]);
+    let max = number(&loudness_check(&f)["max_target_lufs"]);
+    let (r, a) = delivered(d, "a.wav", json!({"seconds":5,"loudest":true}));
+    assert_eq!(r["integrated_lufs"], max);
+    within_ceilings(d, "a.wav", &r, -1., -1.);
+    let (over, b) = delivered(
+        d,
+        "b.wav",
+        json!({"seconds":5,"target_lufs":max + 1.,"loudest":true}),
+    );
+    assert!(a == b);
+    assert_eq!(over["target_met"], false);
+    let (_, plain) = delivered(d, "c.wav", json!({"seconds":5,"target_lufs":-40}));
+    let (met, with) = delivered(
+        d,
+        "d.wav",
+        json!({"seconds":5,"target_lufs":-40,"loudest":true}),
+    );
+    assert!(plain == with);
+    assert_eq!(met["target_met"], true);
+}

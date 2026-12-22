@@ -425,6 +425,16 @@ fn invocations() -> Vec<(&'static str, Vec<String>)> {
                 r#"{"seconds":2,"limiter":true,"markers":[{"id":"x","at":0,"land":"note"}]}"#,
             ]),
         ),
+        // `loudest` adds `target_met`.
+        (
+            "deliver FILE OUT.wav JSON",
+            v(&[
+                "deliver",
+                "loud.json",
+                "loudest.wav",
+                r#"{"seconds":2,"target_lufs":-30,"loudest":true}"#,
+            ]),
+        ),
         ("diff FILE JSON", v(&["diff", "song.json", masked])),
         (
             "edit FILE JSON [--if-match HASH]",

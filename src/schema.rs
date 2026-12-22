@@ -1595,7 +1595,7 @@ fn finish_props(deliver: bool) -> Vec<(&'static str, Value)> {
             "gain",
             cross(
                 json!({"type":"number","exclusiveMinimum":0}),
-                "exact positive linear factor instead of target_lufs; omit both for unity",
+                "exact positive linear factor instead of target_lufs; omit both for unity; excludes loudest",
             ),
         ),
         (
@@ -1605,7 +1605,17 @@ fn finish_props(deliver: bool) -> Vec<(&'static str, Value)> {
                 "delivery refuses if the finished level cannot fit this true-peak ceiling, even without a target",
             ),
         ),
-        ("limiter", dflt(boolean(), false)),
+        (
+            "limiter",
+            cross(dflt(boolean(), false), "with loudest it needs target_lufs"),
+        ),
+        (
+            "loudest",
+            cross(
+                dflt(boolean(), false),
+                "true excludes gain, and limiter without target_lufs",
+            ),
+        ),
         (
             "fade_seconds",
             cross(
@@ -1618,7 +1628,7 @@ fn finish_props(deliver: bool) -> Vec<(&'static str, Value)> {
             if deliver {
                 cross(
                     lufs,
-                    "refused when the requested processing cannot reach the target under both ceilings; excludes gain",
+                    "refused when the requested processing cannot reach the target under both ceilings, unless loudest is true; excludes gain",
                 )
             } else {
                 lufs
@@ -1627,12 +1637,12 @@ fn finish_props(deliver: bool) -> Vec<(&'static str, Value)> {
         ("ceiling_dbfs", {
             let v = doc(
                 num(CEILING_DBFS[0], CEILING_DBFS[1]),
-                "default -1 when target_lufs is given",
+                "default -1 when target_lufs is given or loudest is true",
             );
             if deliver {
                 cross(
                     v,
-                    "refused, never clipped, when the gain to reach target_lufs would pass it",
+                    "refused, never clipped, when the gain to reach target_lufs would pass it, unless loudest is true",
                 )
             } else {
                 v
@@ -3409,6 +3419,10 @@ const MEANINGS: &[(&str, &str)] = &[
     (
         "limiter",
         "Opt in to linked stereo limiting before quantization if constant gain alone cannot fit.",
+    ),
+    (
+        "loudest",
+        "As loud as both ceilings allow by one constant gain: without target_lufs, or instead of refusing a target that does not fit.",
     ),
     (
         "deliver.gain",
