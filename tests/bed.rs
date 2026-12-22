@@ -398,6 +398,26 @@ fn n1_every_extreme_stays_bounded() {
 }
 
 #[test]
+fn n1_the_bed_keeps_its_level_and_stays_off_the_limit() {
+    let limit = GAIN * std::f64::consts::FRAC_1_SQRT_2;
+    for color in COLORS {
+        for hz in [50., 500., 3000., 12000.] {
+            let level = |x: &[f64]| 20. * rms(&x[2 * BEAT..15 * BEAT]).log10();
+            let plain = level(&print(color, &[lowpass(hz)]));
+            for amount in [0.1, 0.5, 1.] {
+                let out = print(color, &[lowpass(hz), resonance(amount)]);
+                let change = level(&out) - plain;
+                assert!(
+                    change.abs() < 5.5 && peak(&out) < 0.9 * limit,
+                    "{color} {hz} {amount}: {change} dB, peak {}",
+                    peak(&out) / limit
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn n1_preview_loops_carry_the_filter_state() {
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path();
@@ -456,4 +476,38 @@ fn n1_an_edit_with_no_lowpass_to_resonate_warns() {
         let w = warnings(ops.clone());
         assert!(w.is_empty(), "{ops}: {w:?}");
     }
+}
+
+#[test]
+fn n1_taking_the_lowpass_away_warns() {
+    let warnings = |lanes: &[Value], gestures: Value, op: Value| -> Vec<Value> {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        let mut score = score("white", lanes);
+        score["layers"][0]["gestures"] = gestures;
+        fs::write(d.join("p"), score.to_string()).unwrap();
+        let reply = cli(d, &["edit", "p", &json!([op]).to_string()]);
+        reply["warnings"].as_array().cloned().unwrap_or_default()
+    };
+    let remove = |param: &str| json!({"op":"remove_lane","layer":"air","param":param});
+    let gesture = json!([{"id":"open","points":[{"beat":0,"value":0},{"beat":4,"value":1}],
+        "links":[{"param":"noise_lowpass_hz","from":100,"to":900}]}]);
+    let both = [lowpass(FC), resonance(0.5)];
+    for w in [
+        warnings(&both, json!([]), remove("noise_lowpass_hz")),
+        warnings(
+            &[resonance(0.5)],
+            gesture,
+            json!({"op":"remove_gesture","layer":"air","id":"open"}),
+        ),
+    ] {
+        assert!(
+            w.len() == 1 && w[0].as_str().unwrap().contains("noise_resonance"),
+            "{w:?}"
+        );
+    }
+    assert!(warnings(&both, json!([]), remove("noise_resonance")).is_empty());
+    // Already idle, and this edit is about something else.
+    let other = json!({"op":"lane","layer":"air","lane":highpass(90.)});
+    assert!(warnings(&[resonance(0.5)], json!([]), other).is_empty());
 }

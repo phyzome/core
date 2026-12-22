@@ -477,11 +477,8 @@ fn e1_fold_turns_back_where_hard_clip_cuts_flat() {
     assert!(falls(&clip, 50.) <= 2. * LSB);
     assert!(falls(&fold, 50.) > 1e-3, "fold never turns back");
     let flat = |s: &[[f64; 2]]| {
-        s[..N]
-            .iter()
-            .filter(|f| f[0].abs() > 0.999 * peak(s))
-            .count() as f64
-            / N as f64
+        let top = 0.999 * peak(s);
+        s[..N].iter().filter(|f| f[0].abs() > top).count() as f64 / N as f64
     };
     // 24 dB over a 0.9 sine: all but the crossings sit on the ceiling.
     assert!(flat(&clip) > 0.85, "{}", flat(&clip));
@@ -505,6 +502,36 @@ fn e1_hard_clip_drives_up_to_about_24_db() {
         "{drive:?}"
     );
     assert!((22.0..=26.0).contains(&drive[3]), "{drive:?}");
+}
+
+/// What is left of a steady 200 Hz tone after its fundamental, as a share
+/// of the whole.
+fn distortion(out: &[[f64; 2]]) -> f64 {
+    let x = channel(&out[4800..4800 + BEAT], 0);
+    let part = |wave: fn(f64) -> f64| {
+        let turn = |i: usize| wave(TAU * 200. * i as f64 / RATE as f64);
+        x.iter().enumerate().map(|(i, v)| v * turn(i)).sum::<f64>() / x.len() as f64
+    };
+    let fundamental = 2. * (part(f64::sin).powi(2) + part(f64::cos).powi(2));
+    let whole = rms(&x).powi(2);
+    ((whole - fundamental).max(0.) / whole).sqrt()
+}
+
+#[test]
+fn e1_the_range_is_useful_on_loud_and_quiet_material() {
+    // -3 dBFS: a tenth is heard, gently.
+    let loud = Rig::new(&sine(200., 0.708, N));
+    for param in DISTORTIONS {
+        let d = distortion(&loud.one(param, 0.1));
+        assert!((0.005..0.06).contains(&d), "{param}: {d}");
+    }
+    // -12 dBFS: the middle of the range already colours.
+    let quiet = Rig::new(&sine(200., 0.251, N));
+    for param in DISTORTIONS {
+        let d = [0.25, 0.5, 0.75, 1.].map(|a| distortion(&quiet.one(param, a)));
+        assert!(d[1] > 0.02, "{param}: {d:?}");
+        assert!(d.windows(2).all(|w| w[1] > w[0] - 1e-3), "{param}: {d:?}");
+    }
 }
 
 #[test]
@@ -769,6 +796,17 @@ fn e2_changes_of_time_cross_fade() {
 }
 
 #[test]
+fn e2_a_step_up_from_zero_goes_straight_to_the_new_time() {
+    // Not by way of the shortest time: one 20 ms fade and it has arrived.
+    let rig = Rig::new(&noise(0.5, N));
+    let change = lane("delay_sync_beats", &[(0., 0.), (2., 0.25)]);
+    let out = rig.print(&echoes(&[change, ms(250.), feedback(0.)]), &[]);
+    let new = rig.print(&echoes(&[ms(125.), feedback(0.)]), &[]);
+    let arrived = 2 * BEAT + 960 + 60;
+    assert!(distance(&out[arrived..N], &new[arrived..N]) <= 2. * LSB);
+}
+
+#[test]
 fn e2_wild_automation_reads_nothing_stale() {
     // One hit, no repeats: after the whole line has gone by, only silence.
     let rig = Rig::new(&hit(0.9, 0.9));
@@ -949,6 +987,19 @@ fn e3_echo_energy_stays_in_todays_range() {
     }
     // A setting that is ignored would pass the lines above.
     assert!(rig.words(&pong(0.), &[]) != rig.words(&pong(1.), &[]));
+}
+
+#[test]
+fn e3_a_hit_on_one_side_keeps_its_level() {
+    for (left, right) in [(0.9, 0.), (0., 0.9)] {
+        let rig = Rig::new(&hit(left, right));
+        let today = energy(&rig.print(&pong(0.), &[]));
+        for amount in [0.25, 0.5, 0.75, 1.] {
+            let ratio = 10. * (energy(&rig.print(&pong(amount), &[])) / today).log10();
+            // The two sides meet at -3 dB, by way of a shallow dip.
+            assert!((-5.0..0.5).contains(&ratio), "{amount}: {ratio} dB");
+        }
+    }
 }
 
 #[test]
