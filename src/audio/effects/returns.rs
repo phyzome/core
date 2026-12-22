@@ -36,8 +36,16 @@ impl Sends {
             let send = c.get(DelaySend).unwrap();
             let beats = c.get(DelaySyncBeats).unwrap_or(0.);
             let ms = if beats > 0. {
-                let ms = f64::from(beats) * self.beat / (RATE / 1000) as f64;
-                (ms as f32).clamp(10., 1500.)
+                // The lane rounded the beats: take back a time it moved off a
+                // whole frame, or the line would blend two frames.
+                let frames = f64::from(beats) * self.beat;
+                let whole = frames.round();
+                let frames = if (frames - whole).abs() < 0.01 {
+                    whole
+                } else {
+                    frames
+                };
+                ((frames / (RATE / 1000) as f64) as f32).clamp(10., 1500.)
             } else {
                 c.get(DelayMs).unwrap_or(375.)
             };

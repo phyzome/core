@@ -687,6 +687,11 @@ fn e2_a_synced_time_sounds_as_the_same_delay_ms() {
         (192., 0.25, 78.125),
         (40., 1., 1500.),
         (60., 4., 1500.),
+        // Beats with no exact binary form land on whole frames all the same.
+        (40., 0.3, 450.),
+        (75., 0.3, 240.),
+        (48., 0.78, 975.),
+        (80., 0.6, 450.),
         (120., 0.001, 10.),
         (200., 0.01, 10.),
     ] {
