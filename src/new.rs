@@ -86,6 +86,7 @@ impl LayerSpec {
             clips: vec![],
             duck: None,
             group: None,
+            off: vec![],
             voice_processing: None,
             resonators: None,
             resonator_key: None,

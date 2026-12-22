@@ -40,13 +40,15 @@ impl Project {
 
     /// The existing DSP and cache consume a uniform time axis. Compile all
     /// scheduled events onto it together, never changing the editable score.
+    /// Effects that are off are gone from it.
     pub(crate) fn scheduled(&self) -> Cow<'_, Self> {
         let clock = self.clock();
+        let sounding = self.sounding();
         if !clock.variable() {
-            return Cow::Borrowed(self);
+            return sounding;
         }
         let at = |b| clock.frame(b) as f64 / (MINUTE / self.bpm);
-        let mut score = self.clone();
+        let mut score = sounding.into_owned();
         score.tempo_map.clear();
         score.beats = at(self.beats);
         for layer in &mut score.layers {

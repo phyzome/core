@@ -470,6 +470,8 @@ fn trim_db(gain: f32) -> f32 {
 }
 
 pub(crate) fn tail_seconds(project: &Project) -> usize {
+    // An effect that is off rings on no longer than one that is not there.
+    let project = &*project.sounding();
     let dry_audio = !project.layers.is_empty()
         && project
             .layers

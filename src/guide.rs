@@ -47,6 +47,7 @@ const TOPICS: &[(&str, &str)] = &[
     ("drums", include_str!("guide/drums.md")),
     ("mixing", include_str!("guide/mixing.md")),
     ("groups", include_str!("guide/groups.md")),
+    ("switches", include_str!("guide/switches.md")),
     ("space", include_str!("guide/space.md")),
     ("motion", include_str!("guide/motion.md")),
     ("rhythm", include_str!("guide/rhythm.md")),

@@ -279,6 +279,7 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
                 clips: vec![],
                 duck: None,
                 group: None,
+                off: vec![],
                 voice_processing: None,
                 resonators: None,
                 resonator_key: None,

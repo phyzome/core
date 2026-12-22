@@ -2,6 +2,7 @@
 //! writers against the final score, not transient states of the batch.
 use super::{Edit, Layer, Param, Project};
 use crate::model::{self, OscWave};
+use crate::switches::{self, Effect};
 
 #[derive(PartialEq)]
 enum Source {
@@ -282,6 +283,47 @@ impl Target {
                         .is_none_or(|(b, c)| g.id != b.id || g.points != b.points || a != c)
             }),
         }
+    }
+}
+
+/// Settings written to an effect that is off, and layers that lost their last
+/// sound to a switch: op, layer and effect.
+#[derive(Default)]
+pub(super) struct Switched {
+    unheard: Vec<(usize, String, Effect)>,
+    silenced: Vec<(usize, String)>,
+}
+
+impl Switched {
+    pub(super) fn record(&mut self, index: usize, switch: bool, before: &Project, after: &Project) {
+        for new in after.layers.iter().filter(|l| !l.off.is_empty()) {
+            let old = layer(before, &new.id);
+            if switch {
+                if switches::silenced(new) && !old.is_some_and(switches::silenced) {
+                    self.silenced.push((index, new.id.clone()));
+                }
+                continue;
+            }
+            for effect in switches::unheard(old, new) {
+                self.unheard.push((index, new.id.clone(), effect));
+            }
+        }
+    }
+
+    /// What still holds after the whole batch.
+    pub(super) fn finish(self, after: &Project) -> Vec<String> {
+        let off = |id: &str, e| layer(after, id).is_some_and(|l| l.off.contains(e));
+        let unheard = self.unheard.iter().filter(|(_, id, e)| off(id, e)).map(|(i, id, e)| {
+            let e = e.id();
+            format!(
+                r#"op {i} ({id}): {e} is off, so this is kept but not heard; to hear it: {{"op":"effects","layer":"{id}","on":["{e}"]}}"#
+            )
+        });
+        let silent = |id: &str| layer(after, id).is_some_and(switches::silenced);
+        let silenced = self.silenced.iter().filter(|(_, id)| silent(id)).map(|(i, id)| {
+            format!("op {i} ({id}): dry is 0 and no echo, room or chorus is left on, so the layer is silent")
+        });
+        unheard.chain(silenced).collect()
     }
 }
 

@@ -735,6 +735,7 @@ Use `inspect` to get exact layer IDs and zero-based note indexes. Each line belo
 {"op":"groove","layer":"hat","start":0,"end":64,"swing":0.62,"late_ms":8,"spread_ms":4,"seed":3}
 {"op":"lane","layer":"chord","lane":{"param":"eq_db","points":[{"beat":0,"value":-2}]}}
 {"op":"remove_lane","layer":"chord","param":"eq_db"}
+{"op":"effects","layer":"chord","off":["room"]}
 {"op":"remove_gesture","layer":"chord","id":"swell"}
 {"op":"performance","layer":"chord","performance":{"stable":true,"drift":0.4}}
 {"op":"clear_performance","layer":"chord"}
@@ -778,6 +779,7 @@ The remaining ops follow the same batch, guard and undo rules. `phyzome schema e
 
 - Audio layers (voice `audio`; place a recording with `audio import`): `clip` adds, moves, trims, splits, repeats, sets or removes one clip (`phyzome guide audio`, `guide stretch`). `chop` cuts a recording into slices and writes them as clips from lines such as `0/4 4/4r 8/4*8^ 12/4t` (`guide chop`). `voice_processing` sets a de-esser threshold (`de_ess_db`) and a true-peak limiter ceiling (`ceiling_dbtp`) on an audio layer; `clear_voice_processing` removes them (`guide audio`). `harmony` adds a new audio layer of diatonic harmony clips made from one forward, unsplit clip, chosen by its clip `index` ([vocal harmony](docs/harmony.md), `guide harmony`).
 - `duck` lowers a layer by `drop_db` while another layer, the key, sounds; `clear_duck` removes it (`guide audio`).
+- `effects` switches effects of a layer `off` or `on` and keeps their settings, or takes them out with `remove` (`guide switches`).
 - `group` sends the `layers` you list through one more layer, whose voice is `group`, so they share its effects and level; `clear_group` takes them out. A print holds the group's stem in place of theirs (`guide groups`).
 - `continuous` gives a `poly`, `round` or `velvet` layer a seeded `white`, `pink` or `brown` noise source that sounds without notes, shaped by `noise_lowpass_hz` and `noise_highpass_hz` lanes, with a peak at the low-pass from a `noise_resonance` lane (0–1; nothing without `noise_lowpass_hz`); `clear_continuous` removes it (`params`).
 - `resonators` replaces the pitched modes of a `thump`, `rim` or `tick` layer with one to eight modes. Without `resonator_key` they sound the same on every key; with it (a MIDI key, 0–127) the bank sounds as written at that key and follows other keys and `tune_semitones`, with unchanged decay times. The op replaces both; `clear_resonators` restores the stock modes (`guide drums`).
