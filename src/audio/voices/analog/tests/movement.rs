@@ -33,16 +33,16 @@ fn a_jump_in_the_rate_does_not_replay_a_jump_in_the_shape() {
             s.lfo_wave = shape;
             s.lfo_hz = 0.01;
             s.lfo_depth = 1.;
-            let steady = play(&l, 25_500, 42);
+            let steady = play(&l, 29_000, 42);
             l.lanes = vec![hold(Param::LfoHz, &[(0., 0.01), (2., 12.)])];
-            let leapt = play(&l, 26_400, 42);
+            let leapt = play(&l, 29_000, 42);
             close(
                 &leapt[1_000..25_500],
-                &steady[1_000..],
+                &steady[1_000..25_500],
                 1e-6,
                 &format!("{voice} {shape:?}"),
             );
-            assert!(leapt[26_100..] != play(&l, 26_400, 43)[26_100..]);
+            assert!(leapt[26_100..] != steady[26_100..], "{voice}: no leap");
         }
     }
 }
