@@ -4,7 +4,7 @@ What changed between public versions of PHYZOME. [The contract](docs/contract.md
 
 ## 0.7.7
 
-Unreleased. Repairs. Some scores sound a little different, on purpose; which ones, and why, is under "Sounds different". All others render identically.
+23 December 2026. Repairs. Some scores sound a little different, on purpose; which ones, and why, is under "Sounds different". All others render identically.
 
 ### Sounds different
 
