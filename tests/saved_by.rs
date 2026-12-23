@@ -50,6 +50,32 @@ fn every_way_to_save_writes_the_version() {
     assert!(!midi.windows(8).any(|w| w == b"saved_by"));
     run(dir, &["import", "p.mid", "back"], true);
     assert_eq!(by("back"), VERSION);
+    // A mix with a take from before, and the player that a page uses.
+    common::copy_score(dir, "ensemble", "m");
+    run(dir, &["take", "m", "save", "old"], true);
+    run(dir, &["edit", "m", GAIN], true);
+    let mix = r#"{"base":"old","layers":{"lead":"@current"}}"#;
+    assert_eq!(run(dir, &["take", "m", "mix", mix], true)["changed"], true);
+    assert_eq!(by("m"), VERSION);
+    let old = fs::read(common::score_path("ensemble")).unwrap();
+    let score = phyzome::player::Player::open(&old)
+        .unwrap()
+        .score()
+        .unwrap();
+    assert_eq!(common::without_record(&score), old);
+}
+
+#[test]
+fn a_watcher_hears_of_the_edit_and_not_of_the_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    common::copy_score(dir, "ensemble", "p");
+    let start = run(dir, &["watch", "p"], true);
+    run(dir, &["edit", "p", GAIN], true);
+    let since = ["watch", "p", "--since", start["cursor"].as_str().unwrap()];
+    let heard = run(dir, &since, true);
+    assert_eq!(heard["events"][0]["affected_layers"], json!(["bass"]));
+    assert_eq!(heard["events"].as_array().unwrap().len(), 1);
 }
 
 #[test]
