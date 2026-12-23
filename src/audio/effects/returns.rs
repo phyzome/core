@@ -79,15 +79,22 @@ impl Sends {
         }
         if let Some(chorus) = &mut self.chorus {
             let send = c.get(ChorusSend).unwrap();
-            let t = frame as f32 / RATE as f32;
-            let wet = [
-                chorus.read(1, 640. + 88. * (2.61 * t).sin()),
-                chorus.read(0, 797. + 110. * (2.07 * t).cos()),
-            ];
+            let [left, right] = sweep(frame);
+            let wet = [chorus.read(1, left), chorus.read(0, right)];
             chorus.push(dry.map(|x| x * send));
             add(wet, 0.35);
         }
     }
+}
+
+/// How far back either side of a chorus reads, in frames. In f64: an f32 cannot
+/// tell two neighbouring frames apart late in a long song.
+pub(in crate::audio) fn sweep(frame: usize) -> Stereo {
+    let t = frame as f64 / RATE as f64;
+    [
+        (640. + 88. * (2.61 * t).sin()) as f32,
+        (797. + 110. * (2.07 * t).cos()) as f32,
+    ]
 }
 
 #[derive(Clone)]
@@ -287,6 +294,25 @@ mod tests {
             let out = line.process(input, 20., 0.4, 500. + 9000. * u);
             let same = fresh_line.process(input, 20., 0.4, 500. + 9000. * u);
             assert_eq!(out.map(f32::to_bits), same.map(f32::to_bits), "delay {i}");
+        }
+    }
+
+    /// From one frame to the next the chorus moves by hardly more or less than
+    /// the frame before, ten minutes in as at the start: no frame stands still.
+    #[test]
+    fn a_chorus_moves_as_smoothly_late_in_a_long_song() {
+        for second in [0, 60, 257, 351, 599] {
+            let start = second * RATE;
+            let mut last = [None; 2];
+            for frame in start..start + 5 * RATE {
+                let (now, next) = (sweep(frame), sweep(frame + 1));
+                for ch in 0..2 {
+                    let step = next[ch] - now[ch];
+                    let before = last[ch].replace(step).unwrap_or(step);
+                    // An f32 near 900 holds a delay to 0.00006 of a frame.
+                    assert!((step - before).abs() < 2.5e-4, "{frame}: {before} {step}");
+                }
+            }
         }
     }
 

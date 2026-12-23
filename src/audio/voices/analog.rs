@@ -709,11 +709,7 @@ pub(in crate::audio) fn chorus_tick(
     amount: f32,
 ) {
     line[i % 1024] = *frame;
-    let t = i as f32 * DT;
-    let delays = [
-        640. + 88. * (2.61 * t).sin(),
-        797. + 110. * (2.07 * t).cos(),
-    ];
+    let delays = crate::audio::effects::sweep(i);
     for ch in 0..2 {
         let pos = i + 1024 - delays[ch] as usize;
         let x = line[pos % 1024][1 - ch];

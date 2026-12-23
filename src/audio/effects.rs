@@ -3,6 +3,7 @@ use crate::control::{Cursor, Param, Param::*};
 
 mod inserts;
 mod returns;
+pub(super) use returns::sweep;
 
 #[derive(Clone)]
 struct Line {
