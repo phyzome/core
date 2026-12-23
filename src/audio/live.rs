@@ -80,6 +80,14 @@ pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String>
         .map_err(|e| e.to_string())
 }
 
+/// What a new part of this voice starts with, as `add_layer` makes it: what a
+/// control goes back to. `None` for a voice there is not.
+pub fn starting_layer(voice: &str) -> Option<Layer> {
+    let spec = serde_json::json!({"id": "new", "voice": voice});
+    let spec: crate::new::LayerSpec = serde_json::from_value(spec).ok()?;
+    spec.layer().ok()
+}
+
 /// Reads the recordings that a project's clips name, from the folder that
 /// belongs to its score file, and checks them as every command does. A project
 /// that was parsed from the file's text has none until then, and [`layer`]
@@ -176,6 +184,7 @@ pub struct Filter {
     pub lfo_octaves: f32,
 }
 
+#[derive(Clone)]
 enum Notes {
     Held(Box<Scheduler>),
     Struck(Strikes),
@@ -205,11 +214,14 @@ enum Notes {
 /// measurement on those fixtures, not a proof for every score. Treat a
 /// difference as a bug in this module, and compare against the renderer when in
 /// doubt.
+///
+/// A copy goes on from where the original is, on its own: a player that keeps
+/// some along the way can start in the middle without running up to it.
 pub struct LayerVoice {
     layer: Layer,
     frames: usize,
     /// This layer's automation curve for the whole length, read per frame.
-    curve: Vec<f32>,
+    curve: std::sync::Arc<[f32]>,
     /// The scheduler's own control cursor.
     cursor: Cursor,
     notes: Notes,
@@ -225,6 +237,32 @@ pub struct LayerVoice {
     at: usize,
     /// Effects the score has switched off; `layer` no longer has them.
     off: Vec<Effect>,
+}
+
+impl Clone for LayerVoice {
+    /// With the original's room for every note: a copy has none to spare, and
+    /// [`LayerVoice::process`] must not allocate.
+    fn clone(&self) -> Self {
+        let mut notes = self.notes.clone();
+        match &mut notes {
+            Notes::Held(s) => s.reserve(self.layer.notes.len()),
+            Notes::Struck(s) => s.reserve(self.layer.notes.len()),
+        }
+        Self {
+            layer: self.layer.clone(),
+            frames: self.frames,
+            curve: self.curve.clone(),
+            cursor: self.cursor.clone(),
+            notes,
+            bed: self.bed.clone(),
+            chorus: self.chorus.clone(),
+            chorus_open: self.chorus_open,
+            finish_cursor: self.finish_cursor.clone(),
+            finish: self.finish.clone(),
+            off: self.off.clone(),
+            at: self.at,
+        }
+    }
 }
 
 impl LayerVoice {
@@ -283,7 +321,7 @@ impl LayerVoice {
         let written = project.layers.iter().find(|l| l.id == layer_id);
         let off = written.map_or_else(Vec::new, |l| l.off.clone());
         let seed = layer_seed(layer, scheduled.seed);
-        let curve = super::automation(layer, frames, beat);
+        let curve = super::automation(layer, frames, beat).into();
         let cursor = Cursor::new(layer, beat);
         let notes = if matches!(layer.voice.as_str(), "round" | "poly" | "velvet") {
             Notes::Held(Box::new(Scheduler::new(layer, beat, seed)))

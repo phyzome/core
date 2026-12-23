@@ -30,6 +30,7 @@ fn string(phase: f32, slope: f32, weights: &[f32; 7]) -> f32 {
 }
 
 /// One strike and all that carries over from frame to frame.
+#[derive(Clone)]
 pub(super) struct Voice {
     kind: Kind,
     attack: f32,

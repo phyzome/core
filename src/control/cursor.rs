@@ -5,6 +5,7 @@ const WINDOW: usize = 192; // causal 4 ms boxcar at 48 kHz
 
 /// Construct once per validated layer. Advance immediately before each frame,
 /// starting with frame zero; no allocations during playback.
+#[derive(Clone)]
 pub struct Cursor {
     frame: usize,
     values: [Option<f32>; Param::ALL.len()],
@@ -14,6 +15,7 @@ pub struct Cursor {
     left_out: Vec<Param>,
 }
 
+#[derive(Clone)]
 struct Track {
     param: Param,
     points: Vec<Point>,
@@ -23,6 +25,7 @@ struct Track {
     noise: Option<(usize, usize)>, // filter index and active samples in its window
 }
 
+#[derive(Clone)]
 struct Window {
     samples: [f64; WINDOW],
     sum: f64,

@@ -3,6 +3,7 @@
 use super::{Cursor, Layer, Stereo, classic, kit, variation};
 use crate::model::Drum;
 
+#[derive(Clone)]
 struct Event {
     at: usize,
     gate: usize,
@@ -11,11 +12,13 @@ struct Event {
 
 // Not boxed: a strike must not allocate.
 #[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
 enum Voice {
     Classic(classic::Voice),
     Kit(kit::Voice),
 }
 
+#[derive(Clone)]
 struct Playing {
     index: usize,
     start: usize,
@@ -23,6 +26,7 @@ struct Playing {
     voice: Voice,
 }
 
+#[derive(Clone)]
 pub(in crate::audio) struct Strikes {
     seed: u64,
     stable: bool,
@@ -53,6 +57,10 @@ impl Strikes {
             events: events.into_iter().peekable(),
             active: Vec::with_capacity(layer.notes.len()),
         }
+    }
+
+    pub(in crate::audio) fn reserve(&mut self, notes: usize) {
+        self.active.reserve(notes.saturating_sub(self.active.len()));
     }
 
     /// Adds the next frame. Allocates nothing.

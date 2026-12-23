@@ -1045,3 +1045,34 @@ fn the_filter_is_that_of_the_newest_note() {
         assert!((hz - 2000.).abs() < 1., "{hz}");
     }
 }
+
+/// What a player that starts in the middle of a song relies on.
+#[test]
+fn a_copy_goes_on_exactly_like_the_original() {
+    let mut projects = vec![score(), velvet(), poly()];
+    for voice in ["round", "velvet", "poly"] {
+        projects.push(sounding(voice, serde_json::json!({"space": 0.4})));
+    }
+    for voice in ["thump", "rim", "tick", "pluck"] {
+        projects.push(struck(voice, serde_json::json!({"space": 0.4})));
+    }
+    for project in projects {
+        let id = project.layers[0].id.clone();
+        let mut voice = LayerVoice::prepare(&project, &id).expect("it prepares");
+        let whole = in_blocks(&project, &id, &[256]);
+        // While notes sound, and away from the edges of blocks.
+        let from = whole.len() / 3 + 77;
+        let mut before = vec![[0f32; 2]; from];
+        assert_eq!(voice.process(&mut before), from);
+        let mut copy = voice.clone();
+        let rest = |v: &mut LayerVoice| {
+            let mut out = vec![[0f32; 2]; whole.len() - from];
+            assert_eq!(v.process(&mut out), out.len());
+            out
+        };
+        // The original first: a copy that shared anything would notice.
+        let (first, second) = (rest(&mut voice), rest(&mut copy));
+        same(&whole[from..], &first, "the original after it was copied");
+        same(&whole[from..], &second, "the copy");
+    }
+}
