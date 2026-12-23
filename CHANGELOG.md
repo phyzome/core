@@ -13,6 +13,10 @@ Unreleased. Repairs. Some scores sound a little different, on purpose; which one
 - **Chorus, late in a long song** (`chorus_send`, and `poly` with `space`). Its movement had stood still on a third of all samples after 4:16 and on half of them after 5:50, which roughened bright sounds. It moves evenly now. Early in a song the difference is far below hearing.
 - **Long notes on `round`, `poly` and `velvet`.** Their oscillators ran a little off pitch, by up to a quarter of a turn in six minutes, so that a gear locked to the note slowly faded against it. They hold now. In a short note the difference is far below hearing; the longer it is held, the more its waves shift in time.
 
+### Changed
+
+- **Project files say which version saved them.** Every save writes `saved_by`, such as `"saved_by": "0.7.7"`, as the contract promised for the first version that changes how scores sound. **PHYZOME 0.7.6 and older refuse a file with it**, so anyone you share a score with needs 0.7.7. For an older version, copy the file and delete that line in the copy. Files from before open as always and stay as they are until something in them changes. Undo brings back the exact file from before, without the line if it had none. `diff` does not list it. MIDI exports do not hold it.
+
 ### Fixed
 
 - **Preview plays a loud single recording.** A score with one recording prints up to full scale; `preview` refused it above 0.94.
@@ -22,6 +26,8 @@ Unreleased. Repairs. Some scores sound a little different, on purpose; which one
 - **Preview late in a long song.** Seven loops at 340 seconds of a layer with four lanes are ready in about 2.5 seconds instead of 7.
 
 ### For players built on the library
+
+`model::Project` has a new field, `saved_by`. Code that builds a project field by field sets it to `None`; saving fills it in.
 
 In `audio::live`, which stays experimental:
 

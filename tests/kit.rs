@@ -134,6 +134,7 @@ fn on(mut l: Layer, path: Path) -> Layer {
 fn render(l: &Layer) -> Vec<f64> {
     let project = Project {
         version: 1,
+        saved_by: None,
         title: "Kit".into(),
         bpm: 120.,
         tempo_map: vec![],

@@ -992,7 +992,9 @@ pub(crate) fn change(path: &Path, step: Step, expected: Option<&str>) -> Result<
             ("take restore", next, report)
         }
         Step::Mix(input) => {
-            let (next, report) = takes::mix(&out.sidecar(TAKES), &project, input)?;
+            let (mut next, report) = takes::mix(&out.sidecar(TAKES), &project, input)?;
+            // A mix that differs only in who saved its base changes nothing.
+            next.saved_by.clone_from(&project.saved_by);
             memory::check_locks(&project, &next, None)
                 .map_err(|e| format!("mix refused: {e}; nothing was written"))?;
             let bytes = (next != project).then(|| serialize(&next)).transpose()?;

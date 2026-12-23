@@ -107,6 +107,7 @@ fn globals(project: &Project) -> (f64, &[crate::tempo::TempoPoint], f64, u64) {
         beats,
         seed,
         version: _,
+        saved_by: _,
         title: _,
         video: _,
         memory: _,

@@ -804,6 +804,13 @@ fn defs() -> Map<String, Value> {
                     ),
                 ),
                 (
+                    "saved_by",
+                    cross(
+                        json!({"type": "string", "minLength": 1, "maxLength": model::SAVED_BY_BYTES}),
+                        "visible ASCII without spaces",
+                    ),
+                ),
+                (
                     "title",
                     cross(
                         json!({"type": "string", "minLength": 1, "maxLength": model::TITLE_BYTES}),
@@ -2902,6 +2909,10 @@ const MEANINGS: &[(&str, &str)] = &[
         "Signed pitch correction per 10 ms cell; zero is dry, [] disables.",
     ),
     // The project and its layers.
+    (
+        "saved_by",
+        "The PHYZOME version that saved the file, written on every save; missing before 0.7.7. No effect on the sound.",
+    ),
     ("title", "The piece's name, written into the MIDI export."),
     ("bpm", "Tempo in beats (quarter notes) per minute."),
     (

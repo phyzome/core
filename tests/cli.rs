@@ -176,7 +176,7 @@ fn test_scores_and_synth_settings_survive_midi() {
     run(dir, &["import", "s.mid", "back"], true);
     assert_eq!(
         fs::read(dir.join("s")).unwrap(),
-        fs::read(dir.join("back")).unwrap()
+        common::without_record(&fs::read(dir.join("back")).unwrap())
     );
 }
 
@@ -247,7 +247,7 @@ fn synth_edits_defaults_bounds_and_undo() {
     set("voice", json!("round"), true);
     assert_eq!(inspect()["synth"]["attack_ms"], 19.);
     set("voice", json!("kick"), true);
-    assert_eq!(original, read());
+    assert_eq!(original, common::without_record(&read()));
     for _ in 0..3 {
         run(dir, &["undo", "p"], true);
     }
@@ -397,6 +397,7 @@ fn closed_stdout_completes_edit_quietly_without_panic_or_replay() {
         .find(|l| l["id"] == "lead")
         .unwrap();
     layer["notes"].as_array_mut().unwrap().remove(0);
+    expected["saved_by"] = env!("CARGO_PKG_VERSION").into();
     assert_eq!(run(dir, &["inspect", "p"], true), expected);
     run(dir, &["undo", "p"], true);
     assert_eq!(run(dir, &["inspect", "p"], true), before);
@@ -411,7 +412,8 @@ fn edit_batch_persists_and_undo_restores_exact_bytes() {
     let original = fs::read(&path).unwrap();
     run(dir, &["midi", "take.json", "score.mid"], true);
     run(dir, &["import", "score.mid", "decoded.json"], true);
-    assert_eq!(fs::read(dir.join("decoded.json")).unwrap(), original);
+    let decoded = fs::read(dir.join("decoded.json")).unwrap();
+    assert_eq!(common::without_record(&decoded), original);
     run(dir, &["edit", "take.json", SET], true);
     let once = fs::read(&path).unwrap();
     assert_ne!(once, original);
