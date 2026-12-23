@@ -285,6 +285,38 @@ fn a_dry_group_given_an_effect_ends_like_the_edited_score() {
     }
 }
 
+/// A recording that an echo or a room rings on in fades at the end of the print,
+/// as an instrument does. Without effects it keeps every sample to the end.
+#[test]
+fn a_recording_given_an_effect_ends_like_the_edited_score() {
+    let mut project = band();
+    project.layers[1].group = None;
+    let frames = layer(&project, "tape").unwrap().len();
+    for (setting, value) in [
+        (Setting::Field(Field::Space), 1.),
+        (Setting::Lane(Param::EqDb), 9.),
+    ] {
+        let edited = layer(&with_in(&project, 1, setting, value), "tape").unwrap();
+        let got = played(&project, "tape", Some(("tape", setting, value)), frames);
+        let far = apart(&edited, &got);
+        assert!(far < 3e-5, "{}: {far}", setting.id());
+        assert_eq!(edited[frames - 1], [0.; 2]);
+    }
+    let mut wet = project.clone();
+    wet.layers[1].lanes = serde_json::from_value(json!([
+        {"param": "room_send", "points": [{"beat": 0, "value": 1}]},
+        {"param": "room_decay", "points": [{"beat": 0, "value": 8}]},
+    ]))
+    .unwrap();
+    wet.validate().unwrap();
+    let out = layer(&wet, "tape").unwrap();
+    let peak = |part: &[[f32; 2]]| part.iter().flatten().fold(0f32, |m, x| m.max(x.abs()));
+    assert!(peak(&out[frames - 14_000..frames - 12_000]) > 1e-4);
+    assert!(peak(&out[frames - 100..]) < 1e-4);
+    assert_eq!(out[frames - 1], [0.; 2]);
+    same(&out, &in_blocks(&wet, "tape", &[128]), "tape with a room");
+}
+
 /// Muted from the start it is the score that mutes it: a kick that is muted ducks
 /// nothing, by its sound or by its notes.
 #[test]

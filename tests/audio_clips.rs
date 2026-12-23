@@ -1041,6 +1041,24 @@ fn a_faster_tape_does_not_fold_what_is_too_high_back_down() {
     }
 }
 
+/// A room that still rings when the print ends is faded, not cut.
+#[test]
+fn a_recording_with_a_room_ends_at_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    setup(dir, 1.);
+    let lanes: Vec<_> = [("room_send", 1.), ("room_decay", 8.), ("room_level", 4.)]
+        .map(|(param, value)| json!({"param":param,"points":[{"beat":0,"value":value}]}))
+        .into();
+    let mut score: Value = serde_json::from_slice(&fs::read(dir.join("p")).unwrap()).unwrap();
+    score["layers"][0]["lanes"] = json!(lanes);
+    fs::write(dir.join("p"), score.to_string()).unwrap();
+    let request = r#"{"seconds":5.0,"ceiling_dbtp":0.0}"#;
+    let reply = cli(dir, &["deliver", "p", "d.wav", request], true);
+    assert_eq!(reply["ending"]["kind"], "print");
+    assert_eq!(reply["ending"]["ends_at_zero"], true);
+}
+
 #[test]
 fn each_clip_edit_undoes_to_identical_project_bytes() {
     let tmp = tempfile::tempdir().unwrap();

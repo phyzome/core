@@ -185,10 +185,9 @@ pub(super) struct Finish {
     len: usize,
     /// Recordings and groups pass at unity in the centre, with no DC blocker.
     plain: bool,
-    /// Only recordings, and groups that nothing rings on in, end without the
-    /// synth tail fade.
+    /// Only recordings and groups that nothing rings on in end without the tail
+    /// fade.
     fades: bool,
-    group: bool,
     sends: returns::Sends,
     pass: Option<inserts::Pass>,
     eq: Option<inserts::Bell>,
@@ -206,11 +205,11 @@ pub(super) struct Finish {
 
 impl Finish {
     pub(super) fn new(layer: &Layer, beat: f64, controls: &Cursor, len: usize) -> Self {
+        let plain = matches!(layer.voice.as_str(), "audio" | "group");
         Self {
             len,
-            plain: matches!(layer.voice.as_str(), "audio" | "group"),
-            fades: layer.voice != "audio" && !(layer.voice == "group" && super::dry(layer)),
-            group: layer.voice == "group",
+            plain,
+            fades: !(plain && super::dry(layer)),
             sends: returns::Sends::new(controls).at_tempo(beat),
             pass: [HighPassHz, LowPassHz]
                 .into_iter()
@@ -239,7 +238,7 @@ impl Finish {
     /// Puts them to use, gently when the layer is `sounding` already. Allocates
     /// nothing.
     pub(super) fn open_space(&mut self, sounding: bool) {
-        self.fades |= self.group;
+        self.fades |= self.plain;
         if self.space.is_none() {
             self.space = self.spare.take().map(|s| Space {
                 open: if sounding { 0. } else { 1. },
@@ -252,8 +251,8 @@ impl Finish {
     /// without. Echo, room and chorus need lines, so those must be there already.
     /// Allocates nothing.
     pub(super) fn wake(&mut self, param: Param, sounding: bool) {
-        // A score keeps it as a lane, and a group with one is not `dry`.
-        self.fades |= self.group && param.fixed().is_some();
+        // A score keeps it as a lane, and a layer with one is not `dry`.
+        self.fades |= self.plain && param.fixed().is_some();
         match param {
             HighPassHz | LowPassHz if self.pass.is_none() => {
                 self.pass = Some(if sounding {

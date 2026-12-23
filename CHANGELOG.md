@@ -9,6 +9,7 @@ Repairs. Some scores sound a little different, on purpose; which ones, and why, 
 ### Sounds different
 
 - **Recordings played faster than they were made** (a clip with `speed` above 1 and no pitch, stretch or curve). What the speed pushes above 24 kHz is now taken out. Before, it came back as wrong, metallic tones lower down. Normal and slower speeds are unchanged, but the shared level of such a song can move by a hundredth of a decibel.
+- **Recordings with echo, room or lanes, at the very end of the print.** The last quarter of a second fades to zero, as every instrument already did. Before, a room that still rang was cut off, which could click. Recordings without effects are unchanged.
 
 ## 0.7.6
 
