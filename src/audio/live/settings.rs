@@ -226,8 +226,10 @@ impl Setting {
     /// [`super::LayerVoice`] and is rendered again. As with
     /// [`super::LayerVoice::set`] the value is kept within the limits, and what
     /// the voice does not have or the score moves is left alone. A `bass_mono_hz`
-    /// between off and 40 becomes the nearer of the two. A new lane
-    /// allocates, so this is not for the audio callback.
+    /// between off and 40 becomes the nearer of the two. The FM
+    /// amount has two names, and in a score its lane wins: write only the one
+    /// that was turned last. A new lane allocates, so this is not for the audio
+    /// callback.
     pub fn write(self, layer: &mut Layer, value: f64) {
         if value.is_nan() || !self.fits(layer) || self.is_moved(layer) {
             return;
