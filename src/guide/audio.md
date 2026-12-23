@@ -2,7 +2,7 @@
 
 Bring in a recording, cut it up or put music under speech without altering the original.
 
-Run `phyzome audio probe SOURCE.wav` first. Read the duration, sample rate, channels, sample peak and integrated LUFS (null when unmeasurable). The silence estimates use a −60 dBFS threshold. One-second windows show RMS and LUFS; transient times are approximate, on a five-millisecond grid. Check the cut by audition.
+Run `phyzome audio probe SOURCE.wav` first. Read duration, sample rate, channels, sample peak and integrated LUFS (null when unmeasurable). The silence estimates use a −60 dBFS threshold. One-second windows show RMS and LUFS; transient times are approximate, on a five-millisecond grid. Check the cut by audition.
 
 Input is mono or stereo RIFF WAV: signed PCM at 16, 24 or 32 bits, or finite float32 (clipped to full scale). Convert MP3, M4A or FLAC to WAV first. Limit: ten minutes, 512 MiB and 60 million input frames per file. Import converts to 48 kHz. A project can load 2 GiB of distinct originals and 512 MiB of converted samples.
 
@@ -10,13 +10,13 @@ Cuts: `phyzome guide slices`. Breaks: `phyzome guide chop`. Singing: `phyzome gu
 
 ## First clip
 
-Use `phyzome new FILE JSON` with a layer like {"id":"speech","voice":"audio"}. Choose enough beats for the recording at the score tempo. Or use add_layer on an existing piece. Run `phyzome audio import PROJECT.json SOURCE.wav`. It stages a copy and a conversion in PROJECT.audio beside the score. Keep both: a missing file or a hash mismatch stops playback, even with a warm cache. Import alone places nothing.
+Use `phyzome new FILE JSON` with a layer like {"id":"speech","voice":"audio"}. Choose enough beats for the recording at the score tempo. Or add_layer on an existing piece. Run `phyzome audio import PROJECT.json SOURCE.wav`. It stages a copy and a conversion in PROJECT.audio beside the score. Keep both: a missing file or a hash mismatch stops playback, even with a warm cache. Import alone places nothing.
 
-Use `phyzome edit FILE JSON` with this single argument, replacing HASH and PCM with the returned source and converted hashes and END with a number, at most the returned length_seconds:
+`phyzome edit FILE JSON` takes this argument, replacing HASH and PCM with the returned source and converted hashes and END with a number, at most the returned length_seconds:
 
     {"op":"clip","layer":"speech","change":{"action":"add","clip":{"source":"HASH","converted":"PCM","start":0,"from":0,"to":END}}}
 
-Placement is start in seconds or beat, never both. Source seconds run from inclusive to exclusive. Each clip must fit the score. At most 2048 clips and thirty minutes of summed playback per layer. A dry recording alone with no lanes or gestures has no extra tail. Default layer controls give unity. Common overload trim still applies.
+Placement is start in seconds or beat, never both. Source seconds run from inclusive to exclusive. Above speed 1, cuts need fades. Each clip must fit the score. At most 2048 clips and thirty minutes summed playback per layer. A dry recording alone with no lanes or gestures has no extra tail. Default controls give unity. Common overload trim still applies.
 
 Replace the change object with any of these. Indexes start at zero, in list order. Split uses absolute score seconds outside fades. Repeat adds copies. Split or repeated pieces of a beat-placed clip stay joined when tempo changes. Each edit has one `phyzome undo FILE` step.
 

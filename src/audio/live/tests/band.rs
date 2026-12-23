@@ -20,7 +20,7 @@ fn band() -> Project {
         layer("kick", "kick", json!({"notes": kicks, "gain": 0.8})),
         layer("tape", "audio", json!({"group": "bus", "gain": 0.5, "clips": [
             {"source": hash, "converted": hash, "start": 0.3, "to": 0.4, "speed": 0.8, "fade_out": 0.05},
-            {"source": hash, "converted": hash, "beat": 2.2, "from": 0.1, "to": 0.5, "reverse": true},
+            {"source": hash, "converted": hash, "beat": 2.2, "from": 0.1, "to": 0.5, "speed": 1.25, "reverse": true},
         ]})),
         layer("bass", "round", json!({"notes": [note(0., 3.9, 33)], "duck":
             {"layer": "kick", "also": ["tape"], "drop_db": 14, "attack_ms": 4, "release_ms": 90}})),
