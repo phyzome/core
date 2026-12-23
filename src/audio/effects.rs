@@ -189,6 +189,8 @@ pub(super) struct Finish {
     /// Only recordings and groups that nothing rings on in end without the tail
     /// fade.
     fades: bool,
+    /// The print goes on after the score, so that only what rings is faded.
+    tail: bool,
     sends: returns::Sends,
     pass: Option<inserts::Pass>,
     eq: Option<inserts::Bell>,
@@ -211,6 +213,7 @@ impl Finish {
             len,
             plain,
             fades: !(plain && super::dry(layer)),
+            tail: true,
             sends: returns::Sends::new(controls).at_tempo(beat),
             pass: [HighPassHz, LowPassHz]
                 .into_iter()
@@ -231,15 +234,18 @@ impl Finish {
     }
 
     /// Has echoes and a room ready for a layer without `space`, so that it can
-    /// be raised while the layer plays. They cost nothing until then.
-    pub(super) fn spare_space(&mut self, beat: f64) {
+    /// be raised while the layer plays. They cost nothing until then. A print of
+    /// nothing but dry recordings has no `tail`: there a hand's effect must not
+    /// fade the recording itself.
+    pub(super) fn spare_space(&mut self, beat: f64, tail: bool) {
+        self.tail = tail;
         self.spare = self.space.is_none().then(|| Space::new(beat));
     }
 
     /// Puts them to use, gently when the layer is `sounding` already. Allocates
     /// nothing.
     pub(super) fn open_space(&mut self, sounding: bool) {
-        self.fades |= self.plain;
+        self.fades |= self.plain && self.tail;
         if self.space.is_none() {
             self.space = self.spare.take().map(|s| Space {
                 open: if sounding { 0. } else { 1. },
@@ -253,7 +259,7 @@ impl Finish {
     /// Allocates nothing.
     pub(super) fn wake(&mut self, param: Param, sounding: bool) {
         // A score keeps it as a lane, and a layer with one is not `dry`.
-        self.fades |= self.plain && param.fixed().is_some();
+        self.fades |= self.plain && self.tail && param.fixed().is_some();
         match param {
             HighPassHz | LowPassHz if self.pass.is_none() => {
                 self.pass = Some(if sounding {

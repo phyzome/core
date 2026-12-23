@@ -694,7 +694,7 @@ impl Preparation<'_> {
         // The effects stage is given the layer's true total length, never a
         // block length: its ending depends on it.
         let mut finish = Finish::new(layer, beat, &finish_cursor, frames);
-        finish.spare_space(beat);
+        finish.spare_space(beat, super::tail_seconds(self.written) > 0);
         Ok(LayerVoice {
             layer: layer.clone(),
             frames,

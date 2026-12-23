@@ -317,6 +317,45 @@ fn a_recording_given_an_effect_ends_like_the_edited_score() {
     same(&out, &in_blocks(&wet, "tape", &[128]), "tape with a room");
 }
 
+/// Nothing but dry recordings: the print has no tail, and the tape plays to its
+/// last frame. An effect turned up by hand must not fade the tape itself. The
+/// edited score has a tail, so it is compared up to where the score ends.
+#[test]
+fn a_print_without_a_tail_is_not_faded_by_an_effect() {
+    let mut project = band();
+    let (mut tape, mut bus) = (project.layers[1].clone(), project.layers[5].clone());
+    let samples: Vec<_> = (0..96_000)
+        .map(|i| [(i % 200 - 100) as f32 / 400.; 2])
+        .collect();
+    tape.clips.truncate(1);
+    let clip = &mut tape.clips[0];
+    (clip.start, clip.to, clip.speed, clip.fade_out) = (Some(0.), 2., 1., 0.);
+    clip.samples = samples.into();
+    (bus.space, bus.duck) = (0., None);
+    bus.lanes.clear();
+    project.layers = vec![tape, bus];
+    project.validate().unwrap();
+    for (index, id) in [(0, "tape"), (1, "bus")] {
+        if id == "tape" {
+            project.layers[0].group = None;
+        } else {
+            project.layers[0].group = Some("bus".into());
+        }
+        let frames = layer(&project, id).unwrap().len();
+        assert_eq!(frames, 96_000);
+        for (setting, value) in [
+            (Setting::Field(Field::Space), 0.3),
+            (Setting::Lane(Param::EqDb), 6.),
+        ] {
+            let edited = layer(&with_in(&project, index, setting, value), id).unwrap();
+            assert!(edited.len() > frames);
+            let got = played(&project, id, Some((id, setting, value)), frames);
+            let far = apart(&edited[..frames], &got);
+            assert!(far < 3e-5, "{id} {}: {far}", setting.id());
+        }
+    }
+}
+
 /// Muted from the start it is the score that mutes it: a kick that is muted ducks
 /// nothing, by its sound or by its notes.
 #[test]
