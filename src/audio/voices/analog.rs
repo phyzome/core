@@ -152,13 +152,14 @@ impl Envelope {
         }
     }
 
-    fn at(&self, i: usize, gate: usize) -> f32 {
+    /// `tail` is how long the note rings on: see `Voice::tails`.
+    fn at(&self, i: usize, gate: usize, tail: usize) -> f32 {
         let held = i.min(gate) as f32;
         let mut level = smooth(held / self.rise);
         if self.sustain < 1. && held > self.rise {
             level = 1. - (1. - self.sustain) * smooth((held - self.rise) / self.decay);
         }
-        level * smooth((gate + self.tail).saturating_sub(i) as f32 / self.tail as f32)
+        level * smooth((gate + tail).saturating_sub(i) as f32 / tail as f32)
     }
 }
 
@@ -294,6 +295,10 @@ impl Controls {
             .map(|r| 1.6 - 1.35 * r);
     }
 
+    fn tails(&self) -> [usize; 3] {
+        [self.amp.tail, self.filter.tail, self.contour.tail]
+    }
+
     // As `set_filter`, and around that value the LFOs swing.
     fn set_width(&mut self, width: Option<f32>, swing: f32) {
         let own = self.patch.own_width() as f32;
@@ -395,6 +400,9 @@ fn frequency(key: f32) -> f32 {
 #[derive(Clone)]
 struct Voice {
     gate: usize,
+    /// The releases of its level, its filter and its modulation. A note that has
+    /// been let go keeps the ones it had, or it would stop short or come back.
+    tails: [usize; 3],
     held: f32,
     tap: f32,
     key: Slide,
@@ -421,6 +429,7 @@ impl Voice {
         let duration = gate as f32 * DT;
         Self {
             gate,
+            tails: c.tails(),
             held: smooth((duration - 0.95) / 1.55),
             tap: 1. - smooth((duration - 0.18) / 0.28),
             key: Slide::new(note.key as f32),
@@ -472,10 +481,10 @@ impl Voice {
     #[inline(always)]
     fn sample<const EXTENDED: bool>(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
         let t = i as f32 * DT;
-        let env = c.amp.at(i, self.gate);
+        let env = c.amp.at(i, self.gate, self.tails[0]);
         let moves = (EXTENDED && c.routed).then(|| {
             let velocity = self.velocity.at(i);
-            c.note_moves(i, self.gate, velocity)
+            c.note_moves(i, self.gate, self.tails, velocity)
         });
         let mut ratio = c.pitch_ratio;
         let mut sweep = c.sweep;
@@ -483,7 +492,7 @@ impl Voice {
             ratio = moves.pitch.exp2();
             sweep = moves.cutoff.exp2();
         } else if c.p.filter_octaves != 0. {
-            sweep *= (c.p.filter_octaves as f32 * c.filter.at(i, self.gate)).exp2();
+            sweep *= (c.p.filter_octaves as f32 * c.filter.at(i, self.gate, self.tails[1])).exp2();
         }
         let base = if i < self.key.start + self.key.duration {
             frequency(self.key.at(i))

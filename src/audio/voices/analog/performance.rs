@@ -206,6 +206,12 @@ impl Scheduler {
         self.glide = glide(&c.p);
         for v in &mut self.active {
             v.voice.follow(&was.p, &c.p);
+            if now <= v.start + v.voice.gate {
+                v.voice.tails = c.tails();
+                if v.fade.is_none() {
+                    v.stop = v.start + v.voice.gate + c.amp.tail;
+                }
+            }
         }
         let turns = |hz: f64| hz / RATE as f64 * now as f64;
         if now > 0 && was.extended && c.patch.lfo2_hz != was.patch.lfo2_hz {
@@ -216,11 +222,6 @@ impl Scheduler {
         if now > 0 && c.extended && !was.extended {
             let first = self.phase.unwrap_or(self.cycles * now as f64);
             self.clocks = [first, turns(c.patch.lfo2_hz)].map(lfo::Clock::at);
-        }
-        if c.amp.tail != was.amp.tail {
-            for v in self.active.iter_mut().filter(|v| v.fade.is_none()) {
-                v.stop = v.start + v.voice.gate + c.amp.tail;
-            }
         }
     }
 

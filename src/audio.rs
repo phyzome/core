@@ -276,7 +276,9 @@ fn ducked(
             keys.push(key.ok_or_else(|| io::Error::other("unknown duck layer"))?);
         }
         if let Some(ms) = d.length_ms {
-            duck_for(&mut bed.0, &strikes(&keys, beat), ms, d);
+            // One that is muted itself, or at no gain, triggers nothing.
+            let strikes = strikes(&keys, beat, |key| !silent(key, beat));
+            duck_for(&mut bed.0, &strikes, ms, d);
         } else {
             // A trigger before its own duck: what the cache keeps for its stem,
             // so no trigger is made again for each layer it ducks.
@@ -688,19 +690,19 @@ fn each_layer(
     Ok(())
 }
 
-/// The frames at which the notes and clips of these layers start, in order. A
-/// layer that is muted itself, or at no gain, triggers nothing.
-fn strikes(keys: &[&Layer], beat: f64) -> Vec<usize> {
-    let mut at: Vec<usize> = keys
-        .iter()
-        .filter(|key| !silent(key, beat))
-        .flat_map(|key| {
+/// The frames at which the notes and clips of these layers start, in order, each
+/// with the place of its layer, for those that are `heard`.
+fn strikes(keys: &[&Layer], beat: f64, heard: impl Fn(&Layer) -> bool) -> Vec<(usize, u8)> {
+    let mut at: Vec<(usize, u8)> = (0..)
+        .zip(keys)
+        .filter(|(_, key)| heard(key))
+        .flat_map(|(place, key)| {
             let notes = key.notes.iter().map(|n| (n.beat * beat).round() as usize);
-            notes.chain(key.clips.iter().map(|c| c.bounds(beat).0))
+            let clips = key.clips.iter().map(|c| c.bounds(beat).0);
+            notes.chain(clips).map(move |at| (at, place))
         })
         .collect();
     at.sort_unstable();
-    at.dedup();
     at
 }
 
@@ -716,13 +718,14 @@ struct Hold {
     early: usize,
     length: usize,
     next: usize,
-    until: usize,
+    /// Where the last strike's hold ends in the score.
+    until: Option<usize>,
     stages: [f64; 3],
 }
 
 impl Hold {
     /// Before the first frame, already on the way to a strike at the start.
-    fn new(strikes: &[usize], ms: f64, d: &Duck) -> Self {
+    fn new(strikes: &[(usize, u8)], open: impl Fn(u8) -> bool, ms: f64, d: &Duck) -> Self {
         let mut hold = Self {
             attack: 0.,
             release: 0.,
@@ -730,12 +733,12 @@ impl Hold {
             early: 0,
             length: 0,
             next: 0,
-            until: 0,
+            until: None,
             stages: [1.; 3],
         };
         hold.follow(ms, d);
         // Counted from `early` frames before the score.
-        (0..hold.early).for_each(|ahead| _ = hold.step(strikes, 0, ahead));
+        (0..hold.early).for_each(|ahead| _ = hold.step(strikes, &open, ahead));
         hold
     }
 
@@ -751,20 +754,22 @@ impl Hold {
         self.length = (ms * 48.).round() as usize;
     }
 
-    fn tick(&mut self, strikes: &[usize], now: usize) -> f32 {
-        self.step(strikes, self.early, now)
+    /// The gain in this frame. `open` says which layers trigger it.
+    fn tick(&mut self, strikes: &[(usize, u8)], open: impl Fn(u8) -> bool, now: usize) -> f32 {
+        self.step(strikes, open, now + self.early)
     }
 
-    /// `now + ahead` is where it looks; both count from the same start.
-    fn step(&mut self, strikes: &[usize], ahead: usize, now: usize) -> f32 {
-        let i = now + ahead;
-        while strikes.get(self.next).is_some_and(|&at| at <= i) {
-            self.until = strikes[self.next] + self.length;
+    /// The same for a strike that is due in frame `i`.
+    fn step(&mut self, strikes: &[(usize, u8)], open: impl Fn(u8) -> bool, i: usize) -> f32 {
+        while let Some(&(at, key)) = strikes.get(self.next).filter(|s| s.0 <= i) {
+            if open(key) {
+                self.until = Some(at + self.length);
+            }
             self.next += 1;
         }
-        // `until` is where the hold ends in the score, so an `early` that a hand
-        // changes does not move it.
-        let (mut toward, rate) = if self.next > 0 && i < self.until + self.early {
+        // An `early` that a hand changes does not move the end.
+        let held = self.until.is_some_and(|end| i < end + self.early);
+        let (mut toward, rate) = if held {
             (self.floor, self.attack)
         } else {
             (1., self.release)
@@ -823,10 +828,10 @@ impl Gate {
     }
 }
 
-fn duck_for(bed: &mut [Stereo], strikes: &[usize], ms: f64, d: &Duck) {
-    let mut hold = Hold::new(strikes, ms, d);
+fn duck_for(bed: &mut [Stereo], strikes: &[(usize, u8)], ms: f64, d: &Duck) {
+    let mut hold = Hold::new(strikes, |_| true, ms, d);
     for (i, frame) in bed.iter_mut().enumerate() {
-        let gain = hold.tick(strikes, i);
+        let gain = hold.tick(strikes, |_| true, i);
         *frame = frame.map(|x| x * gain);
     }
 }

@@ -18,6 +18,7 @@ use crate::model::Project;
 use serde_json::json;
 
 mod band;
+mod turned;
 
 /// A dry `round` layer with a performance block, held and overlapping notes,
 /// rests and a tail. Velocities are modest so the layer stays far below the
@@ -1277,7 +1278,11 @@ fn every_setting_of_every_voice_can_be_swept_without_a_click() {
                     full(voice)
                 };
                 for setting in Setting::all().filter(|s| !(plain && needs_a_line(*s))) {
-                    let Some(from) = setting.read(&project.layers[0]) else {
+                    // Its number is given by the field of the same name.
+                    let line = setting == Setting::Lane(Param::FmIndex);
+                    let read = setting.read(&project.layers[0]);
+                    let fits = setting.fits(&project.layers[0]);
+                    let Some(from) = read.or((line && fits).then_some(0.)) else {
                         continue;
                     };
                     let to = elsewhere(setting);
@@ -1350,5 +1355,29 @@ fn a_shifted_line_is_the_edited_score() {
         part.shift(param, if times { 1. } else { 0. }, times);
         part.process(&mut out);
         same(&oracle(&project, "lead"), &out, "let go");
+    }
+}
+
+/// Of two names for one thing, the one that is heard has the number.
+#[test]
+fn one_of_two_names_is_read() {
+    let project = full("poly");
+    let read = |p: &Project, s: Setting| s.read(&p.layers[0]);
+    let fm = [
+        Setting::Lane(Param::FmIndex),
+        Setting::Field(Field::FmIndex),
+    ];
+    assert_eq!(fm.map(|s| read(&project, s)), [None, Some(0.)]);
+    let line = with(&project, fm[0], 0.7);
+    assert_eq!(fm.map(|s| read(&line, s)), [Some(0.7), None]);
+    for (beats, other) in [
+        (Param::LfoSyncBeats, Param::LfoHz),
+        (Param::DelaySyncBeats, Param::DelayMs),
+    ] {
+        let (beats, other) = (Setting::Lane(beats), Setting::Lane(other));
+        assert_eq!(read(&project, beats), Some(0.));
+        assert!(read(&project, other).is_some());
+        let synced = with(&project, beats, 0.5);
+        assert_eq!([beats, other].map(|s| read(&synced, s)), [Some(0.5), None]);
     }
 }

@@ -200,9 +200,10 @@ impl Setting {
 
     /// What this layer has for it: the number in its field, or that of a lane
     /// which stays put, or else what is heard without one. `None` when the voice
-    /// has no such setting or chooses for itself, and when the score moves it.
+    /// has no such setting or chooses for itself, when the score moves it, and
+    /// when another name for the same thing is the one that is heard.
     pub fn read(self, layer: &Layer) -> Option<f64> {
-        if self.is_moved(layer) || !self.fits(layer) {
+        if self.is_moved(layer) || !self.fits(layer) || self.gives_way(layer) {
             return None;
         }
         let L(param) = self else {
@@ -215,8 +216,38 @@ impl Setting {
             }
             return field;
         }
-        let lane = layer.lanes.iter().find(|l| l.param == param);
-        lane.map(|l| l.points[0].value).or(param.fixed())
+        // A lane or a gesture with one point says the same all along.
+        let written = crate::control::follow(layer, param).map(|mut value| value(0.));
+        written.or(param.fixed())
+    }
+
+    /// Whether another name for the same thing is what is heard: a cycle in beats
+    /// wins over the time or rate beside it, and a line of `fm_index` over the
+    /// field. With no line the field is the one that has the number.
+    fn gives_way(self, layer: &Layer) -> bool {
+        let beats = |param| {
+            let mut points = layer.lanes.iter().filter(|l| l.param == param).peekable();
+            let all = |l: &crate::control::Lane| l.points.iter().all(|p| p.value > 0.);
+            let links = layer.gestures.iter().flat_map(|g| &g.links);
+            points.peek().is_some() && points.all(all)
+                || links
+                    .filter(|l| l.param == param)
+                    .any(|l| l.from > 0. && l.to > 0.)
+        };
+        let line = || {
+            let links = layer.gestures.iter().flat_map(|g| &g.links);
+            let lanes = layer.lanes.iter().map(|l| l.param);
+            lanes
+                .chain(links.map(|l| l.param))
+                .any(|p| p == Param::FmIndex)
+        };
+        match self {
+            L(Param::LfoHz) => beats(Param::LfoSyncBeats),
+            L(Param::DelayMs) => beats(Param::DelaySyncBeats),
+            L(Param::FmIndex) => !line(),
+            F(Field::FmIndex) => line(),
+            _ => false,
+        }
     }
 
     /// Whether the voice can have it at all.

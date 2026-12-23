@@ -91,7 +91,7 @@ fn playing_and_turning_allocate_nothing() {
         let Ok(mut voice) = LayerVoice::prepare(&project, id) else {
             continue; // inside the bus
         };
-        let parts: Vec<String> = voice.parts().iter().map(|p| p.to_string()).collect();
+        let parts: Vec<usize> = (0..voice.parts().count()).collect();
         let settings: Vec<Setting> = Setting::all().collect();
         // A copy has no less room than the original.
         let mut copy = voice.clone();
@@ -101,11 +101,13 @@ fn playing_and_turning_allocate_nothing() {
             let made = calls(|| {
                 while player.process(&mut block) > 0 {
                     // Every setting of every part, one after the other, up and down.
-                    let part = &parts[n % parts.len()];
+                    let part = parts[n % parts.len()];
                     let setting = settings[(n / parts.len()) % settings.len()];
                     let value = [0.3, 0.9, 40., 900.][n % 4];
                     player.set_in(part, setting, value);
                     player.shift_in(part, Param::Pan, value / 1000., false);
+                    player.mute_in(part, n % 3 == 0);
+                    assert!(player.parts().nth(part).is_some());
                     n += 1;
                 }
             });

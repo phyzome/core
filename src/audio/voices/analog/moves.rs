@@ -81,16 +81,22 @@ pub(super) fn routed(p: &Performance) -> bool {
 impl Controls {
     /// The layer's moves and those of one note, `i` frames after its strike.
     #[inline(never)]
-    pub(super) fn note_moves(&self, i: usize, gate: usize, velocity: f32) -> Moves {
+    pub(super) fn note_moves(
+        &self,
+        i: usize,
+        gate: usize,
+        tails: [usize; 3],
+        velocity: f32,
+    ) -> Moves {
         let p = &self.p;
         // Velocity can have a say in how far the envelope reaches.
         let say = p.vel_mod_amount as f32;
-        let e = self.contour.at(i, gate) * (1. - say + say * velocity);
+        let e = self.contour.at(i, gate, tails[2]) * (1. - say + say * velocity);
         let mut moves = self.moves;
         moves.pitch += p.mod_pitch_semitones as f32 * e / 12.;
         moves.cutoff += p.mod_cutoff_octaves as f32 * e + p.vel_cutoff_octaves as f32 * velocity;
         if p.filter_octaves != 0. {
-            moves.cutoff += p.filter_octaves as f32 * self.filter.at(i, gate);
+            moves.cutoff += p.filter_octaves as f32 * self.filter.at(i, gate, tails[1]);
         }
         moves.index += p.mod_fm_index as f32 * e + p.vel_fm_index as f32 * velocity;
         moves.resonance += p.mod_resonance as f32 * e;

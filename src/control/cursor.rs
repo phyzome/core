@@ -11,8 +11,57 @@ pub struct Cursor {
     values: [Option<f32>; Param::ALL.len()],
     noise_wet: [f32; 2],
     tracks: Vec<Track>,
+    /// Lines with one point, on controls with a field of their own: what a hand
+    /// shifts, since the line wins over the field.
+    still: Vec<(Param, f32)>,
+    /// The noise filters that a hand holds.
+    through: [Option<Through>; 2],
+    pace: Option<Pace>,
     #[cfg(debug_assertions)]
     left_out: Vec<Param>,
+}
+
+/// A noise filter held by a hand. Zero is no filter, so it is faded in and out
+/// over the window that a line takes for it.
+#[derive(Clone, Copy)]
+struct Through {
+    open: bool,
+    hz: f32,
+    count: usize,
+}
+
+/// How long a beat of a synced LFO lasts where the tempo changes, for a hand.
+#[derive(Clone)]
+struct Pace {
+    /// From which frame on, and how many beats of the uniform axis.
+    beats: std::sync::Arc<[(usize, f64)]>,
+    next: usize,
+    /// The cycle in written beats, unless the score moves it.
+    held: Option<f64>,
+    line: bool,
+}
+
+impl Pace {
+    fn at(&mut self, frame: usize) -> f64 {
+        while self.beats.get(self.next).is_some_and(|b| b.0 <= frame) {
+            self.next += 1;
+        }
+        self.beats[self.next.max(1) - 1].1
+    }
+}
+
+fn shifted(value: f64, (by, times): (f32, bool), param: Param) -> f64 {
+    let (by, spec) = (f64::from(by), param.spec());
+    let value = if times { value * by } else { value + by };
+    value.clamp(spec.min, spec.max)
+}
+
+fn noise_filter(param: Param) -> Option<usize> {
+    match param {
+        Param::NoiseLowpassHz => Some(0),
+        Param::NoiseHighpassHz => Some(1),
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -136,6 +185,9 @@ impl Cursor {
             values: [None; Param::ALL.len()],
             noise_wet: [1.; 2],
             tracks: vec![],
+            still: vec![],
+            through: [None; 2],
+            pace: None,
             #[cfg(debug_assertions)]
             left_out: vec![],
         };
@@ -152,6 +204,9 @@ impl Cursor {
             }
             let first = points[0].value;
             result.values[param as usize] = Some(first as f32);
+            if points.len() == 1 && param.fixed().is_none() {
+                result.still.push((param, first as f32));
+            }
             if points.len() > 1 {
                 // The delay crossfades to a new time by itself. Smoothing a
                 // synced one up from 0 would ask for the shortest time first,
@@ -164,12 +219,8 @@ impl Cursor {
                     next: 0,
                     logarithmic,
                     shift: None,
-                    noise: match param {
-                        Param::NoiseLowpassHz => Some(0),
-                        Param::NoiseHighpassHz => Some(1),
-                        _ => None,
-                    }
-                    .map(|index| (index, if first > 0. { WINDOW } else { 0 })),
+                    noise: noise_filter(param)
+                        .map(|index| (index, if first > 0. { WINDOW } else { 0 })),
                     smooth: smoothed.then_some(Window {
                         samples: [first; WINDOW],
                         sum: first * WINDOW as f64,
@@ -262,24 +313,105 @@ impl Cursor {
         self.noise_wet
     }
 
+    /// Gives a hand the beats of a synced LFO where the tempo changes. `held` is
+    /// the cycle the score has when it does not move it; `line` says it does.
+    pub(crate) fn keep_pace(
+        &mut self,
+        beats: &[(f64, f64)],
+        beat: f64,
+        held: Option<f64>,
+        line: bool,
+    ) {
+        if beats.is_empty() {
+            return;
+        }
+        if !line {
+            self.tracks.retain(|t| t.param != Param::LfoSyncBeats);
+        }
+        let frame = |&(at, length): &(f64, f64)| ((at * beat).round() as usize, length);
+        self.pace = Some(Pace {
+            beats: beats.iter().map(frame).collect(),
+            next: 0,
+            held,
+            line,
+        });
+    }
+
+    /// Whether the score as it is written leaves the cycle of a synced LFO where
+    /// it is, though on the uniform axis it moves with the tempo.
+    pub(crate) fn paced(&self) -> bool {
+        self.pace.as_ref().is_some_and(|p| !p.line)
+    }
+
     /// Holds a control nothing in the score writes at this value from the next
     /// frame on, as a lane with one point would. Allocates nothing.
     pub(crate) fn hold(&mut self, param: Param, value: f32) {
+        if let Some(pace) = &mut self.pace
+            && param == Param::LfoSyncBeats
+        {
+            pace.held = Some(value.into());
+            return;
+        }
+        if let Some(index) = noise_filter(param) {
+            let now = self.values[param as usize].unwrap_or(0.);
+            let mut held = self.through[index].unwrap_or(Through {
+                open: now > 0.,
+                hz: now,
+                count: if now > 0. { WINDOW } else { 0 },
+            });
+            held.open = value > 0.;
+            if held.open {
+                held.hz = value;
+            }
+            if self.frame == 0 {
+                held.count = if held.open { WINDOW } else { 0 };
+            }
+            self.through[index] = Some(held);
+        }
         self.values[param as usize] = Some(value);
     }
 
-    /// Shifts what the score writes for a control it moves, from the next frame
-    /// on, within the control's limits. Allocates nothing.
+    /// Shifts what the score writes for a control, from the next frame on, within
+    /// the control's limits. Allocates nothing.
     pub(crate) fn shift(&mut self, param: Param, by: f32, times: bool) {
         let rest = if times { 1. } else { 0. };
+        let shift = (by != rest).then_some((by, times));
+        let still = self.still.iter().find(|s| s.0 == param);
+        if let Some(&(_, value)) = still {
+            let there = shift.map_or(value, |s| shifted(value.into(), s, param) as f32);
+            self.values[param as usize] = Some(there);
+        }
         for track in self.tracks.iter_mut().filter(|t| t.param == param) {
-            track.shift = (by != rest).then_some((by, times));
+            track.shift = shift;
+            // From the start it is a line that was written so.
+            if self.frame == 0 {
+                let first = track.points[0].value;
+                let first = shift.map_or(first, |s| shifted(first, s, param));
+                if let Some(window) = &mut track.smooth {
+                    *window = Window {
+                        samples: [first; WINDOW],
+                        sum: first * WINDOW as f64,
+                        last: first,
+                        equal: WINDOW,
+                    };
+                }
+                if let Some((_, count)) = &mut track.noise {
+                    *count = if first > 0. { WINDOW } else { 0 };
+                }
+            }
         }
     }
 
     pub fn advance(&mut self) {
+        let pace = self.pace.as_mut().map(|p| p.at(self.frame));
         for track in &mut self.tracks {
             let mut value = track.sample(self.frame as f64);
+            if let Some(shift) = track.shift {
+                // Before it is smoothed, as the points of a line are.
+                let unit = pace.filter(|_| track.param == Param::LfoSyncBeats);
+                let unit = unit.unwrap_or(1.);
+                value = shifted(value / unit, shift, track.param) * unit;
+            }
             if let Some(window) = &mut track.smooth {
                 // Zero means bypass, not a cutoff. Average only active Hz and
                 // crossfade by their share of the same causal smoothing window.
@@ -297,13 +429,24 @@ impl Cursor {
                     };
                 }
             }
-            let mut value = value as f32;
-            if let Some((by, times)) = track.shift {
-                let spec = track.param.spec();
-                value = if times { value * by } else { value + by };
-                value = value.clamp(spec.min as f32, spec.max as f32);
+            self.values[track.param as usize] = Some(value as f32);
+        }
+        if let (Some(pace), Some(length)) = (&self.pace, pace)
+            && let Some(beats) = pace.held
+        {
+            self.values[Param::LfoSyncBeats as usize] = Some((beats * length) as f32);
+        }
+        for (index, held) in self.through.iter_mut().enumerate() {
+            if let Some(Through { open, hz, count }) = held {
+                *count = if *open {
+                    (*count + 1).min(WINDOW)
+                } else {
+                    count.saturating_sub(1)
+                };
+                let param = [Param::NoiseLowpassHz, Param::NoiseHighpassHz][index];
+                self.values[param as usize] = Some(if *count > 0 { *hz } else { 0. });
+                self.noise_wet[index] = *count as f32 / WINDOW as f32;
             }
-            self.values[track.param as usize] = Some(value);
         }
         self.frame += 1;
     }

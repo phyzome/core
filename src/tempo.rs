@@ -85,6 +85,18 @@ impl Project {
     }
 }
 
+impl Project {
+    /// How many beats of the uniform axis a written beat of this layer's LFO
+    /// lasts, from each beat of that axis on. `None` at one tempo.
+    pub(crate) fn lfo_pace(&self, layer: &Layer) -> Option<Vec<(f64, f64)>> {
+        let clock = self.clock();
+        let points = clock
+            .variable()
+            .then(|| clock.lfo_turns(layer, self.beats, |_| 1.))?;
+        Some(points.into_iter().map(|p| (p.beat, p.value)).collect())
+    }
+}
+
 impl<'a> Clock<'a> {
     pub(crate) fn new(bpm: f64, points: &'a [TempoPoint], beats: f64) -> Self {
         // A step on the final barline affects no samples. Retain it in the
@@ -124,7 +136,15 @@ impl<'a> Clock<'a> {
     /// or shorter as the slice is: exact at every edge, however long the song.
     /// Where the length slopes, a slice gets the one that turns as often.
     fn synced_lfo(self, layer: &Layer, beats: f64) -> Option<Lane> {
-        let mut value = control::follow(layer, Param::LfoSyncBeats)?;
+        let value = control::follow(layer, Param::LfoSyncBeats)?;
+        Some(Lane {
+            param: Param::LfoSyncBeats,
+            points: self.lfo_turns(layer, beats, value),
+        })
+    }
+
+    /// The slices of `synced_lfo`, with cycles of `value` written beats.
+    fn lfo_turns(self, layer: &Layer, beats: f64, mut value: impl FnMut(f64) -> f64) -> Vec<Point> {
         let mut edges: Vec<f64> = (0..=(beats * 8.) as usize).map(|i| i as f64 / 8.).collect();
         edges.extend(self.points.iter().map(|p| p.beat));
         let lane = layer.lanes.iter().find(|l| l.param == Param::LfoSyncBeats);
@@ -139,7 +159,7 @@ impl<'a> Clock<'a> {
         edges.sort_by(f64::total_cmp);
         edges.dedup();
         let unit = MINUTE / self.bpm;
-        let points = edges
+        edges
             .windows(2)
             .filter_map(|edge| {
                 let [from, to] = [edge[0], edge[1]].map(|b| self.frame(b) as f64);
@@ -163,11 +183,7 @@ impl<'a> Clock<'a> {
                     c2: None,
                 })
             })
-            .collect();
-        Some(Lane {
-            param: Param::LfoSyncBeats,
-            points,
-        })
+            .collect()
     }
 
     pub(crate) fn variable(self) -> bool {

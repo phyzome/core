@@ -52,6 +52,20 @@ fn has_lines(layer: &crate::model::Layer, setting: Setting) -> bool {
     layer.lanes.iter().any(mine)
 }
 
+/// The numbers of a part, wherever it plays in this voice.
+fn numbers(voice: &LayerVoice, id: &str) -> Vec<usize> {
+    let parts = voice.parts().enumerate();
+    parts.filter(|(_, p)| *p == id).map(|(i, _)| i).collect()
+}
+
+fn turn(voice: &mut LayerVoice, id: &str, setting: Setting, value: f32) {
+    let numbers = numbers(voice, id);
+    assert!(!numbers.is_empty(), "no {id} in here");
+    numbers
+        .iter()
+        .for_each(|&i| voice.set_in(i, setting, value));
+}
+
 /// What the mix hears of a layer, played by a voice for it with one setting of
 /// one of its parts held from the start.
 fn played(
@@ -62,7 +76,7 @@ fn played(
 ) -> Vec<[f32; 2]> {
     let mut voice = LayerVoice::prepare(project, id).unwrap();
     if let Some((part, setting, value)) = held {
-        voice.set_in(part, setting, value as f32);
+        turn(&mut voice, part, setting, value as f32);
     }
     let mut out = vec![[0.; 2]; frames];
     voice.process(&mut out);
@@ -96,9 +110,11 @@ fn groups_ducks_and_recordings_in_blocks_are_the_renderers() {
     let refused = LayerVoice::prepare(&project, "tape").err().unwrap();
     assert!(refused.contains("through the group bus"), "{refused}");
     let bus = LayerVoice::prepare(&project, "bus").unwrap();
-    assert_eq!(bus.parts(), ["bus", "tape", "pad", "kick"]);
+    // The kick ducks the pad by its notes and the bus by its sound.
+    let parts: Vec<_> = bus.parts().collect();
+    assert_eq!(parts, ["bus", "tape", "pad", "kick", "kick"]);
     let bass = LayerVoice::prepare(&project, "bass").unwrap();
-    assert_eq!(bass.parts(), ["bass", "kick", "tape"]);
+    assert!(bass.parts().eq(["bass", "kick", "tape"]));
 }
 
 #[test]
@@ -200,7 +216,7 @@ fn a_duck_can_be_swept_without_a_click() {
         for (n, block) in out.chunks_mut(32).enumerate() {
             let up = f64::from(1. - ((n % 300) as f32 / 150. - 1.).abs());
             let id = &project.layers[part].id;
-            player.set_in(id, setting, (from + (to - from) * up) as f32);
+            turn(&mut player, id, setting, (from + (to - from) * up) as f32);
             player.process(block);
         }
         let got = step(&out);
@@ -219,7 +235,7 @@ fn a_part_at_no_gain_can_be_turned_up() {
     let gain = Setting::Lane(Param::Gain);
     let project = band();
     for (part, voices) in [
-        (0, &["kick", "bass"][..]),
+        (0, &["kick", "bass", "bus"][..]),
         (1, &["bus", "bass"]),
         (3, &["bus"]),
     ] {
@@ -267,4 +283,54 @@ fn a_dry_group_given_an_effect_ends_like_the_edited_score() {
                 .any(|x| x.abs() > 1e-4)
         );
     }
+}
+
+/// Muted from the start it is the score that mutes it: a kick that is muted ducks
+/// nothing, by its sound or by its notes.
+#[test]
+fn a_muted_part_is_the_score_that_mutes_it() {
+    let project = band();
+    for (part, voices) in [
+        (0, &["bass", "bus"][..]),
+        (1, &["bus", "bass"]),
+        (3, &["bus"]),
+    ] {
+        let mut muted = project.clone();
+        muted.layers[part].mute = true;
+        let id = project.layers[part].id.as_str();
+        for voice in voices {
+            let expected = layer(&muted, voice).unwrap();
+            let mut player = LayerVoice::prepare(&project, voice).unwrap();
+            let numbers = numbers(&player, id);
+            numbers.iter().for_each(|&i| player.mute_in(i, true));
+            let mut out = vec![[0.; 2]; expected.len()];
+            player.process(&mut out);
+            assert!(expected == out, "{id} muted in {voice}");
+            assert!(expected != layer(&project, voice).unwrap());
+        }
+    }
+}
+
+/// Muted and heard again while it sounds, it goes and comes over 10 ms, and is
+/// then what it would have been.
+#[test]
+fn a_part_is_muted_and_heard_again_without_a_click() {
+    let project = band();
+    let whole = layer(&project, "bass").unwrap();
+    let mut player = LayerVoice::prepare(&project, "bass").unwrap();
+    let mut out = vec![[0.; 2]; 60_000];
+    let (first, rest) = out.split_at_mut(20_000);
+    let (gone, back) = rest.split_at_mut(10_000);
+    player.process(first);
+    player.mute_in(0, true);
+    player.process(gone);
+    player.mute_in(0, false);
+    player.process(back);
+    assert!(out[20_480..30_000].iter().flatten().all(|x| *x == 0.));
+    assert!(out[30_480..] == whole[30_480..60_000]);
+    let others = [whole[..60_000].to_vec()];
+    assert!(sharper(&out, &others) < 1.3);
+    // A number that is not there is nothing to turn.
+    player.mute_in(99, true);
+    player.set_in(99, Setting::Lane(Param::Gain), 1.);
 }
