@@ -13,7 +13,7 @@
 
 use super::{Field, LayerVoice, Setting, layer};
 use crate::audio::{grid, layer_audio};
-use crate::control::{Cursor, Param};
+use crate::control::Param;
 use crate::model::Project;
 use serde_json::json;
 
@@ -1117,7 +1117,13 @@ fn brief(voice: &str, extra: serde_json::Value) -> Project {
 
 /// A part with everything in use that a hand can only turn when it is there.
 fn full(voice: &str) -> Project {
-    let mut extra = json!({"space": 0.2, "gain": 0.2});
+    // Two are much quieter than the rest.
+    let gain = if ["lead", "pad"].contains(&voice) {
+        1.
+    } else {
+        0.2
+    };
+    let mut extra = json!({"space": 0.2, "gain": gain});
     if ["round", "poly", "velvet"].contains(&voice) {
         extra["performance"] = json!({"legato": true, "lfo_restart": true});
         extra["continuous"] = json!({"color": "white", "seed": 1});
@@ -1128,8 +1134,7 @@ fn full(voice: &str) -> Project {
     for (setting, value) in [
         (lane(Param::DelaySend), 0.4),
         (lane(Param::DelayMs), 130.),
-        (lane(Param::RoomSend), 1.),
-        (lane(Param::RoomLevel), 3.),
+        (lane(Param::RoomSend), 0.4),
         (lane(Param::ChorusSend), 0.4),
         (lane(Param::EqDb), 6.),
         (lane(Param::HighPassHz), 60.),
@@ -1180,6 +1185,10 @@ fn elsewhere(setting: Setting) -> f64 {
         Setting::Lane(Param::DelayMs) => 210.,
         Setting::Lane(Param::DelaySyncBeats) => 0.25,
         Setting::Lane(Param::PassResonance) => 0.4,
+        // The rule below lands next to where these start.
+        Setting::Lane(Param::RoomDecay) => 0.4,
+        Setting::Lane(Param::DelayHz) => 800.,
+        Setting::Lane(Param::CompMix) => 0.2,
         _ if min > 0. && max / min > 20. => min * (max / min).powf(0.6),
         _ => min + (max - min) * 0.7,
     }
@@ -1202,11 +1211,6 @@ fn every_setting_of_every_voice_held_from_the_start_is_the_edited_score() {
                 let projects = [brief(voice, json!({})), full(voice), off];
                 let still = [0, 1, 2].map(|i| opening(&projects[i], None));
                 for setting in Setting::all().filter(|s| s.fits(&projects[1].layers[0])) {
-                    // The effects are the same code on every voice.
-                    let effect = matches!(setting, Setting::Lane(p) if Cursor::effect(p));
-                    if effect && !["poly", "thump"].contains(&voice) {
-                        continue;
-                    }
                     let (id, value) = (setting.id(), elsewhere(setting));
                     let mut heard = false;
                     for (i, project) in projects.iter().enumerate() {
@@ -1348,7 +1352,7 @@ fn a_shifted_line_is_the_edited_score() {
         let far = apart(&expected, &out);
         assert!(far < 3e-5, "{param:?} on {voice}: {far}");
         let heard = apart(&expected, &oracle(&project, "lead"));
-        assert!(heard > 2e-4, "{param:?} on {voice} says nothing: {heard}");
+        assert!(heard > 1e-3, "{param:?} on {voice} says nothing: {heard}");
         // Let go, it is the score again, to the bit.
         let mut part = LayerVoice::prepare(&project, "lead").unwrap();
         part.shift(param, by as f32, times);
