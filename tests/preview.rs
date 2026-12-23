@@ -286,3 +286,82 @@ fn the_catalog_example_runs_on_a_score_made_with_new() {
     assert!(out["frames"].as_u64().unwrap() > 0);
     assert!(fs::metadata(dir.join("p.wav")).unwrap().len() > 44);
 }
+
+/// A single recording is printed up to full scale, so it can be auditioned there
+/// too, in the same words. Past it, and beside another layer, it is refused.
+#[test]
+fn a_loud_single_recording_plays_as_it_prints() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let answer = |args: &[&str]| -> (bool, Value) {
+        let out = common::phyzome(d).args(args).output().unwrap();
+        let ok = out.status.success();
+        let text = if ok { &out.stdout } else { &out.stderr };
+        (ok, serde_json::from_slice(text).unwrap())
+    };
+    // 16 bits hold the most negative word, and here the wave reaches it.
+    let words = (0..48_000).map(|i| {
+        let x = (i as f64 * 440. * std::f64::consts::TAU / 48_000.).sin() * 33_000.;
+        x.clamp(-32_768., 32_000.) as i16
+    });
+    let data: Vec<u8> = words
+        .flat_map(|x| [x, x])
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wav.extend(48_000u32.to_le_bytes());
+    wav.extend(192_000u32.to_le_bytes());
+    wav.extend(b"\x04\0\x10\0data");
+    wav.extend((data.len() as u32).to_le_bytes());
+    wav.extend(data);
+    fs::write(d.join("loud.wav"), wav).unwrap();
+    let layer = |id: &str, voice: &str, notes: Value| {
+        json!({"id":id,"voice":voice,"gain":1,"pan":0,"tone":0.5,"space":0,
+            "mute":false,"notes":notes,"automation":[]})
+    };
+    let score = |layers: Value| {
+        let p = json!({"version":1,"title":"Loud","seed":0,"bpm":120,"beats":2,"layers":layers});
+        fs::write(d.join("p.json"), p.to_string()).unwrap();
+    };
+    score(json!([layer("tape", "audio", json!([]))]));
+    let (ok, asset) = answer(&["audio", "import", "p.json", "loud.wav"]);
+    assert!(ok, "{asset}");
+    let clip = json!({"source":asset["source"],"converted":asset["converted"],"start":0,"to":1});
+    let add = json!({"op":"clip","layer":"tape","change":{"action":"add","clip":clip}}).to_string();
+    let (ok, said) = answer(&["edit", "p.json", &add]);
+    assert!(ok, "{said}");
+    let (ok, said) = answer(&["render", "p.json", "print"]);
+    assert!(ok, "{said}");
+    let ask = |edits: Value| json!({"layer":"tape","start":0,"end":1,"loops":1,"edits":edits,"join_ms":0});
+    let (ok, said) = answer(&["preview", "p.json", "same.wav", &ask(json!([])).to_string()]);
+    assert!(ok, "{said}");
+    let (print, heard) = (
+        fs::read(d.join("print/mix.wav")).unwrap(),
+        fs::read(d.join("same.wav")).unwrap(),
+    );
+    assert_eq!(print[44..44 + 24_000 * 6], heard[44..]);
+    assert!(heard[44..].as_chunks::<3>().0.contains(&[0, 0, 0x80]));
+
+    let louder = ask(json!([{"frame":4800,"param":"gain","value":1.5}])).to_string();
+    let (ok, said) = answer(&["preview", "p.json", "louder.wav", &louder]);
+    assert!(
+        !ok && said["error"]
+            .as_str()
+            .unwrap()
+            .contains("exceeds safe range"),
+        "{said}"
+    );
+
+    let mut both: Value = serde_json::from_slice(&fs::read(d.join("p.json")).unwrap()).unwrap();
+    let hit = json!([{"beat":1.5,"len":0.1,"key":40,"vel":10}]);
+    both["layers"]
+        .as_array_mut()
+        .unwrap()
+        .push(layer("hit", "kick", hit));
+    fs::write(d.join("p.json"), both.to_string()).unwrap();
+    let up = ask(json!([{"frame":4800,"param":"gain","value":1.05}])).to_string();
+    let (ok, said) = answer(&["preview", "p.json", "both.wav", &up]);
+    assert!(!ok, "{said}");
+}

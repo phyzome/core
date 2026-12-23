@@ -7,7 +7,7 @@ use super::{
 use crate::{model, store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io::Write, path::Path, time::Instant};
+use std::{io::Write, ops::RangeInclusive, path::Path, time::Instant};
 
 mod capture;
 mod live;
@@ -280,6 +280,9 @@ struct Prepared<'a> {
     passes: Vec<Pass>,
     cc: Vec<f32>,
     gain: f32,
+    /// What a sample may be. A single recording is printed as it is, up to full
+    /// scale; anything else stays under the limit of the mix.
+    safe: RangeInclusive<f32>,
     backing: Vec<[i32; 2]>,
     reference: Vec<Stereo>,
     printed_low: Stereo,
@@ -364,6 +367,11 @@ impl<'a> Prepared<'a> {
                 passes,
                 cc,
                 gain: print.gain,
+                safe: if super::one_recording(project) {
+                    super::MIN_WORD as f32..=super::MAX_WORD as f32
+                } else {
+                    -LIMIT * PCM..=LIMIT * PCM
+                },
                 backing,
                 reference,
                 printed_low: [0.; 2],

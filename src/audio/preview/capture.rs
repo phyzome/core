@@ -1,4 +1,4 @@
-use super::{Knob, LIMIT, MAX_EDITS, PCM, Prepared, RAMP, RATE, Request, Stereo, live};
+use super::{Knob, MAX_EDITS, PCM, Prepared, RAMP, RATE, Request, Stereo, live};
 use serde_json::{Value, json};
 use std::{
     io::{self, Write},
@@ -209,7 +209,7 @@ impl Prepared<'_> {
             } else {
                 (x[ch] * gain * self.gain * PCM).round()
             };
-            if !focus.is_finite() || focus.abs() > LIMIT * PCM {
+            if !self.safe.contains(&focus) {
                 return Err(format!(
                     "preview focus exceeds safe range at frame {frame}; lower gain"
                 ));
@@ -218,7 +218,7 @@ impl Prepared<'_> {
                 levels.first_changed.get_or_insert(frame);
             }
             let raw = (self.backing[position][ch] + focus as i32) as f32;
-            if raw.abs() > LIMIT * PCM {
+            if !self.safe.contains(&raw) {
                 return Err(format!(
                     "preview mix exceeds safe range at frame {frame}; lower gain"
                 ));

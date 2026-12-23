@@ -305,6 +305,12 @@ fn wav<T: Copy + Into<f64>>(path: &Path, samples: &[[T; 2]]) -> io::Result<File>
 const MIN_WORD: f64 = -8_388_608.;
 const MAX_WORD: f64 = 8_388_607.;
 
+/// One audio stem is also the mix. All valid signed PCM24 words of it are
+/// preserved, including -8388608, but never positive 8388608.
+fn one_recording(project: &Project) -> bool {
+    project.layers.len() == 1 && project.layers[0].voice == "audio"
+}
+
 /// The only place samples become file words. Each must already be a whole
 /// number in the signed 24-bit range: anything else is an error, so no command
 /// can wrap a sample (keeping the low three bytes of +8,388,608 would write
@@ -540,9 +546,7 @@ fn print_words(
         project.clock().frames(project.beats),
     ));
     // Keep integer precision even if several hot stems cancel at the end.
-    // One audio stem is also the mix. Preserve *all* valid signed PCM24
-    // words, including -8388608, but never permit positive 8388608.
-    let single_audio = project.layers.len() == 1 && project.layers[0].voice == "audio";
+    let single_audio = one_recording(project);
     let mut mix = vec![[0f64; 2]; frames];
     let mut gain = 1.;
     // The first pass's stem peaks and mix peak, when they forced a trim.
