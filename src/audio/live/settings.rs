@@ -1,5 +1,5 @@
 //! What a hand can turn while a layer plays, and where a score keeps it.
-use crate::control::{ANALOG, Param, Performance};
+use crate::control::{ANALOG, Curve, Lane, Param, Performance, Point};
 use crate::model::{self, Drum, Layer, Synth};
 use crate::switches::Effect;
 
@@ -221,13 +221,51 @@ impl Setting {
         written.or(param.fixed())
     }
 
+    /// Writes it into a score's layer, as an edit does: into its field, or as a
+    /// lane with one point if it has none. For what plays in no
+    /// [`super::LayerVoice`] and is rendered again. As with
+    /// [`super::LayerVoice::set`] the value is kept within the limits, and what
+    /// the voice does not have or the score moves is left alone. A new lane
+    /// allocates, so this is not for the audio callback.
+    pub fn write(self, layer: &mut Layer, value: f64) {
+        if value.is_nan() || !self.fits(layer) || self.is_moved(layer) {
+            return;
+        }
+        let (min, max) = self.limits();
+        let value = value.clamp(min, max);
+        let L(param) = self else {
+            return self.put(layer, value);
+        };
+        if self.field(layer).is_some() {
+            return self.put(layer, value);
+        }
+        // A score has one writer for it: this lane takes it over from another, and
+        // from a gesture that stays put.
+        layer.lanes.retain(|l| l.param != param);
+        layer.gestures.retain_mut(|g| {
+            let links = g.links.len();
+            g.links.retain(|l| l.param != param);
+            g.links.len() == links || !g.links.is_empty()
+        });
+        layer.lanes.push(Lane {
+            param,
+            points: vec![Point {
+                beat: 0.,
+                value,
+                curve: Curve::default(),
+                c1: None,
+                c2: None,
+            }],
+        });
+    }
+
     /// Whether another name for the same thing is what is heard: a cycle in beats
     /// wins over the time or rate beside it, and a line of `fm_index` over the
     /// field. With no line the field is the one that has the number.
     fn gives_way(self, layer: &Layer) -> bool {
         let beats = |param| {
             let mut points = layer.lanes.iter().filter(|l| l.param == param).peekable();
-            let all = |l: &crate::control::Lane| l.points.iter().all(|p| p.value > 0.);
+            let all = |l: &Lane| l.points.iter().all(|p| p.value > 0.);
             let links = layer.gestures.iter().flat_map(|g| &g.links);
             points.peek().is_some() && points.all(all)
                 || links

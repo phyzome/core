@@ -302,25 +302,34 @@ impl LayerVoice {
     /// than once has several numbers: turn them all. The numbers stay the same
     /// for the life of the voice and of its copies. Allocates nothing.
     pub fn parts(&self) -> impl Iterator<Item = &str> {
-        (0..).map_while(|index| self.part(&mut { index }))
+        (0..).map_while(|index| Some(self.part(&mut { index }, true)?.0))
     }
 
-    fn part(&self, left: &mut usize) -> Option<&str> {
+    /// Whether the part with this number is heard in this voice. If not, it is
+    /// only what ducks another, or inside of that. A layer can be in one voice as
+    /// both: to silence it and leave the ducking as it is, mute the heard one.
+    /// Of a number there is not, `false`. Allocates nothing.
+    pub fn is_heard(&self, part: usize) -> bool {
+        self.part(&mut { part }, true)
+            .is_some_and(|(_, heard)| heard)
+    }
+
+    fn part(&self, left: &mut usize, heard: bool) -> Option<(&str, bool)> {
         if *left == 0 {
-            return Some(&self.layer.id);
+            return Some((&self.layer.id, heard));
         }
         *left -= 1;
         if let Source::Group(layers) = &self.source
-            && let Some(id) = layers.iter().find_map(|v| v.part(left))
+            && let Some(part) = layers.iter().find_map(|v| v.part(left, heard))
         {
-            return Some(id);
+            return Some(part);
         }
         match &self.ducking {
-            Some(Ducking::Gated(_, keys)) => keys.iter().find_map(|v| v.part(left)),
+            Some(Ducking::Gated(_, keys)) => keys.iter().find_map(|v| v.part(left, false)),
             Some(Ducking::Timed(.., keys)) => {
                 let key = keys.get(*left);
                 *left = left.saturating_sub(keys.len());
-                key.map(|key| key.id.as_str())
+                key.map(|key| (key.id.as_str(), false))
             }
             None => None,
         }

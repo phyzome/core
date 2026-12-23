@@ -334,3 +334,49 @@ fn a_part_is_muted_and_heard_again_without_a_click() {
     player.mute_in(99, true);
     player.set_in(99, Setting::Lane(Param::Gain), 1.);
 }
+
+/// In a group the kick is there as itself and as what ducks: with only the heard
+/// one muted, the rest of the group goes on being ducked.
+#[test]
+fn a_part_that_is_heard_can_be_told_from_a_trigger() {
+    let mut project = band();
+    let kick = project.layers.iter_mut().find(|l| l.id == "kick").unwrap();
+    kick.group = Some("bus".into());
+    // It ducks the pad inside and nothing else.
+    let bus = project.layers.iter_mut().find(|l| l.id == "bus").unwrap();
+    bus.duck = None;
+    project.validate().unwrap();
+    let whole = LayerVoice::prepare(&project, "bus").unwrap();
+    let kicks = numbers(&whole, "kick");
+    let heard: Vec<_> = kicks.iter().filter(|&&i| whole.is_heard(i)).collect();
+    assert_eq!((kicks.len(), heard.len()), (2, 1));
+    assert!(whole.is_heard(0) && !whole.is_heard(99));
+    assert!(numbers(&whole, "pad").iter().all(|&i| whole.is_heard(i)));
+
+    let played = |mute: &[usize]| {
+        let mut voice = whole.clone();
+        mute.iter().for_each(|&i| voice.mute_in(i, true));
+        let mut out = vec![[0.; 2]; 48_000];
+        voice.process(&mut out);
+        out
+    };
+    // With both muted it is the score that mutes it, and nothing is ducked.
+    let sound = |x: &Project| layer(x, "bus").unwrap()[..48_000].to_vec();
+    let mut gone = project.clone();
+    gone.layers
+        .iter_mut()
+        .find(|l| l.id == "kick")
+        .unwrap()
+        .mute = true;
+    let (silent, still_ducked) = (sound(&gone), played(&[*heard[0]]));
+    assert!(silent == played(&kicks));
+    assert!(apart(&silent, &still_ducked) > 1e-3);
+    let mut free = project.clone();
+    free.layers.iter_mut().find(|l| l.id == "pad").unwrap().duck = None;
+    free.layers
+        .iter_mut()
+        .find(|l| l.id == "kick")
+        .unwrap()
+        .mute = true;
+    assert!(sound(&free) == silent);
+}

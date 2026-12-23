@@ -1385,3 +1385,54 @@ fn one_of_two_names_is_read() {
         assert_eq!([beats, other].map(|s| read(&synced, s)), [Some(0.5), None]);
     }
 }
+
+/// Written into a layer it is what an edit makes of the file.
+#[test]
+fn a_setting_written_into_a_layer_is_the_edited_score() {
+    let text = |p: &Project| serde_json::to_value(p).unwrap();
+    for voice in VOICES {
+        for project in [brief(voice, json!({})), full(voice)] {
+            for setting in Setting::all().filter(|s| s.fits(&project.layers[0])) {
+                let value = elsewhere(setting);
+                let mut written = project.clone();
+                setting.write(&mut written.layers[0], value);
+                written.validate().unwrap();
+                let edited = with(&project, setting, value);
+                assert_eq!(text(&written), text(&edited), "{setting:?} on {voice}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_written_into_a_layer_is_left_alone() {
+    let send = Setting::Lane(Param::DelaySend);
+    let point = |beat: f64, value: f64| json!({"beat": beat, "value": value});
+    let moved = json!([{"param": "delay_send", "points": [point(0., 0.1), point(2., 0.5)]}]);
+    let moved = brief("poly", json!({"lanes": moved}));
+    for (project, setting, value) in [
+        (&moved, send, 0.9),
+        (&moved, Setting::Lane(Param::CutoffHz), f64::NAN),
+        (&moved, Setting::Lane(Param::Strike), 0.5),
+        (&moved, Setting::Field(Field::DuckDropDb), 6.),
+    ] {
+        let mut written = project.clone();
+        setting.write(&mut written.layers[0], value);
+        let [a, b] = [&written, project].map(|p| serde_json::to_value(p).unwrap());
+        assert_eq!(a, b, "{setting:?}");
+    }
+    // From a gesture that stays put a lane takes it over, and no more than that.
+    let link = |param: &str| json!({"param": param, "from": 0, "to": 1});
+    for (links, left) in [
+        (json!([link("delay_send")]), 0),
+        (json!([link("delay_send"), link("room_send")]), 1),
+    ] {
+        let gesture = json!([{"id": "hand", "points": [point(0., 0.5)], "links": links}]);
+        let mut held = brief("poly", json!({"gestures": gesture}));
+        assert_eq!(send.read(&held.layers[0]), Some(0.5));
+        send.write(&mut held.layers[0], 7.);
+        held.validate().unwrap();
+        assert_eq!(send.read(&held.layers[0]), Some(send.limits().1));
+        assert_eq!(held.layers[0].gestures.len(), left);
+    }
+}
