@@ -2,6 +2,21 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.7.6
+
+23 December 2026. For players built on the library: every number of a sound can be turned while it plays. The command line does not change, and existing scores render identically.
+
+### New
+
+- **Turning what plays.** `audio::live`, the experimental module that plays one layer block by block, takes every setting that is a number while notes sound: echo, room, chorus, EQ, filters, compressor, the drums, envelopes, wobbles, FM, glide and ducks. `shift` moves a control along with the line the score has for it.
+- **Groups, ducked layers and recordings play in blocks too.** A part can be turned or muted wherever it plays: by itself, in a group, or as what ducks another.
+- `Setting::write` puts a setting into a score's layer, for what has to be rendered again.
+
+### Good to know
+
+- The module stays experimental and may change in any release. Its `Setting` has other names than in 0.7.5, so a player built on that needs changes.
+- A recording with voice processing is still rendered in one piece. So are choices such as a wave or a filter kind, and an echo, room or chorus that the layer does not have yet: those are edits.
+
 ## 0.7.5
 
 22 December 2026. Faster prints, and effects you can switch off. Existing scores render identically.

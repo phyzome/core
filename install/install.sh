@@ -2,7 +2,7 @@
 # Install PHYZOME, a headless music instrument for agents.
 #
 #   curl -fsSL <address>/install | sh                  the latest version
-#   curl -fsSL <address>/install | sh -s -- 0.7.5     that version, if served
+#   curl -fsSL <address>/install | sh -s -- 0.7.6     that version, if served
 #
 # Running it again upgrades; the same version again changes nothing.
 #
