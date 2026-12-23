@@ -30,6 +30,9 @@ fn ramp(p: f32, step: f32) -> f32 {
     }
 }
 
+/// How far an oscillator wanders at most, as a share of its pitch.
+const DRIFT: f32 = 0.00135;
+
 #[derive(Clone)]
 struct Osc {
     phase: f32,
@@ -45,7 +48,7 @@ impl Osc {
             phase: random.next().abs(),
             rate: 1.57 + 0.95 * random.next(),
             offset: PI * random.next(),
-            drift: 0.00135 * drift,
+            drift: DRIFT * drift,
             last_edge: None,
         }
     }
@@ -441,6 +444,14 @@ impl Voice {
             phase: 0.,
             cutoff_hz: 0.,
         }
+    }
+
+    /// What a note took from the performance when it was struck.
+    fn follow(&mut self, was: &Performance, p: &Performance) {
+        for osc in self.bank.iter_mut().chain(&mut self.pair) {
+            osc.drift = DRIFT * p.drift as f32;
+        }
+        self.gear.follow(was, p);
     }
 
     fn join(&mut self, i: usize, note: &Note, glide: usize) {

@@ -1,5 +1,5 @@
 use super::{Layer, RATE, Stereo};
-use crate::control::{Cursor, Param::*};
+use crate::control::{Cursor, Param, Param::*};
 
 mod inserts;
 mod returns;
@@ -119,6 +119,10 @@ fn image(input: Stereo, width: f32, coefficient: f32, low: &mut f32) -> Stereo {
     [mid + width * side, mid - width * side]
 }
 
+fn mono_below(hz: f64) -> f32 {
+    1. - (-std::f32::consts::TAU * hz as f32 / RATE as f32).exp()
+}
+
 #[derive(Clone, Default, serde::Serialize)]
 pub(super) struct Meters {
     pub(super) last_2s_peak: f32,
@@ -218,8 +222,7 @@ impl Finish {
             static_pan: pan_gains(layer.pan),
             dc: [0.; 2],
             low: 0.,
-            coefficient: 1.
-                - (-std::f32::consts::TAU * layer.bass_mono_hz as f32 / RATE as f32).exp(),
+            coefficient: mono_below(layer.bass_mono_hz),
             meters: Meters::default(),
         }
     }
@@ -239,6 +242,30 @@ impl Finish {
                 ..s
             });
         }
+    }
+
+    /// Puts in what a control needs that a hand has just taken, if the layer went
+    /// without. Echo, room and chorus need lines, so those must be there already.
+    /// Allocates nothing.
+    pub(super) fn wake(&mut self, param: Param, sounding: bool) {
+        match param {
+            HighPassHz | LowPassHz if self.pass.is_none() => {
+                self.pass = Some(if sounding {
+                    inserts::Pass::late()
+                } else {
+                    inserts::Pass::default()
+                });
+            }
+            EqDb => _ = self.eq.get_or_insert_default(),
+            VowelMix => _ = self.vowel.get_or_insert_default(),
+            CompMix => _ = self.comp.get_or_insert_default(),
+            Crush => _ = self.crush.get_or_insert_default(),
+            _ => (),
+        }
+    }
+
+    pub(super) fn set_bass_mono(&mut self, hz: f64) {
+        self.coefficient = mono_below(hz);
     }
 
     pub(super) fn tick(&mut self, frame: &mut Stereo, i: usize, layer: &Layer, controls: &Cursor) {

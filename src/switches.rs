@@ -24,6 +24,14 @@ macro_rules! effects {
                 }
             }
 
+            /// The one a lane of this param belongs to.
+            pub(crate) fn of(param: Param) -> Option<Self> {
+                match param {
+                    $($(Param::$param => Some(Self::$key),)*)+
+                    _ => None,
+                }
+            }
+
             fn params(self) -> &'static [Param] {
                 match self {
                     $(Self::$key => &[$(Param::$param),*],)+

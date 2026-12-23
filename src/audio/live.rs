@@ -38,7 +38,10 @@ use super::{Stems, Stereo, grid, layer_seed};
 use crate::control::{Cursor, Param};
 use crate::model::{Layer, Project};
 use crate::switches::Effect;
+pub use settings::{Field, Setting};
 use std::path::Path;
+
+mod settings;
 
 /// One layer's whole audio, computed in one piece by the offline renderer's own
 /// code: after its effects and its ducking, before the common trim and before
@@ -95,83 +98,6 @@ pub fn starting_layer(voice: &str) -> Option<Layer> {
 pub fn load_recordings(project: &mut Project, score: &Path) -> Result<(), String> {
     project.validate()?;
     crate::media::resolve(score, project)
-}
-
-/// A setting [`LayerVoice::set`] can change while the layer plays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Setting {
-    Tone,
-    DetuneCents,
-    Drive,
-    LfoDepth,
-    LfoHz,
-    AttackMs,
-    ReleaseMs,
-    Space,
-    /// Takes the place of the cutoff the voice chooses for itself.
-    CutoffHz,
-    Resonance,
-    /// A score keeps it as a `pitch_semitones` lane with one point.
-    PitchSemitones,
-}
-
-impl Setting {
-    pub const ALL: [Setting; 11] = [
-        Setting::Tone,
-        Setting::DetuneCents,
-        Setting::Drive,
-        Setting::LfoDepth,
-        Setting::LfoHz,
-        Setting::AttackMs,
-        Setting::ReleaseMs,
-        Setting::Space,
-        Setting::CutoffHz,
-        Setting::Resonance,
-        Setting::PitchSemitones,
-    ];
-
-    /// The effect it belongs to, which a score can switch off.
-    fn effect(self) -> Option<Effect> {
-        match self {
-            Setting::Drive => Some(Effect::Drive),
-            Setting::LfoDepth | Setting::LfoHz => Some(Effect::Lfo),
-            Setting::Space => Some(Effect::Space),
-            Setting::CutoffHz | Setting::Resonance => Some(Effect::Filter),
-            _ => None,
-        }
-    }
-
-    /// Its name in a score and in an edit.
-    pub fn id(self) -> &'static str {
-        match self {
-            Setting::Tone => "tone",
-            Setting::DetuneCents => "detune_cents",
-            Setting::Drive => "drive",
-            Setting::LfoDepth => "lfo_depth",
-            Setting::LfoHz => "lfo_hz",
-            Setting::AttackMs => "attack_ms",
-            Setting::ReleaseMs => "release_ms",
-            Setting::Space => "space",
-            Setting::CutoffHz => "cutoff_hz",
-            Setting::Resonance => "resonance",
-            Setting::PitchSemitones => "pitch_semitones",
-        }
-    }
-
-    /// The control a lane would write; the others are fixed for a whole score.
-    fn param(self) -> Option<Param> {
-        match self {
-            Setting::Tone => Some(Param::Tone),
-            Setting::DetuneCents => Some(Param::DetuneCents),
-            Setting::Drive => Some(Param::Drive),
-            Setting::LfoDepth => Some(Param::LfoDepth),
-            Setting::LfoHz => Some(Param::LfoHz),
-            Setting::CutoffHz => Some(Param::CutoffHz),
-            Setting::Resonance => Some(Param::Resonance),
-            Setting::PitchSemitones => Some(Param::PitchSemitones),
-            Setting::AttackMs | Setting::ReleaseMs | Setting::Space => None,
-        }
-    }
 }
 
 /// Where the filter of the newest sounding note stands.
@@ -361,9 +287,11 @@ impl LayerVoice {
     }
 
     /// Changes a setting from the next frame on, notes already sounding
-    /// included. A control the score itself moves is left alone, and so is one
-    /// of an effect that the score has switched off, and one the voice does not
-    /// have: the drums and the classic voices have only the tone and the space.
+    /// included; a drum takes its own from the next hit on, as it does from a
+    /// lane. A control the score itself moves is left alone (see
+    /// [`Self::shift`]), and so is one of an effect that the score has switched
+    /// off, and one the voice does not have. Echo, room and chorus can be turned
+    /// when the score has them, not put in.
     /// The caller eases: a large step in one call can be heard as a click.
     ///
     /// What is heard after a change is not, sample for sample, the edited score:
@@ -372,48 +300,52 @@ impl LayerVoice {
     /// Values outside the score's own range are brought into it; one that is not
     /// a number, or is infinite, is ignored. Allocates nothing and cannot block.
     pub fn set(&mut self, setting: Setting, value: f32) {
-        let off = |effect| self.off.contains(&effect);
-        if !value.is_finite() || setting.effect().is_some_and(off) {
+        let layer = &mut self.layer;
+        let off = setting.effect().is_some_and(|e| self.off.contains(&e));
+        if !value.is_finite() || off || !setting.fits(layer) || setting.is_moved(layer) {
             return;
         }
-        let Notes::Held(scheduler) = &mut self.notes else {
-            // The other voices have only these two, which no lane can move.
-            match setting {
-                Setting::Tone => self.layer.tone = f64::from(value.clamp(0., 1.)),
-                Setting::Space => self.raise_space(value),
-                _ => {}
-            }
-            return;
-        };
-        if let Some(param) = setting.param() {
-            // The pitch has no field: a lane that stays put is its setting.
-            let fixed = |points: usize| param == Param::PitchSemitones && points == 1;
-            let written = |p: Param, points: usize| p == param && !fixed(points);
-            let gestures = &self.layer.gestures;
-            if self
-                .layer
-                .lanes
-                .iter()
-                .any(|l| written(l.param, l.points.len()))
-                || gestures
-                    .iter()
-                    .any(|g| g.links.iter().any(|l| written(l.param, g.points.len())))
-            {
-                return;
-            }
-            if param == Param::LfoDepth && value > 0. {
-                scheduler.wake_lfo();
-            }
-            let spec = param.spec();
-            self.cursor
-                .hold(param, value.clamp(spec.min as f32, spec.max as f32));
-            return;
-        }
-        let (attack, release) = scheduler.shaped();
+        let (min, max) = setting.limits();
+        let value = value.clamp(min as f32, max as f32);
+        let held = matches!(self.notes, Notes::Held(_));
         match setting {
-            Setting::AttackMs => scheduler.shape(value.clamp(1., 2500.), release),
-            Setting::ReleaseMs => scheduler.shape(attack, value.clamp(10., 3000.)),
-            _ => self.raise_space(value),
+            Setting::Field(Field::Space) => self.raise_space(value),
+            Setting::Field(Field::BassMonoHz) => self.finish.set_bass_mono(value.into()),
+            Setting::Lane(param) if Cursor::effect(param) => {
+                self.finish_cursor.hold(param, value);
+                self.finish.wake(param, self.at > 0);
+            }
+            // What a synth reads in every frame, or takes from a lane alone.
+            Setting::Lane(param)
+                if held && !matches!(param, Param::PulseWidth | Param::Thickness | Param::Pwm) =>
+            {
+                if let Notes::Held(s) = &mut self.notes
+                    && param == Param::LfoDepth
+                    && value > 0.
+                {
+                    s.wake_lfo();
+                }
+                self.cursor.hold(param, value);
+            }
+            _ => {
+                setting.put(layer, value.into());
+                match &mut self.notes {
+                    Notes::Held(s) => s.follow(layer, self.at),
+                    Notes::Struck(s) => s.follow(layer),
+                }
+            }
+        }
+    }
+
+    /// Shifts a control that the score moves, from the next frame on: adds `by`
+    /// to what the score says, or with `times` multiplies it. It stays within the
+    /// control's limits, and 0, or 1 with `times`, is the score again. Does
+    /// nothing to a control that stays put: that one is [`Self::set`]. The caller
+    /// eases here too. Allocates nothing and cannot block.
+    pub fn shift(&mut self, param: Param, by: f32, times: bool) {
+        if by.is_finite() {
+            self.cursor.shift(param, by, times);
+            self.finish_cursor.shift(param, by, times);
         }
     }
 

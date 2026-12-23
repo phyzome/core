@@ -23,6 +23,8 @@ struct Track {
     logarithmic: bool,
     smooth: Option<Window>,
     noise: Option<(usize, usize)>, // filter index and active samples in its window
+    /// What a hand adds to it, or multiplies it by when that is said.
+    shift: Option<(f32, bool)>,
 }
 
 #[derive(Clone)]
@@ -122,6 +124,7 @@ pub(crate) fn follow(layer: &Layer, param: Param) -> Option<impl FnMut(f64) -> f
         logarithmic,
         smooth: None,
         noise: None,
+        shift: None,
     };
     Some(move |beat| track.sample(beat))
 }
@@ -160,6 +163,7 @@ impl Cursor {
                     points,
                     next: 0,
                     logarithmic,
+                    shift: None,
                     noise: match param {
                         Param::NoiseLowpassHz => Some(0),
                         Param::NoiseHighpassHz => Some(1),
@@ -264,6 +268,15 @@ impl Cursor {
         self.values[param as usize] = Some(value);
     }
 
+    /// Shifts what the score writes for a control it moves, from the next frame
+    /// on, within the control's limits. Allocates nothing.
+    pub(crate) fn shift(&mut self, param: Param, by: f32, times: bool) {
+        let rest = if times { 1. } else { 0. };
+        for track in self.tracks.iter_mut().filter(|t| t.param == param) {
+            track.shift = (by != rest).then_some((by, times));
+        }
+    }
+
     pub fn advance(&mut self) {
         for track in &mut self.tracks {
             let mut value = track.sample(self.frame as f64);
@@ -284,7 +297,13 @@ impl Cursor {
                     };
                 }
             }
-            self.values[track.param as usize] = Some(value as f32);
+            let mut value = value as f32;
+            if let Some((by, times)) = track.shift {
+                let spec = track.param.spec();
+                value = if times { value * by } else { value + by };
+                value = value.clamp(spec.min as f32, spec.max as f32);
+            }
+            self.values[track.param as usize] = Some(value);
         }
         self.frame += 1;
     }

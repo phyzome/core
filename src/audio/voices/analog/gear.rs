@@ -7,6 +7,8 @@ pub(super) struct Clock {
     // Integrate in Hz-frames, not rounded cycles/sample. Both rotors
     // return to their starting angles after denominator master turns.
     ticks: f64,
+    /// Turns by which the slave is ahead since a hand changed its ratio.
+    ahead: f64,
 }
 
 impl Clock {
@@ -14,7 +16,15 @@ impl Clock {
         let period = RATE as f64 * f64::from(p.gear_den);
         let master = self.ticks / RATE as f64;
         let slave = self.ticks * f64::from(p.gear_num) / period + p.gear_phase;
-        (master, slave)
+        (master, slave + self.ahead)
+    }
+
+    /// Another ratio from here on: the slave turns on from where it is.
+    pub(super) fn follow(&mut self, was: &Performance, p: &Performance) {
+        if (was.gear_num, was.gear_den) != (p.gear_num, p.gear_den) {
+            let slave = |p| self.phases(p).1 - p.gear_phase;
+            self.ahead = (self.ahead + slave(was) - slave(p)).fract();
+        }
     }
 
     pub(super) fn tick(&mut self, hz: f32, p: &Performance) -> f32 {

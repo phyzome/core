@@ -59,6 +59,11 @@ impl Strikes {
         }
     }
 
+    /// Takes the drum the layer has now, for the hits to come.
+    pub(in crate::audio) fn follow(&mut self, layer: &Layer) {
+        self.drum = self.drum.map(|_| kit::patch(layer));
+    }
+
     pub(in crate::audio) fn reserve(&mut self, notes: usize) {
         self.active.reserve(notes.saturating_sub(self.active.len()));
     }
