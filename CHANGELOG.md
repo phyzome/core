@@ -11,6 +11,7 @@ Repairs. Some scores sound a little different, on purpose; which ones, and why, 
 - **Recordings played faster than they were made** (a clip with `speed` above 1 and no pitch, stretch or curve). What the speed pushes above 24 kHz is now taken out. Before, it came back as wrong, metallic tones lower down. Normal and slower speeds are unchanged, but the shared level of such a song can move by a hundredth of a decibel.
 - **Recordings with echo, room or lanes, at the very end of the print.** The last quarter of a second fades to zero, as every instrument already did. Before, a room that still rang was cut off, which could click. Recordings without effects are unchanged.
 - **Chorus, late in a long song** (`chorus_send`, and `poly` with `space`). Its movement had stood still on a third of all samples after 4:16 and on half of them after 5:50, which roughened bright sounds. It moves evenly now. Early in a song the difference is far below hearing.
+- **Long notes on `round`, `poly` and `velvet`.** Their oscillators ran a little off pitch, by up to a quarter of a turn in six minutes, so that a gear locked to the note slowly faded against it. They hold now. A short note changes only in the last bits; the longer it is held, the more its waves shift in time.
 
 ## 0.7.6
 

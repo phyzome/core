@@ -81,7 +81,7 @@ fn movements() -> [(&'static str, Width); 4] {
 
 fn render(hz: f64, width: impl Fn(f64) -> f64) -> (f64, Vec<f32>) {
     let mut osc = Osc::new(&mut Noise(123), 0.);
-    let start = f64::from(osc.phase);
+    let start = osc.phase;
     let audio = (0..SPAN)
         .map(|n| {
             let width = width(n as f64) as f32;

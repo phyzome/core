@@ -39,7 +39,7 @@ impl Osc {
     ) -> f32 {
         let drift = (t * self.rate + self.offset).sin();
         let step = pitch * DT * (1. + self.drift * drift);
-        self.phase = (self.phase + step).fract();
+        let phase = self.turn(pitch, drift);
         // Neither sway nor PWM may carry the edge past either end, where the
         // pulse would fall silent and come back inverted.
         let shift = (width + depth * drift).clamp(0.05, 0.95);
@@ -48,20 +48,20 @@ impl Osc {
         let mut other = || {
             let last = self.last_edge.replace((shift, depth));
             let speed = last.map_or(step, |(last, _)| (step + (shift - last)).abs());
-            ramp((self.phase + shift).fract(), speed)
+            ramp((phase + shift).fract(), speed)
         };
         let x = match shape {
-            OscWave::Sine => return SINE_LEVEL * (self.phase * TAU).sin(),
-            OscWave::Triangle => triangle(self.phase, step),
-            OscWave::Pulse => PULSE_LEVEL * (ramp(self.phase, step) - other()),
-            OscWave::Default if pulse != 0. => ramp(self.phase, step) - pulse * other(),
-            OscWave::Default | OscWave::Saw => ramp(self.phase, step),
+            OscWave::Sine => return SINE_LEVEL * (phase * TAU).sin(),
+            OscWave::Triangle => triangle(phase, step),
+            OscWave::Pulse => PULSE_LEVEL * (ramp(phase, step) - other()),
+            OscWave::Default if pulse != 0. => ramp(phase, step) - pulse * other(),
+            OscWave::Default | OscWave::Saw => ramp(phase, step),
         };
         if pitch <= 3800. {
             return x;
         }
         // Where the harmonics would fold, only the shape's fundamental is left.
-        let angle = self.phase * TAU;
+        let angle = phase * TAU;
         let fundamental = match shape {
             OscWave::Pulse => PULSE_LEVEL * -2. / PI * (angle.sin() - (angle + shift * TAU).sin()),
             OscWave::Triangle => -8. / (PI * PI) * angle.cos(),
