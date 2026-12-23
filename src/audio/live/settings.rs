@@ -81,6 +81,10 @@ fields! {
     VelFmIndex: "performance.vel_fm_index", None;
     VelModAmount: "performance.vel_mod_amount", Some(Effect::FreeEnv);
     LfoStart: "performance.lfo_start", Some(Effect::Lfo);
+    DuckDropDb: "duck.drop_db", Some(Effect::Duck);
+    DuckAttackMs: "duck.attack_ms", Some(Effect::Duck);
+    DuckReleaseMs: "duck.release_ms", Some(Effect::Duck);
+    DuckLengthMs: "duck.length_ms", Some(Effect::Duck);
 }
 
 fn synth(layer: &Layer) -> Option<Synth> {
@@ -107,6 +111,10 @@ macro_rules! places {
                     .then(|| layer.performance.unwrap_or_default().$ef),)+
                 $($g => ANALOG.contains(&layer.voice.as_str())
                     .then(|| layer.performance.unwrap_or_default().$gf.into()),)+
+                F(Field::DuckDropDb) => layer.duck.as_ref().map(|d| d.drop_db),
+                F(Field::DuckAttackMs) => layer.duck.as_ref().map(|d| d.attack_ms),
+                F(Field::DuckReleaseMs) => layer.duck.as_ref().map(|d| d.release_ms),
+                F(Field::DuckLengthMs) => layer.duck.as_ref().and_then(|d| d.length_ms),
                 L(_) => return None,
             })
         }
@@ -116,6 +124,15 @@ macro_rules! places {
         pub(super) fn put(self, layer: &mut Layer, value: f64) {
             let (own, struck) = (synth(layer), drum(layer));
             let analog = ANALOG.contains(&layer.voice.as_str());
+            if let (F(field), Some(d)) = (self, &mut layer.duck) {
+                match field {
+                    Field::DuckDropDb => d.drop_db = value,
+                    Field::DuckAttackMs => d.attack_ms = value,
+                    Field::DuckReleaseMs => d.release_ms = value,
+                    Field::DuckLengthMs => d.length_ms = d.length_ms.and(Some(value)),
+                    _ => {}
+                }
+            }
             match self {
                 $($a => layer.$af = value,)+
                 $($b => layer.synth = own.map(|s| Synth { $bf: value, ..s }),)+
@@ -154,7 +171,7 @@ impl Setting {
     }
 
     /// Its name in a score and in an edit; one of the performance has
-    /// `performance.` before it.
+    /// `performance.` before it, one of the duck `duck.`.
     pub fn id(self) -> &'static str {
         match self {
             L(p) => p.id(),
@@ -209,6 +226,7 @@ impl Setting {
             // Only joined notes glide.
             F(Field::GlideMs) => layer.performance.is_some_and(|p| p.legato),
             F(Field::LfoStart) => layer.performance.is_some_and(|p| p.lfo_restart),
+            // What an edit has to put in first is not there: a duck, its length.
             F(_) => self.field(layer).flatten().is_some(),
         }
     }
@@ -236,8 +254,16 @@ impl Setting {
             F(Field::BassMonoHz) => (0., model::BASS_MONO_HZ[1]),
             F(f) => {
                 let id = f.id();
-                let tables = [model::LAYER_LIMITS, model::SYNTH_LIMITS, model::DRUM_LIMITS];
-                let known = tables.into_iter().flatten().find(|(name, ..)| *name == id);
+                let voice = [model::LAYER_LIMITS, model::SYNTH_LIMITS, model::DRUM_LIMITS];
+                let (tables, id): (&[_], _) = match id.strip_prefix("duck.") {
+                    Some(id) => (&[model::DUCK_LIMITS], id),
+                    None => (&voice, id),
+                };
+                let known = tables
+                    .iter()
+                    .copied()
+                    .flatten()
+                    .find(|(name, ..)| *name == id);
                 known.map_or_else(
                     || Performance::limit(&id["performance.".len()..]),
                     |&(_, min, max)| (min, max),

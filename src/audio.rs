@@ -5,7 +5,7 @@
 //! those that `ahead` makes meanwhile, which have a limit of their own.
 use crate::{
     control::{Cursor, Param},
-    model::{Layer, Project},
+    model::{Duck, Layer, Project},
 };
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -105,39 +105,7 @@ fn layer_audio(
     let curve = automation(layer, frames, beat);
     let seed = layer_seed(layer, seed);
     if layer.voice == "audio" {
-        for clip in &layer.clips {
-            let (start, a, b, len) = clip.bounds(beat);
-            let input = &clip.samples[a..b];
-            let transformed = clip.transformed().then(|| clip.transform(input, len));
-            let sample = |i: usize| input[if clip.reverse { input.len() - 1 - i } else { i }];
-            let fade = |n: usize, seconds: f64| {
-                if seconds == 0. {
-                    1.
-                } else {
-                    (n as f64 / (seconds * RATE as f64)).min(1.)
-                }
-            };
-            for (n, frame) in audio[start..start + len].iter_mut().enumerate() {
-                let gain =
-                    (clip.gain * fade(n, clip.fade_in) * fade(len - 1 - n, clip.fade_out)) as f32;
-                if let Some(out) = &transformed {
-                    // Signal path: the indexed loop is kept as written so the arithmetic is unchanged.
-                    #[allow(clippy::needless_range_loop)]
-                    for ch in 0..2 {
-                        frame[ch] += gain * out[n][ch];
-                    }
-                    continue;
-                }
-                let offset = clip.tape_offset.unwrap_or(0);
-                let pos = (offset + n) as f64 * clip.speed - (offset as f64 * clip.speed).floor();
-                let j = (pos as usize).min(input.len() - 1);
-                let x = sample(j);
-                let y = sample((j + 1).min(input.len() - 1));
-                for ch in 0..2 {
-                    frame[ch] += gain * (x[ch] + (y[ch] - x[ch]) * pos.fract() as f32);
-                }
-            }
-        }
+        recordings(&mut audio, layer, beat);
         tilt(&mut audio, layer, curve);
     // `perform` also serves layers that do not need the scheduler. Asking both
     // keeps a new reason to schedule from being lost on the plain path.
@@ -181,15 +149,56 @@ fn layer_audio(
     (audio, meters)
 }
 
+/// The clips of a layer, added up, before its tone and its effects.
+fn recordings(audio: &mut [Stereo], layer: &Layer, beat: f64) {
+    for clip in &layer.clips {
+        let (start, a, b, len) = clip.bounds(beat);
+        let input = &clip.samples[a..b];
+        let transformed = clip.transformed().then(|| clip.transform(input, len));
+        let sample = |i: usize| input[if clip.reverse { input.len() - 1 - i } else { i }];
+        let fade = |n: usize, seconds: f64| {
+            if seconds == 0. {
+                1.
+            } else {
+                (n as f64 / (seconds * RATE as f64)).min(1.)
+            }
+        };
+        for (n, frame) in audio[start..start + len].iter_mut().enumerate() {
+            let gain =
+                (clip.gain * fade(n, clip.fade_in) * fade(len - 1 - n, clip.fade_out)) as f32;
+            if let Some(out) = &transformed {
+                // Signal path: the indexed loop is kept as written so the arithmetic is unchanged.
+                #[allow(clippy::needless_range_loop)]
+                for ch in 0..2 {
+                    frame[ch] += gain * out[n][ch];
+                }
+                continue;
+            }
+            let offset = clip.tape_offset.unwrap_or(0);
+            let pos = (offset + n) as f64 * clip.speed - (offset as f64 * clip.speed).floor();
+            let j = (pos as usize).min(input.len() - 1);
+            let x = sample(j);
+            let y = sample((j + 1).min(input.len() - 1));
+            for ch in 0..2 {
+                frame[ch] += gain * (x[ch] + (y[ch] - x[ch]) * pos.fract() as f32);
+            }
+        }
+    }
+}
+
 /// The `tone` of recordings and groups: 0.5 leaves every sample as it is.
 fn tilt(audio: &mut [Stereo], layer: &Layer, curve: Vec<f32>) {
     let mut low = [0.; 2];
     for (frame, value) in audio.iter_mut().zip(curve) {
-        let tone = (layer.tone as f32 + value - 0.5).clamp(0., 1.) * 2. - 1.;
-        for ch in 0..2 {
-            low[ch] += 0.12 * (frame[ch] - low[ch]);
-            frame[ch] += tone * (frame[ch] - low[ch]);
-        }
+        tilt_frame(frame, layer, value, &mut low);
+    }
+}
+
+fn tilt_frame(frame: &mut Stereo, layer: &Layer, value: f32, low: &mut Stereo) {
+    let tone = (layer.tone as f32 + value - 0.5).clamp(0., 1.) * 2. - 1.;
+    for ch in 0..2 {
+        low[ch] += 0.12 * (frame[ch] - low[ch]);
+        frame[ch] += tone * (frame[ch] - low[ch]);
     }
 }
 
@@ -691,69 +700,138 @@ fn strikes(keys: &[&Layer], beat: f64) -> Vec<usize> {
     at
 }
 
-/// As `duck`, held down for `ms` from each strike however long it sounds. The
-/// strikes are known, so the way down starts early and is there in time, and
+/// As `Gate`, held down for `length_ms` from each strike however long it sounds.
+/// The strikes are known, so the way down starts early and is there in time, and
 /// three equal stages leave it no corner: a corner ticks on a low tone.
-fn duck_for(bed: &mut [Stereo], strikes: &[usize], ms: f64, d: &crate::model::Duck) {
-    const EARLIEST_MS: f64 = 20.;
-    let coefficient = |ms: f64| 1. - (-3. / (48. * ms)).exp();
-    let attack = coefficient(d.attack_ms);
-    let release = coefficient(d.release_ms);
-    let floor = 10f64.powf(-d.drop_db / 20.);
-    // Twice the attack is nearly all of the way down.
-    let early = ((2. * d.attack_ms).min(EARLIEST_MS) * 48.).round() as usize;
-    let length = (ms * 48.).round() as usize;
-    let mut next = strikes.iter().copied().peekable();
-    let mut stages = [1.; 3];
-    let mut until = 0;
-    // `i` counts from `early` frames before the score, for a strike at its start.
-    let mut gain = |i: usize| {
-        while let Some(at) = next.next_if(|&at| at <= i) {
-            until = at + early + length;
-        }
-        let (mut toward, rate) = if i < until {
-            (floor, attack)
-        } else {
-            (1., release)
+#[derive(Clone)]
+struct Hold {
+    attack: f64,
+    release: f64,
+    floor: f64,
+    /// How far ahead of a strike the way down starts.
+    early: usize,
+    length: usize,
+    next: usize,
+    until: usize,
+    stages: [f64; 3],
+}
+
+impl Hold {
+    /// Before the first frame, already on the way to a strike at the start.
+    fn new(strikes: &[usize], ms: f64, d: &Duck) -> Self {
+        let mut hold = Self {
+            attack: 0.,
+            release: 0.,
+            floor: 1.,
+            early: 0,
+            length: 0,
+            next: 0,
+            until: 0,
+            stages: [1.; 3],
         };
-        for stage in &mut stages {
+        hold.follow(ms, d);
+        // Counted from `early` frames before the score.
+        (0..hold.early).for_each(|ahead| _ = hold.step(strikes, 0, ahead));
+        hold
+    }
+
+    /// Other numbers from here on; a strike that has begun keeps its length.
+    fn follow(&mut self, ms: f64, d: &Duck) {
+        const EARLIEST_MS: f64 = 20.;
+        let coefficient = |ms: f64| 1. - (-3. / (48. * ms)).exp();
+        self.attack = coefficient(d.attack_ms);
+        self.release = coefficient(d.release_ms);
+        self.floor = 10f64.powf(-d.drop_db / 20.);
+        // Twice the attack is nearly all of the way down.
+        self.early = ((2. * d.attack_ms).min(EARLIEST_MS) * 48.).round() as usize;
+        self.length = (ms * 48.).round() as usize;
+    }
+
+    fn tick(&mut self, strikes: &[usize], now: usize) -> f32 {
+        self.step(strikes, self.early, now)
+    }
+
+    /// `now + ahead` is where it looks; both count from the same start.
+    fn step(&mut self, strikes: &[usize], ahead: usize, now: usize) -> f32 {
+        let i = now + ahead;
+        while strikes.get(self.next).is_some_and(|&at| at <= i) {
+            self.until = strikes[self.next] + self.length;
+            self.next += 1;
+        }
+        // `until` is where the hold ends in the score, so an `early` that a hand
+        // changes does not move it.
+        let (mut toward, rate) = if self.next > 0 && i < self.until + self.early {
+            (self.floor, self.attack)
+        } else {
+            (1., self.release)
+        };
+        for stage in &mut self.stages {
             *stage += rate * (toward - *stage);
             toward = *stage;
         }
         toward as f32
-    };
-    (0..early).for_each(|i| {
-        gain(i);
-    });
-    for (i, frame) in bed.iter_mut().enumerate() {
-        let gain = gain(i + early);
-        for x in frame {
-            *x *= gain;
-        }
     }
 }
 
-fn duck(bed: &mut [Stereo], side: &[Stereo], d: &crate::model::Duck) {
-    let coefficient = |ms: f64| 1. - (-1. / (48. * ms)).exp();
-    let attack = coefficient(d.attack_ms);
-    let release = coefficient(d.release_ms);
-    let floor = 10f64.powf(-d.drop_db / 20.);
-    let mut gain = 1.;
-    let mut hold = 0;
-    for (frame, key) in bed.iter_mut().zip(side) {
+/// Holds a layer down for as long as its trigger sounds.
+#[derive(Clone)]
+struct Gate {
+    attack: f64,
+    release: f64,
+    floor: f64,
+    gain: f64,
+    hold: usize,
+}
+
+impl Gate {
+    fn new(d: &Duck) -> Self {
+        let mut gate = Self {
+            attack: 0.,
+            release: 0.,
+            floor: 1.,
+            gain: 1.,
+            hold: 0,
+        };
+        gate.follow(d);
+        gate
+    }
+
+    fn follow(&mut self, d: &Duck) {
+        let coefficient = |ms: f64| 1. - (-1. / (48. * ms)).exp();
+        self.attack = coefficient(d.attack_ms);
+        self.release = coefficient(d.release_ms);
+        self.floor = 10f64.powf(-d.drop_db / 20.);
+    }
+
+    /// `key` is how loud the trigger is in this frame.
+    fn tick(&mut self, key: f32) -> f32 {
         // Hold across zero crossings for 10 ms. Fixed -30 dBFS gate.
-        if key[0].abs().max(key[1].abs()) >= 0.031622775 {
-            hold = 480;
+        if key >= 0.031622775 {
+            self.hold = 480;
         }
-        if hold > 0 {
-            gain += attack * (floor - gain);
-            hold -= 1;
+        if self.hold > 0 {
+            self.gain += self.attack * (self.floor - self.gain);
+            self.hold -= 1;
         } else {
-            gain += release * (1. - gain);
+            self.gain += self.release * (1. - self.gain);
         }
-        for x in frame {
-            *x *= gain as f32;
-        }
+        self.gain as f32
+    }
+}
+
+fn duck_for(bed: &mut [Stereo], strikes: &[usize], ms: f64, d: &Duck) {
+    let mut hold = Hold::new(strikes, ms, d);
+    for (i, frame) in bed.iter_mut().enumerate() {
+        let gain = hold.tick(strikes, i);
+        *frame = frame.map(|x| x * gain);
+    }
+}
+
+fn duck(bed: &mut [Stereo], side: &[Stereo], d: &Duck) {
+    let mut gate = Gate::new(d);
+    for (frame, key) in bed.iter_mut().zip(side) {
+        let gain = gate.tick(key[0].abs().max(key[1].abs()));
+        *frame = frame.map(|x| x * gain);
     }
 }
 
@@ -765,7 +843,7 @@ fn duck_reaches_requested_level_and_recovers() {
     duck(
         &mut bed,
         &key,
-        &crate::model::Duck {
+        &Duck {
             layer: "voice".into(),
             drop_db: 12.,
             attack_ms: 5.,

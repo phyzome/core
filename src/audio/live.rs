@@ -14,8 +14,7 @@
 //!
 //! What it deliberately does not do: open a device, keep time, loop, mix
 //! layers, apply the common trim or write a file. Those stay with the caller or
-//! with the offline renderer. Only [`layer`] ducks; [`LayerVoice`] refuses a
-//! layer that is ducked by another.
+//! with the offline renderer.
 //!
 //! # Example
 //!
@@ -34,12 +33,13 @@
 
 use super::effects::{Finish, open_gently};
 use super::voices::{Bed, Scheduler, Strikes, chorus_tick};
-use super::{Stems, Stereo, grid, layer_seed};
+use super::{Gate, Hold, Stems, Stereo, grid, layer_seed};
 use crate::control::{Cursor, Param};
-use crate::model::{Layer, Project};
+use crate::model::{Duck, Layer, Project};
 use crate::switches::Effect;
 pub use settings::{Field, Setting};
 use std::path::Path;
+use std::sync::Arc;
 
 mod settings;
 
@@ -58,15 +58,6 @@ pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String>
         let found = scheduled.layers.iter().find(|l| l.id == id);
         found.ok_or_else(|| format!("no layer with id {id}"))
     };
-    let loaded = |layer: &Layer| {
-        if layer.clips.iter().any(|c| c.bounds(0.).2 > c.samples.len()) {
-            return Err(format!(
-                "the recordings of layer {} are not loaded",
-                layer.id
-            ));
-        }
-        Ok(())
-    };
     // The layer, those inside it if it is a group, and what ducks any of them.
     let layer = find(layer_id)?;
     let inside = |l: &&Layer| l.id == layer.id || l.group.as_ref() == Some(&layer.id);
@@ -81,6 +72,14 @@ pub fn layer(project: &Project, layer_id: &str) -> Result<Vec<[f32; 2]>, String>
     super::ducked(&scheduled, &mut Stems::off(), layer, frames, beat, 1)
         .map(|(audio, _)| audio)
         .map_err(|e| e.to_string())
+}
+
+fn loaded(layer: &Layer) -> Result<(), String> {
+    if layer.clips.iter().any(|c| c.bounds(0.).2 > c.samples.len()) {
+        let id = &layer.id;
+        return Err(format!("the recordings of layer {id} are not loaded"));
+    }
+    Ok(())
 }
 
 /// What a new part of this voice starts with, as `add_layer` makes it: what a
@@ -110,10 +109,40 @@ pub struct Filter {
     pub lfo_octaves: f32,
 }
 
+/// What a layer plays, before its effects.
 #[derive(Clone)]
-enum Notes {
+enum Source {
     Held(Box<Scheduler>),
     Struck(Strikes),
+    /// The clips of the whole layer, added up. Copies share them.
+    Recorded(Arc<[Stereo]>),
+    /// The layers inside a group, in the order of the score.
+    Group(Vec<LayerVoice>),
+}
+
+/// How another layer holds this one down.
+#[derive(Clone)]
+enum Ducking {
+    /// While they sound: the triggers, played along unheard.
+    Gated(Gate, Vec<LayerVoice>),
+    /// For a while from each of these frames.
+    Timed(Hold, Arc<[usize]>),
+}
+
+impl Ducking {
+    fn follow(&mut self, d: &Duck, started: bool) {
+        match self {
+            Self::Gated(gate, _) => gate.follow(d),
+            Self::Timed(hold, strikes) => {
+                let ms = d.length_ms.unwrap_or_default();
+                if started {
+                    hold.follow(ms, d);
+                } else {
+                    *hold = Hold::new(strikes, ms, d);
+                }
+            }
+        }
+    }
 }
 
 /// One layer of a score, prepared once and then produced in blocks.
@@ -121,7 +150,7 @@ enum Notes {
 /// **Experimental**: see the module documentation.
 ///
 /// The samples [`Self::process`] writes are the layer's own, after this layer's
-/// effects, before any mixing, before the common trim and before rounding to
+/// effects and its ducking, before any mixing, before the common trim and before rounding to
 /// PCM words. For a project where no stem and no mix word exceeds 0.94 of full
 /// scale, the renderer's stem file holds exactly `round(x * 8_388_608.)` of each
 /// sample `x` this produces; above that threshold the renderer rescales every
@@ -147,10 +176,13 @@ pub struct LayerVoice {
     layer: Layer,
     frames: usize,
     /// This layer's automation curve for the whole length, read per frame.
-    curve: std::sync::Arc<[f32]>,
+    curve: Arc<[f32]>,
     /// The scheduler's own control cursor.
     cursor: Cursor,
-    notes: Notes,
+    source: Source,
+    /// The low part of recordings and groups, for their `tone`.
+    low: Stereo,
+    ducking: Option<Ducking>,
     bed: Option<Bed>,
     /// Only `poly` has one, heard as far as `space` is up.
     chorus: Option<Box<[Stereo; 1024]>>,
@@ -169,17 +201,20 @@ impl Clone for LayerVoice {
     /// With the original's room for every note: a copy has none to spare, and
     /// [`LayerVoice::process`] must not allocate.
     fn clone(&self) -> Self {
-        let mut notes = self.notes.clone();
-        match &mut notes {
-            Notes::Held(s) => s.reserve(self.layer.notes.len()),
-            Notes::Struck(s) => s.reserve(self.layer.notes.len()),
+        let mut source = self.source.clone();
+        match &mut source {
+            Source::Held(s) => s.reserve(self.layer.notes.len()),
+            Source::Struck(s) => s.reserve(self.layer.notes.len()),
+            Source::Recorded(_) | Source::Group(_) => (),
         }
         Self {
             layer: self.layer.clone(),
             frames: self.frames,
             curve: self.curve.clone(),
             cursor: self.cursor.clone(),
-            notes,
+            source,
+            low: self.low,
+            ducking: self.ducking.clone(),
             bed: self.bed.clone(),
             chorus: self.chorus.clone(),
             chorus_open: self.chorus_open,
@@ -201,10 +236,11 @@ impl LayerVoice {
     /// time in the same way the offline renderer does:
     ///
     /// - an unknown layer id;
-    /// - a layer of recordings;
-    /// - a group, and a layer that plays through one;
+    /// - a layer that plays through a group: prepare the group, which has it
+    ///   inside (see [`Self::set_in`]);
     /// - a layer that makes no sound at all (muted, empty, or at zero gain);
-    /// - ducking by another layer, or voice processing.
+    /// - recordings that are not loaded (see [`load_recordings`]);
+    /// - voice processing, also on a layer inside the group or on a trigger.
     ///
     /// A refusal is a plain sentence, suitable to show a person.
     pub fn prepare(project: &Project, layer_id: &str) -> Result<Self, String> {
@@ -213,66 +249,20 @@ impl LayerVoice {
         // The renderer maps a variable tempo before it renders; do the same, and
         // read the layer out of the mapped score, not the original.
         let scheduled = project.scheduled();
-        let layer = scheduled
-            .layers
-            .iter()
-            .find(|l| l.id == layer_id)
-            .ok_or_else(|| format!("no layer with id {layer_id}"))?;
-
-        if layer.voice == "audio" {
-            return Err(format!("layer {layer_id} plays recordings"));
-        }
-        if layer.voice == "group" {
-            return Err(format!("layer {layer_id} is a group of other layers"));
-        }
+        let make = Preparation {
+            written: project,
+            scheduled: &scheduled,
+            beat,
+            frames,
+        };
+        let layer = make.find(layer_id)?;
         if let Some(group) = &layer.group {
             return Err(format!("layer {layer_id} plays through the group {group}"));
         }
         if super::silent(layer, beat) {
             return Err(format!("layer {layer_id} makes no sound"));
         }
-        if layer.duck.is_some() {
-            return Err(format!("layer {layer_id} is ducked by another layer"));
-        }
-        // Voice processing — the de-esser and the limiter — reads a whole
-        // buffer and so cannot be produced a block at a time. A score carrying
-        // it on a layer with this voice is already rejected by
-        // `Project::validate` above ("voice_processing requires voice audio"),
-        // so this check cannot fire today. It is here so that relaxing that
-        // rule produces a refusal rather than wrong audio.
-        if layer.voice_processing.is_some() {
-            return Err(format!("layer {layer_id} has voice processing"));
-        }
-
-        let written = project.layers.iter().find(|l| l.id == layer_id);
-        let off = written.map_or_else(Vec::new, |l| l.off.clone());
-        let seed = layer_seed(layer, scheduled.seed);
-        let curve = super::automation(layer, frames, beat).into();
-        let cursor = Cursor::new(layer, beat);
-        let notes = if matches!(layer.voice.as_str(), "round" | "poly" | "velvet") {
-            Notes::Held(Box::new(Scheduler::new(layer, beat, seed)))
-        } else {
-            Notes::Struck(Strikes::new(layer, beat, seed))
-        };
-        let finish_cursor = Cursor::new(layer, beat);
-        // The effects stage is given the layer's true total length, never a
-        // block length: its ending depends on it.
-        let mut finish = Finish::new(layer, beat, &finish_cursor, frames);
-        finish.spare_space(beat);
-        Ok(LayerVoice {
-            layer: layer.clone(),
-            frames,
-            curve,
-            cursor,
-            notes,
-            bed: Bed::new(layer, frames),
-            chorus: (layer.voice == "poly").then(|| Box::new([[0.; 2]; 1024])),
-            chorus_open: 1.,
-            finish_cursor,
-            finish,
-            at: 0,
-            off,
-        })
+        make.ducked(layer)
     }
 
     /// The layer's whole length in frames at 48 kHz, the instrument tail
@@ -284,6 +274,54 @@ impl LayerVoice {
     /// Frames not yet produced.
     pub fn remaining(&self) -> usize {
         self.frames - self.at
+    }
+
+    /// The ids of every layer that [`Self::set_in`] reaches: this one, those
+    /// inside it if it is a group, and those that duck any of them by sounding.
+    /// One id can come more than once. Allocates.
+    pub fn parts(&self) -> Vec<&str> {
+        let mut ids = vec![self.layer.id.as_str()];
+        self.inside().for_each(|v| ids.extend(v.parts()));
+        ids
+    }
+
+    /// The voices inside this one: the layers of a group, and the triggers.
+    fn inside(&self) -> impl Iterator<Item = &LayerVoice> {
+        let layers: &[LayerVoice] = match &self.source {
+            Source::Group(layers) => layers,
+            _ => &[],
+        };
+        let keys: &[LayerVoice] = match &self.ducking {
+            Some(Ducking::Gated(_, keys)) => keys,
+            _ => &[],
+        };
+        layers.iter().chain(keys)
+    }
+
+    /// Calls `change` for the layer with this id wherever it plays in here.
+    /// Allocates nothing.
+    fn each(&mut self, id: &str, change: &mut impl FnMut(&mut LayerVoice)) {
+        if self.layer.id == id {
+            change(self);
+        }
+        if let Source::Group(layers) = &mut self.source {
+            layers.iter_mut().for_each(|v| v.each(id, change));
+        }
+        if let Some(Ducking::Gated(_, keys)) = &mut self.ducking {
+            keys.iter_mut().for_each(|v| v.each(id, change));
+        }
+    }
+
+    /// [`Self::set`] for the layer with this id, wherever it plays in this
+    /// voice: as itself, inside a group, or as what ducks another. Tell every
+    /// voice that names the layer in [`Self::parts`], and what it ducks follows.
+    pub fn set_in(&mut self, layer_id: &str, setting: Setting, value: f32) {
+        self.each(layer_id, &mut |v| v.set(setting, value));
+    }
+
+    /// [`Self::shift`] for the layer with this id, in the same way.
+    pub fn shift_in(&mut self, layer_id: &str, param: Param, by: f32, times: bool) {
+        self.each(layer_id, &mut |v| v.shift(param, by, times));
     }
 
     /// Changes a setting from the next frame on, notes already sounding
@@ -307,10 +345,16 @@ impl LayerVoice {
         }
         let (min, max) = setting.limits();
         let value = value.clamp(min as f32, max as f32);
-        let held = matches!(self.notes, Notes::Held(_));
+        let held = matches!(self.source, Source::Held(_));
         match setting {
             Setting::Field(Field::Space) => self.raise_space(value),
             Setting::Field(Field::BassMonoHz) => self.finish.set_bass_mono(value.into()),
+            _ if setting.effect() == Some(Effect::Duck) => {
+                setting.put(layer, value.into());
+                if let (Some(ducking), Some(d)) = (&mut self.ducking, &layer.duck) {
+                    ducking.follow(d, self.at > 0);
+                }
+            }
             Setting::Lane(param) if Cursor::effect(param) => {
                 self.finish_cursor.hold(param, value);
                 self.finish.wake(param, self.at > 0);
@@ -319,7 +363,7 @@ impl LayerVoice {
             Setting::Lane(param)
                 if held && !matches!(param, Param::PulseWidth | Param::Thickness | Param::Pwm) =>
             {
-                if let Notes::Held(s) = &mut self.notes
+                if let Source::Held(s) = &mut self.source
                     && param == Param::LfoDepth
                     && value > 0.
                 {
@@ -329,9 +373,11 @@ impl LayerVoice {
             }
             _ => {
                 setting.put(layer, value.into());
-                match &mut self.notes {
-                    Notes::Held(s) => s.follow(layer, self.at),
-                    Notes::Struck(s) => s.follow(layer),
+                match &mut self.source {
+                    Source::Held(s) => s.follow(layer, self.at),
+                    Source::Struck(s) => s.follow(layer),
+                    // The rest read the layer in every frame.
+                    Source::Recorded(_) | Source::Group(_) => (),
                 }
             }
         }
@@ -363,7 +409,7 @@ impl LayerVoice {
     /// Where the filter stood in the last frame produced; `None` while no note
     /// sounds, and for a voice without one. Allocates nothing and changes nothing.
     pub fn filter(&self) -> Option<Filter> {
-        let Notes::Held(scheduler) = &self.notes else {
+        let Source::Held(scheduler) = &self.source else {
             return None;
         };
         let (hz, lfo_octaves) = scheduler.filter()?;
@@ -383,37 +429,150 @@ impl LayerVoice {
     /// Allocates nothing, locks nothing, reads no file and cannot block.
     pub fn process(&mut self, out: &mut [[f32; 2]]) -> usize {
         let n = out.len().min(self.remaining());
-        for (j, frame) in out[..n].iter_mut().enumerate() {
-            let now = self.at + j;
-            // The renderer starts from a zeroed layer buffer and adds into it.
-            *frame = [0.; 2];
-            self.cursor.advance();
-            let cc = self.curve[now];
-            match &mut self.notes {
-                Notes::Held(s) => s.tick(frame, now, cc, &self.layer, &self.cursor, 0.),
-                Notes::Struck(s) => s.tick(frame, now, cc, &self.layer, &self.cursor),
-            }
-            if let Some(bed) = &mut self.bed {
-                bed.tick(frame, now, &self.cursor);
-            }
-            if let Some(line) = &mut self.chorus {
-                if self.layer.space > 0. {
-                    let mut amount = self.layer.space as f32;
-                    if self.chorus_open < 1. {
-                        amount *= open_gently(&mut self.chorus_open);
-                    }
-                    chorus_tick(line, frame, now, amount);
-                } else {
-                    // It listens on, so that it can be raised under a note.
-                    line[now % 1024] = *frame;
-                }
-            }
-            self.finish_cursor.advance();
-            self.finish
-                .tick(frame, now, &self.layer, &self.finish_cursor);
-        }
-        self.at += n;
+        out[..n].iter_mut().for_each(|frame| *frame = self.tick());
         n
+    }
+
+    fn tick(&mut self) -> Stereo {
+        let now = self.at;
+        self.at += 1;
+        // The renderer starts from a zeroed layer buffer and adds into it.
+        let mut frame = [0.; 2];
+        self.cursor.advance();
+        let cc = self.curve[now];
+        match &mut self.source {
+            Source::Held(s) => s.tick(&mut frame, now, cc, &self.layer, &self.cursor, 0.),
+            Source::Struck(s) => s.tick(&mut frame, now, cc, &self.layer, &self.cursor),
+            Source::Recorded(clips) => {
+                frame = clips[now];
+                super::tilt_frame(&mut frame, &self.layer, cc, &mut self.low);
+            }
+            Source::Group(layers) => {
+                for layer in layers {
+                    let x = layer.tick();
+                    frame = [frame[0] + x[0], frame[1] + x[1]];
+                }
+                super::tilt_frame(&mut frame, &self.layer, cc, &mut self.low);
+            }
+        }
+        if let Some(bed) = &mut self.bed {
+            bed.tick(&mut frame, now, &self.cursor);
+        }
+        if let Some(line) = &mut self.chorus {
+            if self.layer.space > 0. {
+                let mut amount = self.layer.space as f32;
+                if self.chorus_open < 1. {
+                    amount *= open_gently(&mut self.chorus_open);
+                }
+                chorus_tick(line, &mut frame, now, amount);
+            } else {
+                // It listens on, so that it can be raised under a note.
+                line[now % 1024] = frame;
+            }
+        }
+        self.finish_cursor.advance();
+        self.finish
+            .tick(&mut frame, now, &self.layer, &self.finish_cursor);
+        let gain = match &mut self.ducking {
+            None => return frame,
+            Some(Ducking::Timed(hold, strikes)) => hold.tick(strikes, now),
+            Some(Ducking::Gated(gate, keys)) => gate.tick(keys.iter_mut().fold(0., |top, key| {
+                let x = key.tick();
+                top.max(x[0].abs()).max(x[1].abs())
+            })),
+        };
+        frame.map(|x| x * gain)
+    }
+}
+
+/// What every voice of one score is made from.
+struct Preparation<'a> {
+    written: &'a Project,
+    scheduled: &'a Project,
+    beat: f64,
+    frames: usize,
+}
+
+impl Preparation<'_> {
+    fn find(&self, id: &str) -> Result<&Layer, String> {
+        let found = self.scheduled.layers.iter().find(|l| l.id == id);
+        found.ok_or_else(|| format!("no layer with id {id}"))
+    }
+
+    /// A layer as the mix, or its group, hears it.
+    fn ducked(&self, layer: &Layer) -> Result<LayerVoice, String> {
+        let mut voice = self.voice(layer)?;
+        let Some(d) = &layer.duck else {
+            return Ok(voice);
+        };
+        let keys: Vec<&Layer> = d
+            .triggers()
+            .map(|id| self.find(id))
+            .collect::<Result<_, _>>()?;
+        voice.ducking = Some(if let Some(ms) = d.length_ms {
+            let strikes = super::strikes(&keys, self.beat);
+            Ducking::Timed(Hold::new(&strikes, ms, d), strikes.into())
+        } else {
+            // A trigger is heard before its own duck, and without its group.
+            let sounding = keys.iter().filter(|k| !super::silent(k, self.beat));
+            let keys = sounding.map(|k| self.voice(k)).collect::<Result<_, _>>()?;
+            Ducking::Gated(Gate::new(d), keys)
+        });
+        Ok(voice)
+    }
+
+    /// A layer before its own duck.
+    fn voice(&self, layer: &Layer) -> Result<LayerVoice, String> {
+        let (beat, frames, id) = (self.beat, self.frames, &layer.id);
+        // The de-esser and the limiter read a whole buffer, so they cannot be
+        // produced a block at a time.
+        if layer.voice_processing.is_some() {
+            return Err(format!("layer {id} has voice processing"));
+        }
+        loaded(layer)?;
+        let written = self.written.layers.iter().find(|l| l.id == *id);
+        let off = written.map_or_else(Vec::new, |l| l.off.clone());
+        let seed = layer_seed(layer, self.scheduled.seed);
+        let source = match layer.voice.as_str() {
+            "round" | "poly" | "velvet" => {
+                Source::Held(Box::new(Scheduler::new(layer, beat, seed)))
+            }
+            "audio" => {
+                let mut audio = vec![[0.; 2]; frames];
+                super::recordings(&mut audio, layer, beat);
+                Source::Recorded(audio.into())
+            }
+            "group" => {
+                let inside = self
+                    .scheduled
+                    .layers
+                    .iter()
+                    .filter(|l| l.group.as_ref() == Some(id) && !super::silent(l, beat));
+                Source::Group(inside.map(|l| self.ducked(l)).collect::<Result<_, _>>()?)
+            }
+            _ => Source::Struck(Strikes::new(layer, beat, seed)),
+        };
+        let finish_cursor = Cursor::new(layer, beat);
+        // The effects stage is given the layer's true total length, never a
+        // block length: its ending depends on it.
+        let mut finish = Finish::new(layer, beat, &finish_cursor, frames);
+        finish.spare_space(beat);
+        Ok(LayerVoice {
+            layer: layer.clone(),
+            frames,
+            curve: super::automation(layer, frames, beat).into(),
+            cursor: Cursor::new(layer, beat),
+            source,
+            low: [0.; 2],
+            ducking: None,
+            bed: Bed::new(layer, frames),
+            chorus: (layer.voice == "poly").then(|| Box::new([[0.; 2]; 1024])),
+            chorus_open: 1.,
+            finish_cursor,
+            finish,
+            at: 0,
+            off,
+        })
     }
 }
 

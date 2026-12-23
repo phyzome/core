@@ -83,7 +83,7 @@ fn a_recorded_part_and_one_it_ducks_are_their_stems() {
             .collect();
         assert!(got == words, "{id} is not its stem");
     }
-    // Together in a group they are the group's stem, and neither plays in blocks.
+    // Together in a group they are the group's stem, in blocks as well.
     let edits = json!([
         {"op":"add_layer","id":"bus","voice":"group"},
         {"op":"group","layers":["tape","under"],"group":"bus"},
@@ -105,10 +105,12 @@ fn a_recorded_part_and_one_it_ducks_are_their_stems() {
         .flatten()
         .map(|x| (x * 8_388_608.).round() as i32);
     assert!(got.eq(words));
-    for (id, why) in [("bus", "is a group"), ("under", "through the group bus")] {
-        let refused = live::LayerVoice::prepare(&project, id).err().unwrap();
-        assert!(refused.contains(why), "{refused}");
-    }
+    let mut voice = live::LayerVoice::prepare(&project, "bus").unwrap();
+    let mut blocks = vec![[0.; 2]; voice.frames()];
+    blocks.chunks_mut(128).for_each(|b| _ = voice.process(b));
+    assert!(blocks == bus, "the group in blocks is another");
+    let refused = live::LayerVoice::prepare(&project, "under").err().unwrap();
+    assert!(refused.contains("through the group bus"), "{refused}");
     // A name that is no hash never becomes a path.
     let mut strange = project.clone();
     strange.layers[0].clips[0].source = "../song".into();

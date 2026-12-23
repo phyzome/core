@@ -17,6 +17,8 @@ use crate::control::{Cursor, Param};
 use crate::model::Project;
 use serde_json::json;
 
+mod band;
+
 /// A dry `round` layer with a performance block, held and overlapping notes,
 /// rests and a tail. Velocities are modest so the layer stays far below the
 /// trim threshold.
@@ -188,47 +190,9 @@ fn prepare_refuses_what_it_says_it_refuses() {
 
     assert!(refusal(&project, "nope").contains("no layer with id nope"));
 
-    let mut recorded = score();
-    recorded.layers[0].voice = "audio".into();
-    recorded.layers[0].notes.clear();
-    recorded.layers[0].synth = None;
-    assert!(refusal(&recorded, "lead").contains("plays recordings"));
-
     let mut muted = score();
     muted.layers[0].mute = true;
     assert!(refusal(&muted, "lead").contains("makes no sound"));
-
-    // Voice processing cannot be reached: the score validator allows it only on
-    // an `audio` layer, which this module refuses for its voice anyway. The
-    // direct check in `prepare` is there in case that rule is ever relaxed; the
-    // validator's own message is what a person sees today.
-    let mut processed = score();
-    processed.layers[0].voice_processing =
-        Some(serde_json::from_str(r#"{"de_ess_db": 3.0}"#).expect("voice processing parses"));
-    let why = refusal(&processed, "lead");
-    assert!(
-        why.contains("voice_processing requires voice audio"),
-        "unexpected refusal: {why}"
-    );
-
-    // Ducking is sampled from another layer's signal, which a single-layer
-    // block driver cannot see. This refusal is reachable, unlike the two above.
-    let mut ducked = score();
-    let mut other = ducked.layers[0].clone();
-    other.id = "other".into();
-    other.duck = None;
-    ducked.layers.push(other);
-    ducked.layers[0].duck = Some(
-        serde_json::from_str(
-            r#"{"layer": "other", "drop_db": 6.0, "attack_ms": 20.0, "release_ms": 180.0}"#,
-        )
-        .expect("a duck parses"),
-    );
-    let why = refusal(&ducked, "lead");
-    assert!(
-        why.contains("ducked by another layer"),
-        "unexpected refusal: {why}"
-    );
 }
 
 /// A lane on a parameter the renderer holds across a note sends the renderer
@@ -331,8 +295,13 @@ fn a_performed_layer_matches_the_renderer() {
 
 /// The score's layer with this setting in the file itself, as an edit puts it.
 fn with(project: &Project, setting: Setting, value: f64) -> Project {
+    with_in(project, 0, setting, value)
+}
+
+/// The same for another layer than the first.
+fn with_in(project: &Project, at: usize, setting: Setting, value: f64) -> Project {
     let mut json = serde_json::to_value(project).unwrap();
-    let layer = &mut json["layers"][0];
+    let layer = &mut json["layers"][at];
     let voice = layer["voice"].as_str().unwrap().to_string();
     let id = setting.id();
     let synth = serde_json::to_value(crate::model::Synth::for_voice(&voice)).unwrap();
@@ -344,6 +313,8 @@ fn with(project: &Project, setting: Setting, value: f64) -> Project {
         } else {
             value.into()
         };
+    } else if let Some(ducked) = id.strip_prefix("duck.") {
+        layer["duck"][ducked] = value.into();
     } else if is(&["tone", "space", "width", "gain", "pan", "bass_mono_hz"]) {
         layer[id] = value.into();
     } else if matches!(setting, Setting::Lane(p) if p.fixed().is_some()) {
@@ -363,7 +334,16 @@ fn with(project: &Project, setting: Setting, value: f64) -> Project {
         }
         layer[key][id] = value.into();
     }
-    serde_json::from_value(json).unwrap()
+    let mut edited: Project = serde_json::from_value(json).unwrap();
+    // Text has no recordings.
+    let clips = |p: &mut Project| -> Vec<_> {
+        let all = p.layers.iter().flat_map(|l| &l.clips);
+        all.map(|c| c.samples.clone()).collect()
+    };
+    let samples = clips(&mut project.clone());
+    let all = edited.layers.iter_mut().flat_map(|l| &mut l.clips);
+    all.zip(samples).for_each(|(c, s)| c.samples = s);
+    edited
 }
 
 const TURNS: [(Setting, f64); 10] = [
