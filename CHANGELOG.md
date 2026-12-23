@@ -13,6 +13,26 @@ Repairs. Some scores sound a little different, on purpose; which ones, and why, 
 - **Chorus, late in a long song** (`chorus_send`, and `poly` with `space`). Its movement had stood still on a third of all samples after 4:16 and on half of them after 5:50, which roughened bright sounds. It moves evenly now. Early in a song the difference is far below hearing.
 - **Long notes on `round`, `poly` and `velvet`.** Their oscillators ran a little off pitch, by up to a quarter of a turn in six minutes, so that a gear locked to the note slowly faded against it. They hold now. A short note changes only in the last bits; the longer it is held, the more its waves shift in time.
 
+### Fixed
+
+- **Preview plays a loud single recording.** A score with one recording prints up to full scale; `preview` refused it above 0.94.
+
+### Faster
+
+- **Preview late in a long song.** Seven loops at 340 seconds of a layer with four lanes are ready in about 2.5 seconds instead of 7.
+
+### For players built on the library
+
+In `audio::live`, which stays experimental:
+
+- `Setting::write` no longer puts a `bass_mono_hz` between 0 and 40 into a score, which then did not open. It writes the nearer of the two.
+- A pulse width no longer jumps when it is first turned while a note sounds.
+- The FM amount has two names, a lane and a field. The one turned last is heard. It could stop answering before.
+- A layer that the score mutes has no number in `parts` when it ducks another by its notes, so the numbers after it move down.
+- `Setting::read` gives no rate in Hz that is not heard when a gesture with one point sets the cycle in beats.
+- An effect turned up over a score of nothing but dry recordings no longer fades the end of the recording.
+- A part with many moving lanes takes less processor time, about a third less with twenty.
+
 ## 0.7.6
 
 23 December 2026. For players built on the library: every number of a sound can be turned while it plays. The command line does not change, and existing scores render identically.
