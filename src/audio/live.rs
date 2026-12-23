@@ -238,7 +238,8 @@ impl LayerVoice {
     /// - an unknown layer id;
     /// - a layer that plays through a group: prepare the group, which has it
     ///   inside (see [`Self::set_in`]);
-    /// - a layer that makes no sound at all (muted, empty, or at zero gain);
+    /// - a layer that is muted or has nothing to play (one at zero gain is
+    ///   taken, since a hand can turn it up);
     /// - recordings that are not loaded (see [`load_recordings`]);
     /// - voice processing, also on a layer inside the group or on a trigger.
     ///
@@ -259,7 +260,7 @@ impl LayerVoice {
         if let Some(group) = &layer.group {
             return Err(format!("layer {layer_id} plays through the group {group}"));
         }
-        if super::silent(layer, beat) {
+        if super::idle(layer) {
             return Err(format!("layer {layer_id} makes no sound"));
         }
         make.ducked(layer)
@@ -315,6 +316,9 @@ impl LayerVoice {
     /// [`Self::set`] for the layer with this id, wherever it plays in this
     /// voice: as itself, inside a group, or as what ducks another. Tell every
     /// voice that names the layer in [`Self::parts`], and what it ducks follows.
+    /// A duck with a length goes by the notes of its triggers, not by their
+    /// sound: one that the score has at zero gain starts none until it is read
+    /// again.
     pub fn set_in(&mut self, layer_id: &str, setting: Setting, value: f32) {
         self.each(layer_id, &mut |v| v.set(setting, value));
     }
@@ -514,7 +518,7 @@ impl Preparation<'_> {
             Ducking::Timed(Hold::new(&strikes, ms, d), strikes.into())
         } else {
             // A trigger is heard before its own duck, and without its group.
-            let sounding = keys.iter().filter(|k| !super::silent(k, self.beat));
+            let sounding = keys.iter().filter(|k| !super::idle(k));
             let keys = sounding.map(|k| self.voice(k)).collect::<Result<_, _>>()?;
             Ducking::Gated(Gate::new(d), keys)
         });
@@ -547,7 +551,7 @@ impl Preparation<'_> {
                     .scheduled
                     .layers
                     .iter()
-                    .filter(|l| l.group.as_ref() == Some(id) && !super::silent(l, beat));
+                    .filter(|l| l.group.as_ref() == Some(id) && !super::idle(l));
                 Source::Group(inside.map(|l| self.ducked(l)).collect::<Result<_, _>>()?)
             }
             _ => Source::Struck(Strikes::new(layer, beat, seed)),

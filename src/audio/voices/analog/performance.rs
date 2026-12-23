@@ -208,14 +208,14 @@ impl Scheduler {
             v.voice.follow(&was.p, &c.p);
         }
         let turns = |hz: f64| hz / RATE as f64 * now as f64;
-        if c.patch.lfo2_hz != was.patch.lfo2_hz && now > 0 {
+        if now > 0 && was.extended && c.patch.lfo2_hz != was.patch.lfo2_hz {
             // From where it is, not from where the new rate would have been.
             let phase = turns(was.patch.lfo2_hz).fract();
             self.second.get_or_insert(phase);
         }
-        if c.extended && !was.extended && now > 0 {
+        if now > 0 && c.extended && !was.extended {
             let first = self.phase.unwrap_or(self.cycles * now as f64);
-            self.clocks = [first, turns(was.patch.lfo2_hz)].map(lfo::Clock::at);
+            self.clocks = [first, turns(c.patch.lfo2_hz)].map(lfo::Clock::at);
         }
         if c.amp.tail != was.amp.tail {
             for v in self.active.iter_mut().filter(|v| v.fade.is_none()) {

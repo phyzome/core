@@ -296,13 +296,8 @@ impl Controls {
 
     // As `set_filter`, and around that value the LFOs swing.
     fn set_width(&mut self, width: Option<f32>, swing: f32) {
-        let own = match self.patch.osc_wave {
-            OscWave::Pulse => 0.5,
-            _ if self.patch.thickness.is_some() => 0.49,
-            _ => 0.45,
-        };
-        let set = self.patch.pulse_width.map(|v| v as f32);
-        self.width = (width.or(set).unwrap_or(own) + swing).clamp(0.05, 0.95);
+        let own = self.patch.own_width() as f32;
+        self.width = (width.unwrap_or(own) + swing).clamp(0.05, 0.95);
     }
 
     // The LFO of a layer that is not `extended`. It writes one ratio and stops:

@@ -1196,8 +1196,10 @@ fn every_setting_of_every_voice_held_from_the_start_is_the_edited_score() {
     std::thread::scope(|s| {
         for voice in VOICES {
             s.spawn(move || {
-                let projects = [brief(voice, json!({})), full(voice)];
-                let still = [0, 1].map(|i| opening(&projects[i], None));
+                let mut off = full(voice);
+                off.layers[0].off = crate::switches::Effect::ALL.to_vec();
+                let projects = [brief(voice, json!({})), full(voice), off];
+                let still = [0, 1, 2].map(|i| opening(&projects[i], None));
                 for setting in Setting::all().filter(|s| s.fits(&projects[1].layers[0])) {
                     // The effects are the same code on every voice.
                     let effect = matches!(setting, Setting::Lane(p) if Cursor::effect(p));
@@ -1215,7 +1217,7 @@ fn every_setting_of_every_voice_held_from_the_start_is_the_edited_score() {
                         edited.validate().unwrap();
                         let expected = opening(&edited, None);
                         let far = apart(&expected, &opening(project, Some((setting, value))));
-                        assert!(far < 3e-5, "{id} on {voice}, full {i}: {far}");
+                        assert!(far < 3e-5, "{id} on {voice}, score {i}: {far}");
                         heard |= apart(&expected, &still[i]) > 1e-4;
                     }
                     assert!(heard, "{id} on {voice} says nothing");
@@ -1225,33 +1227,70 @@ fn every_setting_of_every_voice_held_from_the_start_is_the_edited_score() {
     });
 }
 
-/// Turned up and down in 200 ms while it sounds: no step is larger than in the
-/// louder of the scores it goes between, with some room.
+/// Every 5 ms, the sharpest corner in them: what a click is made of.
+fn corners(x: &[[f32; 2]]) -> Vec<f32> {
+    let corner = |w: &[[f32; 2]]| {
+        let bend = |c: usize| (w[2][c] - 2. * w[1][c] + w[0][c]).abs();
+        bend(0).max(bend(1))
+    };
+    let all: Vec<f32> = x.windows(3).map(corner).collect();
+    let top = |w: &[f32]| w.iter().copied().fold(0., f32::max);
+    all.chunks(240).map(top).collect()
+}
+
+/// How much sharper `got` is anywhere than the sharpest of the others within
+/// 30 ms; far below all of their corners nothing counts.
+fn sharper(got: &[[f32; 2]], others: &[Vec<[f32; 2]>]) -> f32 {
+    let others: Vec<Vec<f32>> = others.iter().map(|x| corners(x)).collect();
+    let floor = others.iter().flatten().copied().fold(0., f32::max) * 0.05;
+    let got = corners(got).into_iter().enumerate();
+    got.map(|(i, x)| {
+        let near = |o: &Vec<f32>| {
+            let near = &o[i.saturating_sub(6)..(i + 7).min(o.len())];
+            near.iter().copied().fold(floor, f32::max)
+        };
+        x / others.iter().map(near).fold(0., f32::max)
+    })
+    .fold(0., f32::max)
+}
+
+/// Turned up and down in 200 ms while it sounds: it is nowhere much sharper than
+/// the scores it goes between.
 #[test]
 fn every_setting_of_every_voice_can_be_swept_without_a_click() {
-    let step = |x: &[[f32; 2]]| {
-        let across = |w: &[[f32; 2]]| (w[1][0] - w[0][0]).abs().max((w[1][1] - w[0][1]).abs());
-        x.windows(2).map(across).fold(0f32, f32::max)
-    };
     std::thread::scope(|s| {
-        for voice in ["round", "poly", "velvet", "thump", "snare"] {
+        for (voice, plain) in [
+            ("round", false),
+            ("poly", false),
+            ("velvet", false),
+            ("thump", false),
+            ("snare", false),
+            // What wakes under a note when it is turned.
+            ("round", true),
+            ("poly", true),
+            ("velvet", true),
+        ] {
             s.spawn(move || {
-                let project = full(voice);
-                let usual = step(&opening(&project, None));
-                for setting in Setting::all() {
+                let project = if plain {
+                    brief(voice, json!({}))
+                } else {
+                    full(voice)
+                };
+                for setting in Setting::all().filter(|s| !(plain && needs_a_line(*s))) {
                     let Some(from) = setting.read(&project.layers[0]) else {
                         continue;
                     };
                     let to = elsewhere(setting);
-                    let mut most = usual;
-                    for share in [0.25, 0.5, 0.75, 1.] {
-                        let there = with(&project, setting, from + (to - from) * share);
-                        most = most.max(step(&opening(&there, None)));
-                    }
+                    let there = |share: f64| with(&project, setting, from + (to - from) * share);
+                    let mut others = vec![opening(&project, None)];
+                    others.extend([0.25, 0.5, 0.75, 1.].map(|x| opening(&there(x), None)));
                     let mut part = LayerVoice::prepare(&project, "lead").unwrap();
                     let mut out = vec![[0.; 2]; 36_000];
-                    for (n, block) in out.chunks_mut(32).enumerate() {
-                        let mut up = f64::from(1. - ((n % 300) as f32 / 150. - 1.).abs());
+                    // A plain tone shows the steps of the turning itself: none there.
+                    let turn = if plain { 1 } else { 32 };
+                    for (n, block) in out.chunks_mut(turn).enumerate() {
+                        let n = n * turn;
+                        let mut up = f64::from(1. - ((n % 9600) as f32 / 4800. - 1.).abs());
                         if setting.jumps() {
                             up = up.round();
                         }
@@ -1259,9 +1298,9 @@ fn every_setting_of_every_voice_can_be_swept_without_a_click() {
                         part.process(block);
                     }
                     assert!(out.iter().flatten().all(|x| x.is_finite()));
-                    let got = step(&out);
+                    let got = sharper(&out, &others);
                     let id = setting.id();
-                    assert!(got < 1.6 * most, "{id} on {voice}: {got} against {most}");
+                    assert!(got < 1.3, "{id} on {voice}, plain {plain}: {got} times");
                 }
             });
         }

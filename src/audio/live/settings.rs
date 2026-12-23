@@ -75,7 +75,7 @@ fields! {
     GearPhase: "performance.gear_phase", None;
     GearMix: "performance.gear_mix", None;
     FmIndex: "performance.fm_index", None;
-    ModFilter: "performance.mod_filter", None;
+    ModFilter: "performance.mod_filter", Some(Effect::FreeEnv);
     CutoffTracking: "performance.cutoff_tracking", Some(Effect::Filter);
     VelCutoffOctaves: "performance.vel_cutoff_octaves", Some(Effect::Filter);
     VelFmIndex: "performance.vel_fm_index", None;
@@ -209,6 +209,10 @@ impl Setting {
             return self.field(layer)?;
         };
         if let Some(field) = self.field(layer) {
+            // The width is there without having been asked for: ease from it.
+            if param == Param::PulseWidth {
+                return synth(layer).map(|s| s.own_width());
+            }
             return field;
         }
         let lane = layer.lanes.iter().find(|l| l.param == param);

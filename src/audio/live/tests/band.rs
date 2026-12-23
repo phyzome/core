@@ -211,3 +211,60 @@ fn a_duck_can_be_swept_without_a_click() {
         );
     }
 }
+
+/// Turned down to nothing in the score, a part is still there for a hand: alone,
+/// in a group and as what ducks another.
+#[test]
+fn a_part_at_no_gain_can_be_turned_up() {
+    let gain = Setting::Lane(Param::Gain);
+    let project = band();
+    for (part, voices) in [
+        (0, &["kick", "bass"][..]),
+        (1, &["bus", "bass"]),
+        (3, &["bus"]),
+    ] {
+        let down = with_in(&project, part, gain, 0.);
+        let id = project.layers[part].id.as_str();
+        for voice in voices {
+            assert!(played(&down, voice, None, 80_000) == layer(&down, voice).unwrap()[..80_000]);
+            let up = with_in(&project, part, gain, 0.6);
+            let far = apart(
+                &played(&up, voice, None, 80_000),
+                &played(&down, voice, Some((id, gain, 0.6)), 80_000),
+            );
+            assert!(far < 3e-5, "{id} in {voice}: {far}");
+        }
+    }
+}
+
+/// A group without effects ends as its recordings do; given one, it fades.
+#[test]
+fn a_dry_group_given_an_effect_ends_like_the_edited_score() {
+    let mut project = band();
+    let bus = &mut project.layers[5];
+    (bus.space, bus.duck) = (0., None);
+    bus.lanes.clear();
+    // Something that sounds to the very end.
+    project.layers[3].lanes = serde_json::from_value(json!([
+        {"param": "delay_send", "points": [{"beat": 0, "value": 1}]},
+        {"param": "delay_feedback", "points": [{"beat": 0, "value": 0.85}]},
+    ]))
+    .unwrap();
+    let frames = layer(&project, "bus").unwrap().len();
+    for (setting, value) in [
+        (Setting::Field(Field::Space), 0.4),
+        (Setting::Lane(Param::EqDb), 9.),
+        (Setting::Lane(Param::Pan), -0.7),
+    ] {
+        let edited = layer(&with_in(&project, 5, setting, value), "bus").unwrap();
+        let got = played(&project, "bus", Some(("bus", setting, value)), frames);
+        let far = apart(&edited, &got);
+        assert!(far < 3e-5, "{}: {far}", setting.id());
+        assert!(
+            edited[frames - 6000..]
+                .iter()
+                .flatten()
+                .any(|x| x.abs() > 1e-4)
+        );
+    }
+}

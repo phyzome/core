@@ -74,12 +74,16 @@ fn layer_seed(layer: &Layer, seed: u64) -> u64 {
 
 /// A layer that makes no sound at all. The stem cache skips these too.
 pub(crate) fn silent(layer: &Layer, beat: f64) -> bool {
+    idle(layer) || (layer.gain == 0. && !Cursor::new(layer, beat).active(Param::Gain))
+}
+
+/// Muted, or with nothing to play: at no gain a layer is silent, not idle.
+fn idle(layer: &Layer) -> bool {
     layer.mute
         || (layer.voice != "group"
             && layer.continuous.is_none()
             && layer.notes.is_empty()
             && layer.clips.is_empty())
-        || (layer.gain == 0. && !Cursor::new(layer, beat).active(Param::Gain))
 }
 
 /// Recordings, or a group, without echoes or lanes: nothing rings on.

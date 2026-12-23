@@ -185,8 +185,10 @@ pub(super) struct Finish {
     len: usize,
     /// Recordings and groups pass at unity in the centre, with no DC blocker.
     plain: bool,
-    /// Only recordings end without the synth tail fade.
+    /// Only recordings, and groups that nothing rings on in, end without the
+    /// synth tail fade.
     fades: bool,
+    group: bool,
     sends: returns::Sends,
     pass: Option<inserts::Pass>,
     eq: Option<inserts::Bell>,
@@ -208,6 +210,7 @@ impl Finish {
             len,
             plain: matches!(layer.voice.as_str(), "audio" | "group"),
             fades: layer.voice != "audio" && !(layer.voice == "group" && super::dry(layer)),
+            group: layer.voice == "group",
             sends: returns::Sends::new(controls).at_tempo(beat),
             pass: [HighPassHz, LowPassHz]
                 .into_iter()
@@ -236,6 +239,7 @@ impl Finish {
     /// Puts them to use, gently when the layer is `sounding` already. Allocates
     /// nothing.
     pub(super) fn open_space(&mut self, sounding: bool) {
+        self.fades |= self.group;
         if self.space.is_none() {
             self.space = self.spare.take().map(|s| Space {
                 open: if sounding { 0. } else { 1. },
@@ -248,6 +252,8 @@ impl Finish {
     /// without. Echo, room and chorus need lines, so those must be there already.
     /// Allocates nothing.
     pub(super) fn wake(&mut self, param: Param, sounding: bool) {
+        // A score keeps it as a lane, and a group with one is not `dry`.
+        self.fades |= self.group && param.fixed().is_some();
         match param {
             HighPassHz | LowPassHz if self.pass.is_none() => {
                 self.pass = Some(if sounding {
