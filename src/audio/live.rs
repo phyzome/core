@@ -678,7 +678,8 @@ impl Preparation<'_> {
             }
             _ => Source::Struck(Strikes::new(layer, beat, seed)),
         };
-        let mut cursor = Cursor::new(layer, beat);
+        // Each follows what its stage reads, as in a render.
+        let mut cursor = Cursor::new(layer, beat).follow_only(|p| !Cursor::effect(p));
         if let Some(written) = written
             && matches!(source, Source::Held(_))
             && let Some(pace) = self.written.lfo_pace(written)
@@ -689,7 +690,7 @@ impl Preparation<'_> {
             let held = sync.read(written).filter(|_| has);
             cursor.keep_pace(&pace, beat, held, line);
         }
-        let finish_cursor = Cursor::new(layer, beat);
+        let finish_cursor = Cursor::new(layer, beat).follow_only(Cursor::effect);
         // The effects stage is given the layer's true total length, never a
         // block length: its ending depends on it.
         let mut finish = Finish::new(layer, beat, &finish_cursor, frames);
