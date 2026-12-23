@@ -190,6 +190,8 @@ struct Controls {
     /// whether anything but the voice itself has a say in it.
     width: f32,
     sway: f32,
+    /// Where the sway is going, when a hand gave it another width or drift.
+    sway_to: f32,
     follows: bool,
     /// What the LFOs do to the two sides of each note.
     place: Option<Stereo>,
@@ -243,6 +245,7 @@ impl Controls {
         let swung = patch.lfo_target == Target::PulseWidth
             && (patch.lfo_depth != 0. || moved(layer, Param::LfoDepth))
             || patch.lfo2_target == Target::PulseWidth && patch.lfo2_depth != 0.;
+        let sway = if asked { 0.115 * p.drift as f32 } else { 0.115 };
         let mut controls = Self {
             patch,
             p,
@@ -273,7 +276,8 @@ impl Controls {
             sweep: 1.,
             extended: extended(layer),
             width: 0.,
-            sway: if asked { 0.115 * p.drift as f32 } else { 0.115 },
+            sway,
+            sway_to: sway,
             follows: asked || swung,
             place: None,
             moves: moves::Moves::NONE,

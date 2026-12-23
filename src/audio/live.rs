@@ -468,6 +468,11 @@ impl LayerVoice {
                 self.cursor.hold(param, value);
             }
             _ => {
+                // One amount with two names: the one turned last is heard, unless
+                // the score has a line for the other.
+                if setting == Setting::Field(Field::FmIndex) && !setting.gives_way(layer) {
+                    self.cursor.free(Param::FmIndex);
+                }
                 setting.put(layer, value.into());
                 match &mut self.source {
                     Source::Held(s) => s.follow(layer, self.at),
@@ -614,12 +619,13 @@ impl Preparation<'_> {
         let Some(d) = &layer.duck else {
             return Ok(voice);
         };
-        let keys: Vec<&Layer> = d
+        let mut keys: Vec<&Layer> = d
             .triggers()
             .map(|id| self.find(id))
             .collect::<Result<_, _>>()?;
+        keys.retain(|k| !super::idle(k));
         voice.ducking = Some(if let Some(ms) = d.length_ms {
-            let strikes = super::strikes(&keys, self.beat, |key| !super::idle(key));
+            let strikes = super::strikes(&keys, self.beat, |_| true);
             let trigger = |key: &&Layer| {
                 let moved = Cursor::new(key, self.beat).active(Param::Gain);
                 Trigger {
@@ -634,8 +640,8 @@ impl Preparation<'_> {
             Ducking::Timed(hold, strikes.into(), keys)
         } else {
             // A trigger is heard before its own duck, and without its group.
-            let sounding = keys.iter().filter(|k| !super::idle(k));
-            let keys = sounding.map(|k| self.voice(k)).collect::<Result<_, _>>()?;
+            let keys = keys.iter().map(|k| self.voice(k));
+            let keys = keys.collect::<Result<_, _>>()?;
             Ducking::Gated(Gate::new(d), keys)
         });
         Ok(voice)

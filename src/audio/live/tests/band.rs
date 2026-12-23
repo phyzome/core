@@ -380,3 +380,36 @@ fn a_part_that_is_heard_can_be_told_from_a_trigger() {
         .mute = true;
     assert!(sound(&free) == silent);
 }
+
+/// A trigger that the score mutes, or that has nothing to play, has no number,
+/// whether the duck goes by notes or by sound; the others trigger as before.
+#[test]
+fn a_trigger_the_score_mutes_has_no_number() {
+    for length in [None, Some(80)] {
+        let mut json = serde_json::to_value(band()).unwrap();
+        json["layers"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|l| l["voice"] != "audio");
+        let mut project: Project = serde_json::from_value(json).unwrap();
+        let mut snare = project.layers[0].clone();
+        (snare.id, snare.voice) = ("clap".into(), "snare".into());
+        snare.notes.truncate(2);
+        project.layers.push(snare);
+        project.layers[0].mute = true;
+        let bass = project.layers.iter_mut().find(|l| l.id == "bass").unwrap();
+        let mut duck = json!({"layer": "kick", "also": ["clap", "rest"], "drop_db": 14,
+            "attack_ms": 4, "release_ms": 90});
+        if let Some(ms) = length {
+            duck["length_ms"] = ms.into();
+        }
+        bass.duck = Some(serde_json::from_value(duck).unwrap());
+        project.validate().unwrap();
+        let mut voice = LayerVoice::prepare(&project, "bass").unwrap();
+        assert!(voice.parts().eq(["bass", "clap"]));
+        let expected = layer(&project, "bass").unwrap();
+        let mut out = vec![[0.; 2]; expected.len()];
+        voice.process(&mut out);
+        assert!(expected == out);
+    }
+}

@@ -201,6 +201,9 @@ impl Scheduler {
         let c = &mut self.c;
         // Where things stand is not a setting.
         (c.slip, c.moves, c.sweep) = (was.slip, was.moves, was.sweep);
+        if now > 0 {
+            c.sway = was.sway;
+        }
         c.follows |= was.follows;
         c.extended |= was.extended;
         self.glide = glide(&c.p);
@@ -290,6 +293,11 @@ impl Scheduler {
         }
         c.slip.advance(restarted, !active.is_empty());
         if c.extended {
+            if c.sway != c.sway_to {
+                // All of it takes a tenth of a second: the edge moves, no jump.
+                let step = 1.15 / RATE as f32;
+                c.sway += (c.sway_to - c.sway).clamp(-step, step);
+            }
             let step = c.patch.lfo2_hz / RATE as f64;
             let second = match &mut self.second {
                 Some(phase) => std::mem::replace(phase, (*phase + step).fract()),

@@ -232,3 +232,67 @@ fn a_second_lfo_turned_before_it_is_raised_is_in_time() {
     let octaves = voice.filter().unwrap().lfo_octaves;
     assert!(octaves < -0.5, "{octaves}");
 }
+
+/// Taking hold of a pulse width where it is changes nothing at once: its sway,
+/// which a width that was asked for has less of, goes over a tenth of a second.
+#[test]
+fn a_pulse_width_taken_where_it_is_does_not_jump() {
+    for (voice, drift) in [("poly", 0.), ("velvet", 0.), ("poly", 0.5)] {
+        let mut own = synth(json!({"cutoff_hz": 16000}));
+        if voice == "velvet" {
+            (own["thickness"], own["pwm"]) = (0.5.into(), 0.3.into());
+        }
+        let extra = json!({"synth": own,
+            "performance": {"drift": drift, "scoop": 0},
+            "notes": [{"beat": 0, "len": 4, "key": 45, "vel": 110}]});
+        let project = solo(voice, 4., extra);
+        let width = Setting::Lane(Param::PulseWidth);
+        let from = width.read(&project.layers[0]).unwrap();
+        let mut voice_ = LayerVoice::prepare(&project, "lead").unwrap();
+        for at in 1..9 {
+            run(&mut voice_, 4_800);
+            let still = run(&mut voice_.clone(), 9_600);
+            let mut taken = voice_.clone();
+            taken.set(width, from as f32);
+            let taken = run(&mut taken, 9_600);
+            let far = apart(&still[..64], &taken[..64]);
+            assert!(far < 1e-3, "{voice}, drift {drift}, {at}: {far}");
+            assert!(
+                sharper(&taken, &[still]) < 1.3,
+                "{voice}, drift {drift}, {at}"
+            );
+        }
+    }
+}
+
+/// The FM amount has a field and a lane. The one turned last is heard.
+#[test]
+fn the_fm_amount_turned_last_is_heard() {
+    let of = |fm: f64| {
+        let extra = json!({"performance": {"fm_index": fm},
+            "notes": [{"beat": 0, "len": 2, "key": 60, "vel": 100}]});
+        solo("poly", 2., extra)
+    };
+    let (lane, field) = (
+        Setting::Lane(Param::FmIndex),
+        Setting::Field(Field::FmIndex),
+    );
+    for (turns, there) in [
+        ([(lane, 0.1), (field, 1.5)], of(1.5)),
+        ([(field, 1.5), (lane, 0.1)], with(&of(0.5), lane, 0.1)),
+        ([(lane, 0.1), (field, 0.)], of(0.)),
+    ] {
+        let mut voice = LayerVoice::prepare(&of(0.5), "lead").unwrap();
+        turns.iter().for_each(|&(s, v)| voice.set(s, v));
+        same(
+            &opening_of(&there, 20_000),
+            &run(&mut voice, 20_000),
+            "last",
+        );
+    }
+    // A line in the score wins over the field, as it does in a render.
+    let line = with(&of(0.5), lane, 0.7);
+    let mut voice = LayerVoice::prepare(&line, "lead").unwrap();
+    voice.set(field, 1.5);
+    same(&opening_of(&line, 20_000), &run(&mut voice, 20_000), "line");
+}

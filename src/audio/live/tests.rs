@@ -1436,3 +1436,47 @@ fn what_cannot_be_written_into_a_layer_is_left_alone() {
         assert_eq!(held.layers[0].gestures.len(), left);
     }
 }
+
+/// Wherever a hand stops, the score it leaves can be opened again.
+#[test]
+fn no_value_of_a_setting_writes_a_score_that_is_refused() {
+    for voice in VOICES {
+        for project in [brief(voice, json!({})), full(voice)] {
+            for setting in Setting::all() {
+                let (min, max) = setting.limits();
+                for n in -1..=41 {
+                    // Close to the lower end, too, where some have a gap.
+                    let share = f64::from(n) / 40.;
+                    let value = min + (max - min) * share * share.abs();
+                    let mut written = project.clone();
+                    setting.write(&mut written.layers[0], value);
+                    let refused = written.validate();
+                    assert!(refused.is_ok(), "{setting:?} at {value}: {refused:?}");
+                }
+            }
+        }
+    }
+    let mut layer = brief("poly", json!({})).layers.remove(0);
+    let bass = Setting::Field(Field::BassMonoHz);
+    for (hand, score) in [(19., 0.), (20., 40.), (39.9, 40.), (40., 40.), (41., 41.)] {
+        bass.write(&mut layer, hand);
+        assert_eq!(bass.read(&layer), Some(score));
+    }
+}
+
+/// A gesture that holds the beats does so wherever its link starts.
+#[test]
+fn a_gesture_from_zero_can_hold_the_beats() {
+    let reads = |points: serde_json::Value| {
+        let link = json!([{"param": "lfo_sync_beats", "from": 0, "to": 1}]);
+        let gesture = json!([{"id": "hand", "points": points, "links": link}]);
+        let layer = &brief("poly", json!({"gestures": gesture})).layers[0];
+        [Param::LfoSyncBeats, Param::LfoHz].map(|p| Setting::Lane(p).read(layer))
+    };
+    assert_eq!(reads(json!([{"beat": 0, "value": 0.5}])), [Some(0.5), None]);
+    // Where it reaches zero the rate in Hz is heard.
+    let [beats, hz] = reads(json!([{"beat": 0, "value": 0.5}, {"beat": 2, "value": 0}]));
+    assert!(beats.is_none() && hz.is_some());
+    let [beats, hz] = reads(json!([{"beat": 0, "value": 0}]));
+    assert!(beats == Some(0.) && hz.is_some());
+}
