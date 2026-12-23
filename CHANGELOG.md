@@ -2,6 +2,14 @@
 
 What changed between public versions of PHYZOME. [The contract](docs/contract.md) says what stays the same.
 
+## 0.7.7
+
+Repairs. Some scores sound a little different, on purpose; which ones, and why, is under "Sounds different". All others render identically.
+
+### Sounds different
+
+- **Recordings played faster than they were made** (a clip with `speed` above 1 and no pitch, stretch or curve). What the speed pushes above 24 kHz is now taken out. Before, it came back as wrong, metallic tones lower down. Normal and slower speeds are unchanged, but the shared level of such a song can move by a hundredth of a decibel.
+
 ## 0.7.6
 
 23 December 2026. For players built on the library: every number of a sound can be turned while it plays. The command line does not change, and existing scores render identically.

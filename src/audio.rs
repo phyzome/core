@@ -159,6 +159,7 @@ fn recordings(audio: &mut [Stereo], layer: &Layer, beat: f64) {
         let (start, a, b, len) = clip.bounds(beat);
         let input = &clip.samples[a..b];
         let transformed = clip.transformed().then(|| clip.transform(input, len));
+        let fast = (clip.speed > 1.).then(|| crate::resample::Tape::new(clip.speed));
         let sample = |i: usize| input[if clip.reverse { input.len() - 1 - i } else { i }];
         let fade = |n: usize, seconds: f64| {
             if seconds == 0. {
@@ -180,6 +181,19 @@ fn recordings(audio: &mut [Stereo], layer: &Layer, beat: f64) {
             }
             let offset = clip.tape_offset.unwrap_or(0);
             let pos = (offset + n) as f64 * clip.speed - (offset as f64 * clip.speed).floor();
+            if let Some(tape) = &fast {
+                let j = pos as usize;
+                let at = if clip.reverse {
+                    (b - 1).saturating_sub(j)
+                } else {
+                    (a + j).min(clip.samples.len() - 1)
+                };
+                let x = tape.at(&clip.samples, at, pos.fract(), clip.reverse);
+                for ch in 0..2 {
+                    frame[ch] += gain * x[ch];
+                }
+                continue;
+            }
             let j = (pos as usize).min(input.len() - 1);
             let x = sample(j);
             let y = sample((j + 1).min(input.len() - 1));
