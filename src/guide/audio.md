@@ -16,7 +16,7 @@ Use `phyzome new FILE JSON` with a layer like {"id":"speech","voice":"audio"}. C
 
     {"op":"clip","layer":"speech","change":{"action":"add","clip":{"source":"HASH","converted":"PCM","start":0,"from":0,"to":END}}}
 
-Placement is start in seconds or beat, never both. Source seconds run from inclusive to exclusive. Above speed 1, cuts need fades. Each clip must fit the score. At most 2048 clips and thirty minutes summed playback per layer. A dry recording alone with no lanes or gestures has no extra tail. Default controls give unity. Common overload trim still applies.
+Placement is start in seconds or beat, never both. Source seconds run from inclusive to exclusive. Above speed 1, fade cuts (not splits). Each clip must fit the score. At most 2048 clips, thirty minutes summed playback per layer. A dry recording alone with no lanes or gestures has no extra tail. Default controls give unity. Common overload trim still applies.
 
 Replace the change object with any of these. Indexes start at zero, in list order. Split uses absolute score seconds outside fades. Repeat adds copies. Split or repeated pieces of a beat-placed clip stay joined when tempo changes. Each edit has one `phyzome undo FILE` step.
 
