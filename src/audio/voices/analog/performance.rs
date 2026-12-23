@@ -1,6 +1,6 @@
 //! One time-ordered scheduler for held controls, including during release.
 use super::{Controls, Layer, RATE, SLEW, Stereo, Voice, extended, lfo, smooth};
-use crate::control::{Cursor, Param};
+use crate::control::{Cursor, Param, Performance};
 use crate::model::Target;
 
 pub(in crate::audio::voices) const HELD: [Param; 16] = [
@@ -160,6 +160,8 @@ pub(in crate::audio) struct Scheduler {
     events: std::iter::Peekable<std::vec::IntoIter<Event>>,
     active: Vec<Playing>,
     phase: Option<f64>,
+    /// The phase of the second LFO, once a hand has changed its rate.
+    second: Option<f64>,
     cycles: f64,
     // Followed only for a layer that is `extended`.
     clocks: [lfo::Clock; 2],
@@ -170,15 +172,20 @@ pub(in crate::audio) struct Scheduler {
 /// The fastest an LFO turns, in cycles per frame, however it is asked.
 const FASTEST: f64 = 30. / RATE as f64;
 
+fn glide(p: &Performance) -> usize {
+    (p.glide_ms * RATE as f64 / 1000.).round() as usize
+}
+
 impl Scheduler {
     pub(in crate::audio) fn new(layer: &Layer, beat: f64, seed: u64) -> Self {
         let c = Controls::new(layer);
         Self {
-            glide: (c.p.glide_ms * RATE as f64 / 1000.).round() as usize,
+            glide: glide(&c.p),
             events: events(layer, beat, c.p.legato).into_iter().peekable(),
             active: Vec::with_capacity(layer.notes.len()),
             cycles: c.patch.lfo_hz / RATE as f64,
             phase: None,
+            second: None,
             clocks: [lfo::Clock::START; 2],
             beat,
             c,
@@ -186,21 +193,36 @@ impl Scheduler {
         }
     }
 
-    /// Another attack and release from this frame on, for sounding notes too. A
-    /// jump in either would be a jump in level: the caller moves them in small
-    /// steps. Allocates nothing.
-    pub(in crate::audio) fn shape(&mut self, attack_ms: f32, release_ms: f32) {
-        let amp = &mut self.c.amp;
-        amp.rise = attack_ms * RATE as f32 / 1000.;
-        amp.tail = (release_ms * RATE as f32 / 1000.).round() as usize;
-        for v in self.active.iter_mut().filter(|v| v.fade.is_none()) {
-            v.stop = v.start + v.voice.gate + amp.tail;
+    /// Takes the synth and the performance the layer has now, from frame `now`
+    /// on and for sounding notes too. A jump in some is a jump in level: the
+    /// caller moves them in small steps. Allocates nothing.
+    pub(in crate::audio) fn follow(&mut self, layer: &Layer, now: usize) {
+        let was = std::mem::replace(&mut self.c, Controls::new(layer));
+        let c = &mut self.c;
+        // Where things stand is not a setting.
+        (c.slip, c.moves, c.sweep) = (was.slip, was.moves, was.sweep);
+        c.follows |= was.follows;
+        c.extended |= was.extended;
+        self.glide = glide(&c.p);
+        for v in &mut self.active {
+            v.voice.follow(&was.p, &c.p);
+            if now <= v.start + v.voice.gate {
+                v.voice.tails = c.tails();
+                if v.fade.is_none() {
+                    v.stop = v.start + v.voice.gate + c.amp.tail;
+                }
+            }
         }
-    }
-
-    pub(in crate::audio) fn shaped(&self) -> (f32, f32) {
-        let ms = 1000. / RATE as f32;
-        (self.c.amp.rise * ms, self.c.amp.tail as f32 * ms)
+        let turns = |hz: f64| hz / RATE as f64 * now as f64;
+        if now > 0 && was.extended && c.patch.lfo2_hz != was.patch.lfo2_hz {
+            // From where it is, not from where the new rate would have been.
+            let phase = turns(was.patch.lfo2_hz).fract();
+            self.second.get_or_insert(phase);
+        }
+        if now > 0 && c.extended && !was.extended {
+            let first = self.phase.unwrap_or(self.cycles * now as f64);
+            self.clocks = [first, turns(c.patch.lfo2_hz)].map(lfo::Clock::at);
+        }
     }
 
     /// For an LFO that may have been at rest until now: a pulse it sways must be
@@ -268,7 +290,11 @@ impl Scheduler {
         }
         c.slip.advance(restarted, !active.is_empty());
         if c.extended {
-            let second = (c.patch.lfo2_hz / RATE as f64 * now as f64).fract();
+            let step = c.patch.lfo2_hz / RATE as f64;
+            let second = match &mut self.second {
+                Some(phase) => std::mem::replace(phase, (*phase + step).fract()),
+                None => (step * now as f64).fract(),
+            };
             if restarted {
                 self.clocks[0].restart(lfo);
             } else {

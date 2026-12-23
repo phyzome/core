@@ -62,6 +62,14 @@ pub(super) struct Pass {
 }
 
 impl Pass {
+    /// One that is put in while the layer sounds: it fades in.
+    pub(super) fn late() -> Self {
+        Self {
+            faded: Some([0; 2]),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn process(&mut self, input: Stereo, high: f32, low: f32, peak: f32) -> Stereo {
         if self.set != [high, low, peak] {
             self.set = [high, low, peak];

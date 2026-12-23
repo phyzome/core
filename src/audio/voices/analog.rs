@@ -30,6 +30,9 @@ fn ramp(p: f32, step: f32) -> f32 {
     }
 }
 
+/// How far an oscillator wanders at most, as a share of its pitch.
+const DRIFT: f32 = 0.00135;
+
 #[derive(Clone)]
 struct Osc {
     phase: f32,
@@ -45,7 +48,7 @@ impl Osc {
             phase: random.next().abs(),
             rate: 1.57 + 0.95 * random.next(),
             offset: PI * random.next(),
-            drift: 0.00135 * drift,
+            drift: DRIFT * drift,
             last_edge: None,
         }
     }
@@ -149,13 +152,14 @@ impl Envelope {
         }
     }
 
-    fn at(&self, i: usize, gate: usize) -> f32 {
+    /// `tail` is how long the note rings on: see `Voice::tails`.
+    fn at(&self, i: usize, gate: usize, tail: usize) -> f32 {
         let held = i.min(gate) as f32;
         let mut level = smooth(held / self.rise);
         if self.sustain < 1. && held > self.rise {
             level = 1. - (1. - self.sustain) * smooth((held - self.rise) / self.decay);
         }
-        level * smooth((gate + self.tail).saturating_sub(i) as f32 / self.tail as f32)
+        level * smooth((gate + tail).saturating_sub(i) as f32 / tail as f32)
     }
 }
 
@@ -291,15 +295,14 @@ impl Controls {
             .map(|r| 1.6 - 1.35 * r);
     }
 
+    fn tails(&self) -> [usize; 3] {
+        [self.amp.tail, self.filter.tail, self.contour.tail]
+    }
+
     // As `set_filter`, and around that value the LFOs swing.
     fn set_width(&mut self, width: Option<f32>, swing: f32) {
-        let own = match self.patch.osc_wave {
-            OscWave::Pulse => 0.5,
-            _ if self.patch.thickness.is_some() => 0.49,
-            _ => 0.45,
-        };
-        let set = self.patch.pulse_width.map(|v| v as f32);
-        self.width = (width.or(set).unwrap_or(own) + swing).clamp(0.05, 0.95);
+        let own = self.patch.own_width() as f32;
+        self.width = (width.unwrap_or(own) + swing).clamp(0.05, 0.95);
     }
 
     // The LFO of a layer that is not `extended`. It writes one ratio and stops:
@@ -397,6 +400,9 @@ fn frequency(key: f32) -> f32 {
 #[derive(Clone)]
 struct Voice {
     gate: usize,
+    /// The releases of its level, its filter and its modulation. A note that has
+    /// been let go keeps the ones it had, or it would stop short or come back.
+    tails: [usize; 3],
     held: f32,
     tap: f32,
     key: Slide,
@@ -423,6 +429,7 @@ impl Voice {
         let duration = gate as f32 * DT;
         Self {
             gate,
+            tails: c.tails(),
             held: smooth((duration - 0.95) / 1.55),
             tap: 1. - smooth((duration - 0.18) / 0.28),
             key: Slide::new(note.key as f32),
@@ -441,6 +448,14 @@ impl Voice {
             phase: 0.,
             cutoff_hz: 0.,
         }
+    }
+
+    /// What a note took from the performance when it was struck.
+    fn follow(&mut self, was: &Performance, p: &Performance) {
+        for osc in self.bank.iter_mut().chain(&mut self.pair) {
+            osc.drift = DRIFT * p.drift as f32;
+        }
+        self.gear.follow(was, p);
     }
 
     fn join(&mut self, i: usize, note: &Note, glide: usize) {
@@ -466,10 +481,10 @@ impl Voice {
     #[inline(always)]
     fn sample<const EXTENDED: bool>(&mut self, frame: &mut Stereo, i: usize, m: f32, c: &Controls) {
         let t = i as f32 * DT;
-        let env = c.amp.at(i, self.gate);
+        let env = c.amp.at(i, self.gate, self.tails[0]);
         let moves = (EXTENDED && c.routed).then(|| {
             let velocity = self.velocity.at(i);
-            c.note_moves(i, self.gate, velocity)
+            c.note_moves(i, self.gate, self.tails, velocity)
         });
         let mut ratio = c.pitch_ratio;
         let mut sweep = c.sweep;
@@ -477,7 +492,7 @@ impl Voice {
             ratio = moves.pitch.exp2();
             sweep = moves.cutoff.exp2();
         } else if c.p.filter_octaves != 0. {
-            sweep *= (c.p.filter_octaves as f32 * c.filter.at(i, self.gate)).exp2();
+            sweep *= (c.p.filter_octaves as f32 * c.filter.at(i, self.gate, self.tails[1])).exp2();
         }
         let base = if i < self.key.start + self.key.duration {
             frequency(self.key.at(i))

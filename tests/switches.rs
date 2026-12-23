@@ -1,7 +1,8 @@
 //! Effects that are off: the settings stay, the sound is that of a score
 //! without them.
 mod common;
-use phyzome::audio::live::{LayerVoice, Setting};
+use phyzome::audio::live::{Field, LayerVoice, Setting};
+use phyzome::control::Param;
 use phyzome::player::Player;
 use phyzome::switches::Effect;
 use serde_json::{Value, json};
@@ -269,10 +270,10 @@ fn live_playing_leaves_it_out_and_a_knob_cannot_open_it() {
         let mut voice = LayerVoice::prepare(&parse(score), "pad").unwrap();
         if turn {
             for knob in [
-                Setting::Space,
-                Setting::Drive,
-                Setting::LfoDepth,
-                Setting::CutoffHz,
+                Setting::Field(Field::Space),
+                Setting::Lane(Param::Drive),
+                Setting::Lane(Param::LfoDepth),
+                Setting::Lane(Param::CutoffHz),
             ] {
                 voice.set(knob, 0.9);
             }

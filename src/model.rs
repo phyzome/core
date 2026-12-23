@@ -817,6 +817,15 @@ pub struct Synth {
 }
 
 impl Synth {
+    /// How wide its pulse is without a lane: as asked, or as the voice has it.
+    pub(crate) fn own_width(&self) -> f64 {
+        self.pulse_width.unwrap_or(match self.osc_wave {
+            OscWave::Pulse => 0.5,
+            _ if self.thickness.is_some() => 0.49,
+            _ => 0.45,
+        })
+    }
+
     pub fn for_voice(voice: &str) -> Option<Self> {
         let [
             lfo_hz,

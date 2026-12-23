@@ -37,6 +37,7 @@ pub(super) fn patch(layer: &Layer) -> Drum {
 }
 
 /// One strike's pitch sweep: what is left of it, and its fall per sample.
+#[derive(Clone)]
 struct Sweep {
     octaves: f64,
     fall: f64,
@@ -97,6 +98,7 @@ pub(super) fn struck(base: Drum, cursor: &Cursor) -> Drum {
 }
 
 /// A custom bank, ringing from one strike.
+#[derive(Clone)]
 struct Ring {
     // Frequency, phase per frame, amplitude and its fall per frame.
     modes: [(f64, f64, f64, f64); crate::model::MAX_RESONATORS],
@@ -185,6 +187,7 @@ enum Kind {
 }
 
 /// The voice's own modes and its noise, from one strike.
+#[derive(Clone)]
 struct Skin {
     kind: Kind,
     drum: Drum,
@@ -256,6 +259,7 @@ impl Skin {
 }
 
 /// One strike and all that carries over from frame to frame.
+#[derive(Clone)]
 pub(super) struct Voice {
     ring: Option<Ring>,
     skin: Option<Skin>,

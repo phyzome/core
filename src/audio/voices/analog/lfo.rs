@@ -21,6 +21,15 @@ impl Clock {
         since: 0,
     };
 
+    /// So many cycles on, with no jump due.
+    pub(super) fn at(cycles: f64) -> Self {
+        Self {
+            cycle: cycles as u64,
+            phase: cycles.fract(),
+            since: SLEW,
+        }
+    }
+
     /// Once a frame, in rests too.
     pub(super) fn follow(&mut self, phase: f64) {
         let wrapped = phase < self.phase;

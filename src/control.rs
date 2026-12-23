@@ -60,6 +60,13 @@ macro_rules! performance_fields {
                 });)+
                 fields
             }
+            /// The least and the most of a field, by its name.
+            pub(crate) fn limit(name: &str) -> (f64, f64) {
+                match name {
+                    $(stringify!($name) => (f64::from($min), f64::from($max)),)+
+                    _ => unreachable!("no performance.{name}"),
+                }
+            }
             fn validate(self, voice: &str) -> Result<(), String> {
                 if self.legato && !ANALOG.contains(&voice) {
                     return Err(format!(

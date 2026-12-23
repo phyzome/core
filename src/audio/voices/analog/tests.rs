@@ -359,14 +359,17 @@ fn phase_is_the_integral_of_smoothed_rate_including_silence_and_overlap() {
 #[test]
 fn envelope_releases_from_current_level_and_filter_has_its_own_clock() {
     let env = Envelope::new(10., 20., 0.25, 10.);
-    assert_eq!(env.at(0, 2400), 0.);
-    assert_eq!(env.at(480, 2400), 1.);
-    assert_eq!(env.at(960, 2400), 0.625);
-    assert_eq!(env.at(1440, 2400), 0.25);
-    assert_eq!(env.at(2400, 2400), 0.25);
+    assert_eq!(env.at(0, 2400, env.tail), 0.);
+    assert_eq!(env.at(480, 2400, env.tail), 1.);
+    assert_eq!(env.at(960, 2400, env.tail), 0.625);
+    assert_eq!(env.at(1440, 2400, env.tail), 0.25);
+    assert_eq!(env.at(2400, 2400, env.tail), 0.25);
     for gate in [240, 960, 2400] {
-        assert_eq!(env.at(gate + 240, gate), env.at(gate, gate) * 0.5);
-        assert_eq!(env.at(gate + 480, gate), 0.);
+        assert_eq!(
+            env.at(gate + 240, gate, env.tail),
+            env.at(gate, gate, env.tail) * 0.5
+        );
+        assert_eq!(env.at(gate + 480, gate, env.tail), 0.);
     }
     let mut l = layer("round");
     l.performance = Some(Performance {
@@ -501,7 +504,7 @@ fn gear_long_render_against_integer_frame_oracle() {
         for delta in [a - master, b - slave] {
             drift = drift.max((delta - delta.round()).abs());
         }
-        let gain = 0.32 * (98. / 127.) * f64::from(c.amp.at(i, gate));
+        let gain = 0.32 * (98. / 127.) * f64::from(c.amp.at(i, gate, c.amp.tail));
         let pair = |s| gain * 0.5 * ((TAU * master).sin() + f64::sin(TAU * s));
         let expected = pair(slave);
         assert_eq!(frame[0], frame[1]);
@@ -672,7 +675,7 @@ fn wet_phase_tracks_pitch_from_attack_through_glide_and_release() {
             frequency(69. + 12. * glide) * ((wave * 45. / 1200.).exp2() * (5_f32 / 12.).exp2());
         cycles += f64::from(hz) / RATE as f64;
         let phase = std::f64::consts::TAU * cycles;
-        let gain = 0.32 * (98. / 127.) * amp.at(now - 3000, BEAT);
+        let gain = 0.32 * (98. / 127.) * amp.at(now - 3000, BEAT, amp.tail);
         let expected = gain * (phase.sin() * (2. * phase).cos()) as f32;
         assert!((frame[0] - expected).abs() < 2e-5, "frame {now}");
         // Compare both audible phases together, including scheduler joins.
@@ -724,7 +727,7 @@ fn wet_carrier_caps_after_max_bend_and_pitch_lfo() {
     let amp = Controls::new(&l).amp;
     for (i, frame) in dry(&l).iter().take(BEAT).enumerate() {
         let phase = std::f64::consts::TAU * (i + 1) as f64 / 3.;
-        let expected = gain * f64::from(amp.at(i, BEAT)) * phase.sin();
+        let expected = gain * f64::from(amp.at(i, BEAT, amp.tail)) * phase.sin();
         assert!((f64::from(frame[0]) - expected).abs() < 1e-7);
     }
 }

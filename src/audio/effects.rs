@@ -1,5 +1,5 @@
 use super::{Layer, RATE, Stereo};
-use crate::control::{Cursor, Param::*};
+use crate::control::{Cursor, Param, Param::*};
 
 mod inserts;
 mod returns;
@@ -119,6 +119,10 @@ fn image(input: Stereo, width: f32, coefficient: f32, low: &mut f32) -> Stereo {
     [mid + width * side, mid - width * side]
 }
 
+fn mono_below(hz: f64) -> f32 {
+    1. - (-std::f32::consts::TAU * hz as f32 / RATE as f32).exp()
+}
+
 #[derive(Clone, Default, serde::Serialize)]
 pub(super) struct Meters {
     pub(super) last_2s_peak: f32,
@@ -181,8 +185,10 @@ pub(super) struct Finish {
     len: usize,
     /// Recordings and groups pass at unity in the centre, with no DC blocker.
     plain: bool,
-    /// Only recordings end without the synth tail fade.
+    /// Only recordings, and groups that nothing rings on in, end without the
+    /// synth tail fade.
     fades: bool,
+    group: bool,
     sends: returns::Sends,
     pass: Option<inserts::Pass>,
     eq: Option<inserts::Bell>,
@@ -204,6 +210,7 @@ impl Finish {
             len,
             plain: matches!(layer.voice.as_str(), "audio" | "group"),
             fades: layer.voice != "audio" && !(layer.voice == "group" && super::dry(layer)),
+            group: layer.voice == "group",
             sends: returns::Sends::new(controls).at_tempo(beat),
             pass: [HighPassHz, LowPassHz]
                 .into_iter()
@@ -218,8 +225,7 @@ impl Finish {
             static_pan: pan_gains(layer.pan),
             dc: [0.; 2],
             low: 0.,
-            coefficient: 1.
-                - (-std::f32::consts::TAU * layer.bass_mono_hz as f32 / RATE as f32).exp(),
+            coefficient: mono_below(layer.bass_mono_hz),
             meters: Meters::default(),
         }
     }
@@ -233,12 +239,39 @@ impl Finish {
     /// Puts them to use, gently when the layer is `sounding` already. Allocates
     /// nothing.
     pub(super) fn open_space(&mut self, sounding: bool) {
+        self.fades |= self.group;
         if self.space.is_none() {
             self.space = self.spare.take().map(|s| Space {
                 open: if sounding { 0. } else { 1. },
                 ..s
             });
         }
+    }
+
+    /// Puts in what a control needs that a hand has just taken, if the layer went
+    /// without. Echo, room and chorus need lines, so those must be there already.
+    /// Allocates nothing.
+    pub(super) fn wake(&mut self, param: Param, sounding: bool) {
+        // A score keeps it as a lane, and a group with one is not `dry`.
+        self.fades |= self.group && param.fixed().is_some();
+        match param {
+            HighPassHz | LowPassHz if self.pass.is_none() => {
+                self.pass = Some(if sounding {
+                    inserts::Pass::late()
+                } else {
+                    inserts::Pass::default()
+                });
+            }
+            EqDb => _ = self.eq.get_or_insert_default(),
+            VowelMix => _ = self.vowel.get_or_insert_default(),
+            CompMix => _ = self.comp.get_or_insert_default(),
+            Crush => _ = self.crush.get_or_insert_default(),
+            _ => (),
+        }
+    }
+
+    pub(super) fn set_bass_mono(&mut self, hz: f64) {
+        self.coefficient = mono_below(hz);
     }
 
     pub(super) fn tick(&mut self, frame: &mut Stereo, i: usize, layer: &Layer, controls: &Cursor) {

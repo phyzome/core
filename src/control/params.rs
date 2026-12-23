@@ -142,6 +142,14 @@ impl Param {
         Self::ALL.iter().copied().filter(fixed)
     }
 
+    /// What is heard without a lane, of a control with no field in the score.
+    pub(crate) fn fixed(self) -> Option<f64> {
+        match self.spec().default {
+            Fixed(value) => Some(value),
+            Source(_) => None,
+        }
+    }
+
     pub(crate) fn lane_only(id: &str) -> Option<Param> {
         Self::all_lane_only().find(|p| p.id() == id)
     }

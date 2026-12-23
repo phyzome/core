@@ -11,9 +11,14 @@
 //! renderer's stem file is `round(x * 8_388_608.)` of each sample compared here,
 //! and one test checks that threshold is not reached for this fixture.
 
-use super::{LayerVoice, Setting, layer};
+use super::{Field, LayerVoice, Setting, layer};
 use crate::audio::{grid, layer_audio};
+use crate::control::Param;
 use crate::model::Project;
+use serde_json::json;
+
+mod band;
+mod turned;
 
 /// A dry `round` layer with a performance block, held and overlapping notes,
 /// rests and a tail. Velocities are modest so the layer stays far below the
@@ -186,47 +191,9 @@ fn prepare_refuses_what_it_says_it_refuses() {
 
     assert!(refusal(&project, "nope").contains("no layer with id nope"));
 
-    let mut recorded = score();
-    recorded.layers[0].voice = "audio".into();
-    recorded.layers[0].notes.clear();
-    recorded.layers[0].synth = None;
-    assert!(refusal(&recorded, "lead").contains("plays recordings"));
-
     let mut muted = score();
     muted.layers[0].mute = true;
     assert!(refusal(&muted, "lead").contains("makes no sound"));
-
-    // Voice processing cannot be reached: the score validator allows it only on
-    // an `audio` layer, which this module refuses for its voice anyway. The
-    // direct check in `prepare` is there in case that rule is ever relaxed; the
-    // validator's own message is what a person sees today.
-    let mut processed = score();
-    processed.layers[0].voice_processing =
-        Some(serde_json::from_str(r#"{"de_ess_db": 3.0}"#).expect("voice processing parses"));
-    let why = refusal(&processed, "lead");
-    assert!(
-        why.contains("voice_processing requires voice audio"),
-        "unexpected refusal: {why}"
-    );
-
-    // Ducking is sampled from another layer's signal, which a single-layer
-    // block driver cannot see. This refusal is reachable, unlike the two above.
-    let mut ducked = score();
-    let mut other = ducked.layers[0].clone();
-    other.id = "other".into();
-    other.duck = None;
-    ducked.layers.push(other);
-    ducked.layers[0].duck = Some(
-        serde_json::from_str(
-            r#"{"layer": "other", "drop_db": 6.0, "attack_ms": 20.0, "release_ms": 180.0}"#,
-        )
-        .expect("a duck parses"),
-    );
-    let why = refusal(&ducked, "lead");
-    assert!(
-        why.contains("ducked by another layer"),
-        "unexpected refusal: {why}"
-    );
 }
 
 /// A lane on a parameter the renderer holds across a note sends the renderer
@@ -327,35 +294,70 @@ fn a_performed_layer_matches_the_renderer() {
     }
 }
 
-/// The score's layer with this setting in the file itself.
+/// The score's layer with this setting in the file itself, as an edit puts it.
 fn with(project: &Project, setting: Setting, value: f64) -> Project {
+    with_in(project, 0, setting, value)
+}
+
+/// The same for another layer than the first.
+fn with_in(project: &Project, at: usize, setting: Setting, value: f64) -> Project {
     let mut json = serde_json::to_value(project).unwrap();
-    let layer = &mut json["layers"][0];
-    match setting {
-        Setting::Tone | Setting::Space => layer[setting.id()] = value.into(),
-        _ => {
-            if layer.get("synth").is_none_or(|s| s.is_null()) {
-                let voice = layer["voice"].as_str().unwrap().to_string();
-                layer["synth"] =
-                    serde_json::to_value(crate::model::Synth::for_voice(&voice)).unwrap();
-            }
-            layer["synth"][setting.id()] = value.into();
+    let layer = &mut json["layers"][at];
+    let voice = layer["voice"].as_str().unwrap().to_string();
+    let id = setting.id();
+    let synth = serde_json::to_value(crate::model::Synth::for_voice(&voice)).unwrap();
+    let drum = serde_json::to_value(crate::model::Drum::for_voice(&voice)).unwrap();
+    let is = |names: &[&str]| names.contains(&id);
+    if let Some(played) = id.strip_prefix("performance.") {
+        layer["performance"][played] = if played == "gear_num" || played == "gear_den" {
+            (value.round() as u8).into()
+        } else {
+            value.into()
+        };
+    } else if let Some(ducked) = id.strip_prefix("duck.") {
+        layer["duck"][ducked] = value.into();
+    } else if is(&["tone", "space", "width", "gain", "pan", "bass_mono_hz"]) {
+        layer[id] = value.into();
+    } else if matches!(setting, Setting::Lane(p) if p.fixed().is_some()) {
+        let lanes = layer.get("lanes").cloned().unwrap_or_else(|| json!([]));
+        let mut lanes = lanes.as_array().unwrap().clone();
+        lanes.retain(|l| l["param"] != id);
+        lanes.push(json!({"param": id, "points": [{"beat": 0, "value": value}]}));
+        layer["lanes"] = lanes.into();
+    } else {
+        let (key, patch) = if drum.is_null() {
+            ("synth", synth)
+        } else {
+            ("drum", drum)
+        };
+        if layer.get(key).is_none_or(|s| s.is_null()) {
+            layer[key] = patch;
         }
+        layer[key][id] = value.into();
     }
-    serde_json::from_value(json).unwrap()
+    let mut edited: Project = serde_json::from_value(json).unwrap();
+    // Text has no recordings.
+    let clips = |p: &mut Project| -> Vec<_> {
+        let all = p.layers.iter().flat_map(|l| &l.clips);
+        all.map(|c| c.samples.clone()).collect()
+    };
+    let samples = clips(&mut project.clone());
+    let all = edited.layers.iter_mut().flat_map(|l| &mut l.clips);
+    all.zip(samples).for_each(|(c, s)| c.samples = s);
+    edited
 }
 
 const TURNS: [(Setting, f64); 10] = [
-    (Setting::Tone, 0.9),
-    (Setting::DetuneCents, 21.),
-    (Setting::Drive, 0.85),
-    (Setting::LfoDepth, 0.7),
-    (Setting::LfoHz, 3.5),
-    (Setting::AttackMs, 180.),
-    (Setting::ReleaseMs, 900.),
-    (Setting::Space, 0.6),
-    (Setting::CutoffHz, 2400.),
-    (Setting::Resonance, 0.8),
+    (Setting::Lane(Param::Tone), 0.9),
+    (Setting::Lane(Param::DetuneCents), 21.),
+    (Setting::Lane(Param::Drive), 0.85),
+    (Setting::Lane(Param::LfoDepth), 0.7),
+    (Setting::Lane(Param::LfoHz), 3.5),
+    (Setting::Field(Field::AttackMs), 180.),
+    (Setting::Field(Field::ReleaseMs), 900.),
+    (Setting::Field(Field::Space), 0.6),
+    (Setting::Lane(Param::CutoffHz), 2400.),
+    (Setting::Lane(Param::Resonance), 0.8),
 ];
 
 fn velvet() -> Project {
@@ -374,7 +376,7 @@ fn poly() -> Project {
 fn a_setting_changed_before_the_first_frame_is_the_edited_score() {
     for project in [score(), velvet(), poly()] {
         // An LFO that is there, so that its rate says something.
-        let project = with(&project, Setting::LfoDepth, 0.4);
+        let project = with(&project, Setting::Lane(Param::LfoDepth), 0.4);
         for (setting, value) in TURNS {
             let edited = with(&project, setting, value);
             let expected = oracle(&edited, "lead");
@@ -410,7 +412,10 @@ fn every_setting_can_be_swept_while_notes_sound() {
             x.windows(2)
                 .fold(0f32, |m, w| m.max((w[1][0] - w[0][0]).abs()))
         };
-        let quiet = step(&oracle(&with(&project, Setting::Drive, 1.), "lead"));
+        let quiet = step(&oracle(
+            &with(&project, Setting::Lane(Param::Drive), 1.),
+            "lead",
+        ));
         for (setting, value) in TURNS {
             let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
             let mut out = vec![[0.; 2]; voice.frames()];
@@ -452,7 +457,7 @@ fn space_raised_in_the_middle_of_a_note_has_no_edge() {
         let (before, after) = out.split_at_mut(from);
         voice.process(before);
         if let Some(space) = space {
-            voice.set(Setting::Space, space);
+            voice.set(Setting::Field(Field::Space), space);
         }
         voice.process(after);
         out
@@ -478,8 +483,8 @@ fn a_lane_keeps_its_control_and_nonsense_is_ignored() {
     .unwrap();
     let expected = oracle(&project, "lead");
     let mut voice = LayerVoice::prepare(&project, "lead").unwrap();
-    voice.set(Setting::Tone, 0.9);
-    voice.set(Setting::Drive, f32::NAN);
+    voice.set(Setting::Lane(Param::Tone), 0.9);
+    voice.set(Setting::Lane(Param::Drive), f32::NAN);
     let mut got = vec![[0.; 2]; voice.frames()];
     voice.process(&mut got);
     same(&expected, &got, "a written control");
@@ -673,7 +678,7 @@ fn a_resting_lfo_on_the_pulse_width_wakes_up_as_the_edited_score() {
         };
         let (rest, moving) = (of(0.), oracle(&of(0.9), "lead"));
         assert!(apart(&oracle(&rest, "lead"), &moving) > 1e-3);
-        let got = turned(&rest, Setting::LfoDepth, 0.9);
+        let got = turned(&rest, Setting::Lane(Param::LfoDepth), 0.9);
         assert!(
             apart(&moving, &got) < 2e-5,
             "{voice}: {}",
@@ -697,15 +702,15 @@ fn pitch_is_a_setting_that_a_lane_with_one_point_keeps() {
         assert!(apart(&oracle(&plain, "lead"), &expected) > 1e-3);
         same(
             &expected,
-            &turned(&plain, Setting::PitchSemitones, 7.),
+            &turned(&plain, Setting::Lane(Param::PitchSemitones), 7.),
             "from no lane",
         );
         same(
             &expected,
-            &turned(&bent(voice, -3.), Setting::PitchSemitones, 7.),
+            &turned(&bent(voice, -3.), Setting::Lane(Param::PitchSemitones), 7.),
             "from a lane",
         );
-        let home = turned(&bent(voice, 7.), Setting::PitchSemitones, 0.);
+        let home = turned(&bent(voice, 7.), Setting::Lane(Param::PitchSemitones), 0.);
         same(
             &oracle(&bent(voice, 0.), "lead"),
             &home,
@@ -721,7 +726,7 @@ fn pitch_is_a_setting_that_a_lane_with_one_point_keeps() {
         };
         same(
             &oracle(&with_lfo(bent(voice, 7.)), "lead"),
-            &turned(&with_lfo(plain), Setting::PitchSemitones, 7.),
+            &turned(&with_lfo(plain), Setting::Lane(Param::PitchSemitones), 7.),
             "under an LFO",
         );
     }
@@ -732,7 +737,7 @@ fn pitch_is_a_setting_that_a_lane_with_one_point_keeps() {
     );
     same(
         &oracle(&moving, "lead"),
-        &turned(&moving, Setting::PitchSemitones, 7.),
+        &turned(&moving, Setting::Lane(Param::PitchSemitones), 7.),
         "a pitch the score moves",
     );
 }
@@ -889,7 +894,9 @@ fn a_struck_voice_has_the_tone_and_the_space_to_turn() {
         for (setting, value) in TURNS {
             let got = turned(&project, setting, value as f32);
             let expected = match setting {
-                Setting::Tone | Setting::Space => oracle(&with(&project, setting, value), "lead"),
+                Setting::Lane(Param::Tone) | Setting::Field(Field::Space) => {
+                    oracle(&with(&project, setting, value), "lead")
+                }
                 _ => oracle(&project, "lead"),
             };
             let far = apart(&expected, &got);
@@ -942,11 +949,14 @@ fn a_gesture_keeps_the_controls_it_writes() {
                 {"param":"cutoff_hz","from":500,"to":3000}]}]}),
     );
     let expected = oracle(&project, "lead");
-    for (setting, value) in [(Setting::Tone, 0.9), (Setting::CutoffHz, 9000.)] {
+    for (setting, value) in [
+        (Setting::Lane(Param::Tone), 0.9),
+        (Setting::Lane(Param::CutoffHz), 9000.),
+    ] {
         let got = turned(&project, setting, value);
         same(&expected, &got, &format!("{setting:?}"));
     }
-    assert!(turned(&project, Setting::Drive, 0.9) != expected);
+    assert!(turned(&project, Setting::Lane(Param::Drive), 0.9) != expected);
 }
 
 /// The score with one note on this voice, held for its first two beats.
@@ -974,11 +984,19 @@ fn turned_at(project: &Project, from: usize, setting: Setting, value: f32) -> Ve
 #[test]
 fn a_release_changed_under_a_note_changes_how_long_it_rings() {
     for voice in ["round", "poly", "velvet"] {
-        let project = with(&one_note(voice, 60), Setting::ReleaseMs, 300.);
+        let project = with(&one_note(voice, 60), Setting::Field(Field::ReleaseMs), 300.);
         for release in [50., 2000.] {
-            let expected = oracle(&with(&project, Setting::ReleaseMs, release), "lead");
+            let expected = oracle(
+                &with(&project, Setting::Field(Field::ReleaseMs), release),
+                "lead",
+            );
             assert!(apart(&oracle(&project, "lead"), &expected) > 1e-3);
-            let got = turned_at(&project, 24_000, Setting::ReleaseMs, release as f32);
+            let got = turned_at(
+                &project,
+                24_000,
+                Setting::Field(Field::ReleaseMs),
+                release as f32,
+            );
             let far = apart(&expected, &got);
             assert!(far < 2e-5, "{voice} {release}: {far}");
         }
@@ -993,7 +1011,7 @@ fn a_chorus_raised_under_a_note_already_knows_it() {
     let from = 24_000;
     let (dry, wet) = (
         oracle(&project, "lead"),
-        turned_at(&project, from, Setting::Space, 0.6),
+        turned_at(&project, from, Setting::Field(Field::Space), 0.6),
     );
     same(&dry[..from], &wet[..from], "until then");
     let soon = from..from + 540;
@@ -1015,12 +1033,12 @@ fn a_chorus_raised_under_a_note_has_no_edge() {
     voice.process(&mut out[..20_000]);
     // The echoes of the first time begin after 1301 frames, so all is over by then.
     for (from, to) in [(20_000, 20_600), (20_700, 21_300)] {
-        voice.set(Setting::Space, 1.);
+        voice.set(Setting::Field(Field::Space), 1.);
         voice.process(&mut out[from..to]);
         let near = from - 50..to;
         let (dry, wet) = (bend(&dry[near.clone()]), bend(&out[near]));
         assert!(wet < 2. * dry, "at {from}: {wet} against {dry}");
-        voice.set(Setting::Space, 0.);
+        voice.set(Setting::Field(Field::Space), 0.);
         voice.process(&mut out[to..to + 100]);
     }
 }
@@ -1043,5 +1061,378 @@ fn the_filter_is_that_of_the_newest_note() {
     for notes in [[&low, &high], [&high, &low]] {
         let hz = of(serde_json::json!(notes));
         assert!((hz - 2000.).abs() < 1., "{hz}");
+    }
+}
+
+/// What a player that starts in the middle of a song relies on.
+#[test]
+fn a_copy_goes_on_exactly_like_the_original() {
+    let mut projects = vec![score(), velvet(), poly()];
+    for voice in ["round", "velvet", "poly"] {
+        projects.push(sounding(voice, serde_json::json!({"space": 0.4})));
+    }
+    for voice in ["thump", "rim", "tick", "pluck"] {
+        projects.push(struck(voice, serde_json::json!({"space": 0.4})));
+    }
+    for project in projects {
+        let id = project.layers[0].id.clone();
+        let mut voice = LayerVoice::prepare(&project, &id).expect("it prepares");
+        let whole = in_blocks(&project, &id, &[256]);
+        // While notes sound, and away from the edges of blocks.
+        let from = whole.len() / 3 + 77;
+        let mut before = vec![[0f32; 2]; from];
+        assert_eq!(voice.process(&mut before), from);
+        let mut copy = voice.clone();
+        let rest = |v: &mut LayerVoice| {
+            let mut out = vec![[0f32; 2]; whole.len() - from];
+            assert_eq!(v.process(&mut out), out.len());
+            out
+        };
+        // The original first: a copy that shared anything would notice.
+        let (first, second) = (rest(&mut voice), rest(&mut copy));
+        same(&whole[from..], &first, "the original after it was copied");
+        same(&whole[from..], &second, "the copy");
+    }
+}
+
+const VOICES: [&str; 13] = [
+    "round", "poly", "velvet", "thump", "rim", "tick", "kick", "snare", "hat", "bass", "pad",
+    "lead", "pluck",
+];
+
+/// Three notes in half a second: overlapping, joined and apart.
+fn brief(voice: &str, extra: serde_json::Value) -> Project {
+    let mut json = serde_json::to_value(struck(voice, extra)).unwrap();
+    json["bpm"] = 240.into();
+    json["beats"] = 4.into();
+    let layer = &mut json["layers"][0];
+    layer["automation"] = json!([{"beat": 0, "value": 0.1}, {"beat": 3, "value": 0.7}]);
+    layer["notes"] = json!([
+        {"beat": 0.7, "len": 0.8, "key": 64, "vel": 60},
+        {"beat": 0, "len": 1, "key": 52, "vel": 50},
+        {"beat": 1.9, "len": 0.2, "key": 57, "vel": 40},
+    ]);
+    serde_json::from_value(json).unwrap()
+}
+
+/// A part with everything in use that a hand can only turn when it is there.
+fn full(voice: &str) -> Project {
+    // Two are much quieter than the rest.
+    let gain = if ["lead", "pad"].contains(&voice) {
+        1.
+    } else {
+        0.2
+    };
+    let mut extra = json!({"space": 0.2, "gain": gain});
+    if ["round", "poly", "velvet"].contains(&voice) {
+        extra["performance"] = json!({"legato": true, "lfo_restart": true});
+        extra["continuous"] = json!({"color": "white", "seed": 1});
+    }
+    let mut project = brief(voice, extra);
+    let lane = |p| Setting::Lane(p);
+    let field = |f| Setting::Field(f);
+    for (setting, value) in [
+        (lane(Param::DelaySend), 0.4),
+        (lane(Param::DelayMs), 130.),
+        (lane(Param::RoomSend), 0.4),
+        (lane(Param::ChorusSend), 0.4),
+        (lane(Param::EqDb), 6.),
+        (lane(Param::HighPassHz), 60.),
+        (lane(Param::VowelMix), 0.3),
+        (lane(Param::CompMix), 0.7),
+        (lane(Param::ThresholdDb), -40.),
+        (lane(Param::LfoDepth), 0.3),
+        (lane(Param::AmDepth), 0.3),
+        (lane(Param::CutoffHz), 900.),
+        (field(Field::Lfo2Depth), 0.3),
+        (field(Field::Sustain), 0.6),
+        (field(Field::FilterOctaves), 1.),
+        (field(Field::ModCutoffOctaves), 1.),
+        (field(Field::NoiseLevel), 0.3),
+        (field(Field::SweepSemitones), 5.),
+        (field(Field::GlideMs), 40.),
+        (field(Field::GearNum), 3.),
+        (field(Field::GearDen), 2.),
+        (field(Field::GearMix), 0.3),
+        (lane(Param::Noise), 0.4),
+        (lane(Param::NoiseLowpassHz), 5000.),
+    ] {
+        if setting.fits(&project.layers[0]) {
+            project = with(&project, setting, value);
+        }
+    }
+    project.validate().unwrap();
+    project
+}
+
+/// The first three quarters of a second, with a setting held from the start.
+/// That a score played like this is the score rendered is shown above.
+fn opening(project: &Project, held: Option<(Setting, f64)>) -> Vec<[f32; 2]> {
+    let mut part = LayerVoice::prepare(project, "lead").unwrap();
+    if let Some((setting, value)) = held {
+        part.set(setting, value as f32);
+    }
+    let mut out = vec![[0.; 2]; 36_000];
+    part.process(&mut out);
+    out
+}
+
+/// Somewhere else than where it is.
+fn elsewhere(setting: Setting) -> f64 {
+    let (min, max) = setting.limits();
+    match setting {
+        // As far as it goes it is as loud as a siren, or ten seconds long.
+        Setting::Lane(Param::DelayMs) => 210.,
+        Setting::Lane(Param::DelaySyncBeats) => 0.25,
+        Setting::Lane(Param::PassResonance) => 0.4,
+        // The rule below lands next to where these start.
+        Setting::Lane(Param::RoomDecay) => 0.4,
+        Setting::Lane(Param::DelayHz) => 800.,
+        Setting::Lane(Param::CompMix) => 0.2,
+        _ if min > 0. && max / min > 20. => min * (max / min).powf(0.6),
+        _ => min + (max - min) * 0.7,
+    }
+}
+
+/// Echo, room and chorus can be turned, but not put in.
+fn needs_a_line(setting: Setting) -> bool {
+    use crate::switches::Effect::{Chorus, Delay, Room};
+    matches!(setting.effect(), Some(Delay | Room | Chorus))
+}
+
+/// What is heard while a knob is turned is what the score renders with it.
+#[test]
+fn every_setting_of_every_voice_held_from_the_start_is_the_edited_score() {
+    std::thread::scope(|s| {
+        for voice in VOICES {
+            s.spawn(move || {
+                let mut off = full(voice);
+                off.layers[0].off = crate::switches::Effect::ALL.to_vec();
+                let projects = [brief(voice, json!({})), full(voice), off];
+                let still = [0, 1, 2].map(|i| opening(&projects[i], None));
+                for setting in Setting::all().filter(|s| s.fits(&projects[1].layers[0])) {
+                    let (id, value) = (setting.id(), elsewhere(setting));
+                    let mut heard = false;
+                    for (i, project) in projects.iter().enumerate() {
+                        let there = setting.fits(&project.layers[0]);
+                        if !there || needs_a_line(setting) && i == 0 {
+                            continue;
+                        }
+                        let edited = with(project, setting, value);
+                        edited.validate().unwrap();
+                        let expected = opening(&edited, None);
+                        let far = apart(&expected, &opening(project, Some((setting, value))));
+                        assert!(far < 3e-5, "{id} on {voice}, score {i}: {far}");
+                        heard |= apart(&expected, &still[i]) > 1e-4;
+                    }
+                    assert!(heard, "{id} on {voice} says nothing");
+                }
+            });
+        }
+    });
+}
+
+/// Every 5 ms, the sharpest corner in them: what a click is made of.
+fn corners(x: &[[f32; 2]]) -> Vec<f32> {
+    let corner = |w: &[[f32; 2]]| {
+        let bend = |c: usize| (w[2][c] - 2. * w[1][c] + w[0][c]).abs();
+        bend(0).max(bend(1))
+    };
+    let all: Vec<f32> = x.windows(3).map(corner).collect();
+    let top = |w: &[f32]| w.iter().copied().fold(0., f32::max);
+    all.chunks(240).map(top).collect()
+}
+
+/// How much sharper `got` is anywhere than the sharpest of the others within
+/// 30 ms; far below all of their corners nothing counts.
+fn sharper(got: &[[f32; 2]], others: &[Vec<[f32; 2]>]) -> f32 {
+    let others: Vec<Vec<f32>> = others.iter().map(|x| corners(x)).collect();
+    let floor = others.iter().flatten().copied().fold(0., f32::max) * 0.05;
+    let got = corners(got).into_iter().enumerate();
+    got.map(|(i, x)| {
+        let near = |o: &Vec<f32>| {
+            let near = &o[i.saturating_sub(6)..(i + 7).min(o.len())];
+            near.iter().copied().fold(floor, f32::max)
+        };
+        x / others.iter().map(near).fold(0., f32::max)
+    })
+    .fold(0., f32::max)
+}
+
+/// Turned up and down in 200 ms while it sounds: it is nowhere much sharper than
+/// the scores it goes between.
+#[test]
+fn every_setting_of_every_voice_can_be_swept_without_a_click() {
+    std::thread::scope(|s| {
+        for (voice, plain) in [
+            ("round", false),
+            ("poly", false),
+            ("velvet", false),
+            ("thump", false),
+            ("snare", false),
+            // What wakes under a note when it is turned.
+            ("round", true),
+            ("poly", true),
+            ("velvet", true),
+        ] {
+            s.spawn(move || {
+                let project = if plain {
+                    brief(voice, json!({}))
+                } else {
+                    full(voice)
+                };
+                for setting in Setting::all().filter(|s| !(plain && needs_a_line(*s))) {
+                    // Its number is given by the field of the same name.
+                    let line = setting == Setting::Lane(Param::FmIndex);
+                    let read = setting.read(&project.layers[0]);
+                    let fits = setting.fits(&project.layers[0]);
+                    let Some(from) = read.or((line && fits).then_some(0.)) else {
+                        continue;
+                    };
+                    let to = elsewhere(setting);
+                    let there = |share: f64| with(&project, setting, from + (to - from) * share);
+                    let mut others = vec![opening(&project, None)];
+                    others.extend([0.25, 0.5, 0.75, 1.].map(|x| opening(&there(x), None)));
+                    let mut part = LayerVoice::prepare(&project, "lead").unwrap();
+                    let mut out = vec![[0.; 2]; 36_000];
+                    // A plain tone shows the steps of the turning itself: none there.
+                    let turn = if plain { 1 } else { 32 };
+                    for (n, block) in out.chunks_mut(turn).enumerate() {
+                        let n = n * turn;
+                        let mut up = f64::from(1. - ((n % 9600) as f32 / 4800. - 1.).abs());
+                        if setting.jumps() {
+                            up = up.round();
+                        }
+                        part.set(setting, (from + (to - from) * up) as f32);
+                        part.process(block);
+                    }
+                    assert!(out.iter().flatten().all(|x| x.is_finite()));
+                    let got = sharper(&out, &others);
+                    let id = setting.id();
+                    assert!(got < 1.3, "{id} on {voice}, plain {plain}: {got} times");
+                }
+            });
+        }
+    });
+}
+
+/// A line shifted by a hand is the score with all its points shifted.
+#[test]
+fn a_shifted_line_is_the_edited_score() {
+    let line = |param: &str, points: [f64; 3]| {
+        let at = |beat: f64, value: f64| json!({"beat": beat, "value": value});
+        json!([{"param": param, "points": [at(0., points[0]), at(6., points[1]), at(14., points[2])]}])
+    };
+    for (voice, param, points, by, times) in [
+        ("round", Param::CutoffHz, [400., 2000., 800.], 1.5, true),
+        ("poly", Param::Tone, [0.2, 0.6, 0.4], 0.2, false),
+        ("velvet", Param::PulseWidth, [0.3, 0.5, 0.4], 0.1, false),
+        ("thump", Param::TuneSemitones, [-4., 3., 0.], 2., false),
+        ("kick", Param::EqDb, [-6., 3., 0.], 4., false),
+        ("snare", Param::DelaySend, [0.2, 0.5, 0.1], 0.3, false),
+        ("hat", Param::Gain, [0.2, 0.4, 0.3], 1.5, true),
+    ] {
+        // As a score file is read: with its synth.
+        let of = |points| {
+            let mut extra = json!({"lanes": line(param.id(), points)});
+            if let Some(synth) = crate::model::Synth::for_voice(voice) {
+                extra["synth"] = serde_json::to_value(synth).unwrap();
+            }
+            struck(voice, extra)
+        };
+        let project = of(points);
+        let there = points.map(|v| if times { v * by } else { v + by });
+        let edited = of(there);
+        let expected = oracle(&edited, "lead");
+        let mut part = LayerVoice::prepare(&project, "lead").unwrap();
+        let mut out = vec![[0.; 2]; part.frames()];
+        part.set(Setting::Lane(param), there[0] as f32);
+        part.shift(param, by as f32, times);
+        part.process(&mut out);
+        let far = apart(&expected, &out);
+        assert!(far < 3e-5, "{param:?} on {voice}: {far}");
+        let heard = apart(&expected, &oracle(&project, "lead"));
+        assert!(heard > 1e-3, "{param:?} on {voice} says nothing: {heard}");
+        // Let go, it is the score again, to the bit.
+        let mut part = LayerVoice::prepare(&project, "lead").unwrap();
+        part.shift(param, by as f32, times);
+        part.shift(param, if times { 1. } else { 0. }, times);
+        part.process(&mut out);
+        same(&oracle(&project, "lead"), &out, "let go");
+    }
+}
+
+/// Of two names for one thing, the one that is heard has the number.
+#[test]
+fn one_of_two_names_is_read() {
+    let project = full("poly");
+    let read = |p: &Project, s: Setting| s.read(&p.layers[0]);
+    let fm = [
+        Setting::Lane(Param::FmIndex),
+        Setting::Field(Field::FmIndex),
+    ];
+    assert_eq!(fm.map(|s| read(&project, s)), [None, Some(0.)]);
+    let line = with(&project, fm[0], 0.7);
+    assert_eq!(fm.map(|s| read(&line, s)), [Some(0.7), None]);
+    for (beats, other) in [
+        (Param::LfoSyncBeats, Param::LfoHz),
+        (Param::DelaySyncBeats, Param::DelayMs),
+    ] {
+        let (beats, other) = (Setting::Lane(beats), Setting::Lane(other));
+        assert_eq!(read(&project, beats), Some(0.));
+        assert!(read(&project, other).is_some());
+        let synced = with(&project, beats, 0.5);
+        assert_eq!([beats, other].map(|s| read(&synced, s)), [Some(0.5), None]);
+    }
+}
+
+/// Written into a layer it is what an edit makes of the file.
+#[test]
+fn a_setting_written_into_a_layer_is_the_edited_score() {
+    let text = |p: &Project| serde_json::to_value(p).unwrap();
+    for voice in VOICES {
+        for project in [brief(voice, json!({})), full(voice)] {
+            for setting in Setting::all().filter(|s| s.fits(&project.layers[0])) {
+                let value = elsewhere(setting);
+                let mut written = project.clone();
+                setting.write(&mut written.layers[0], value);
+                written.validate().unwrap();
+                let edited = with(&project, setting, value);
+                assert_eq!(text(&written), text(&edited), "{setting:?} on {voice}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_written_into_a_layer_is_left_alone() {
+    let send = Setting::Lane(Param::DelaySend);
+    let point = |beat: f64, value: f64| json!({"beat": beat, "value": value});
+    let moved = json!([{"param": "delay_send", "points": [point(0., 0.1), point(2., 0.5)]}]);
+    let moved = brief("poly", json!({"lanes": moved}));
+    for (project, setting, value) in [
+        (&moved, send, 0.9),
+        (&moved, Setting::Lane(Param::CutoffHz), f64::NAN),
+        (&moved, Setting::Lane(Param::Strike), 0.5),
+        (&moved, Setting::Field(Field::DuckDropDb), 6.),
+    ] {
+        let mut written = project.clone();
+        setting.write(&mut written.layers[0], value);
+        let [a, b] = [&written, project].map(|p| serde_json::to_value(p).unwrap());
+        assert_eq!(a, b, "{setting:?}");
+    }
+    // From a gesture that stays put a lane takes it over, and no more than that.
+    let link = |param: &str| json!({"param": param, "from": 0, "to": 1});
+    for (links, left) in [
+        (json!([link("delay_send")]), 0),
+        (json!([link("delay_send"), link("room_send")]), 1),
+    ] {
+        let gesture = json!([{"id": "hand", "points": [point(0., 0.5)], "links": links}]);
+        let mut held = brief("poly", json!({"gestures": gesture}));
+        assert_eq!(send.read(&held.layers[0]), Some(0.5));
+        send.write(&mut held.layers[0], 7.);
+        held.validate().unwrap();
+        assert_eq!(send.read(&held.layers[0]), Some(send.limits().1));
+        assert_eq!(held.layers[0].gestures.len(), left);
     }
 }

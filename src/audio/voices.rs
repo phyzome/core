@@ -122,7 +122,7 @@ impl Noise {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Phase(f32);
 
 impl Phase {
