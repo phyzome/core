@@ -216,6 +216,7 @@ pub(crate) fn run(file: &Path, input: &str) -> Result<Value, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let project = Project {
         version: 1,
+        saved_by: None,
         title: req.title,
         bpm: req.bpm,
         tempo_map: vec![],
@@ -302,6 +303,7 @@ mod tests {
             let layer = spec.layer().unwrap();
             let project = Project {
                 version: 1,
+                saved_by: None,
                 title: "t".into(),
                 bpm: 120.,
                 tempo_map: vec![],

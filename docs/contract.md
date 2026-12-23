@@ -98,13 +98,17 @@ Compared with 0.7.4, optional; without it projects render identically:
 
 - A layer's `off`, a list of effects that are not heard, and the edit op `effects`, which changes it.
 
+## What 0.7.7 added
+
+- `saved_by` in [project files](#project-files) and `inspect`.
+
 ## Project files
 
 1. **Saved by 0.5.1 or later:** a project file opens and renders in every later 0.x version.
 2. **If the format must change** before a major version, the newer version will read the old format and convert it, not refuse the file. The `"version": 1` field of every project file says which format it is in. So far there is only format 1.
 3. **A major version** (1.0 and later) may break project files or convert them.
-4. **Sound.** The same version (one build of it) renders the same file to identical audio on the same machine. Later versions are meant to keep existing files sounding the same, but not bit for bit. A version that changes how existing files sound will say so in its release notes, and will be the first to record in each project file which version saved it. Files saved by 0.5.1 carry no such record.
-5. **Not promised:** an older version opening a file saved by a newer one.
+4. **Sound.** The same version (one build of it) renders the same file to identical audio on the same machine. Later versions are meant to keep existing files sounding the same, but not bit for bit. A version that changes how existing files sound will say so in its release notes, and will be the first to record in each project file which version saved it. From 0.7.7 every save writes `saved_by`; earlier files have none.
+5. **Not promised:** an older version opening a file saved by a newer one. 0.7.6 refuses `saved_by`.
 6. **Exported files** are standard: WAV (48 kHz, 24-bit, stereo PCM) and Standard MIDI files stay usable whatever becomes of PHYZOME.
 
 **Files from before 0.5.1.** Project files saved by earlier builds open in 0.5.1 unchanged and their undo history keeps working. Later versions are not held to them.

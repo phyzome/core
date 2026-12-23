@@ -63,7 +63,8 @@ fn note_free_prints_repeat_and_preview_resumes_the_filtered_stream() {
         {"op":"lane","layer":"air","lane":{"param":"noise_highpass_hz",
             "points":[{"beat":0,"value":60}]}}]);
     cli(d, &["edit", "p", &ops.to_string()], true);
-    let p: Project = serde_json::from_slice(&fs::read(d.join("p")).unwrap()).unwrap();
+    let mut p: Project = serde_json::from_slice(&fs::read(d.join("p")).unwrap()).unwrap();
+    p.saved_by = None; // not in MIDI
     assert_eq!(midi::decode(&midi::encode(&p).unwrap()).unwrap(), p);
     let pink = print(d, "pink");
     assert!(pink == print(d, "repeat"));

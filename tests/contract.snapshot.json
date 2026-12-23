@@ -1569,6 +1569,7 @@
               "voice": "string"
             }
           },
+          "saved_by": "string",
           "seed": "number",
           "title": "string",
           "version": "number"
@@ -1623,6 +1624,7 @@
             "voice": "string"
           }
         },
+        "saved_by": "string",
         "seed": "number",
         "title": "string",
         "version": "number"

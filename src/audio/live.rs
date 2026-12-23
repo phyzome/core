@@ -468,6 +468,11 @@ impl LayerVoice {
                 self.cursor.hold(param, value);
             }
             _ => {
+                // One amount with two names: the one turned last is heard, unless
+                // the score has a line for the other.
+                if setting == Setting::Field(Field::FmIndex) && !setting.gives_way(layer) {
+                    self.cursor.free(Param::FmIndex);
+                }
                 setting.put(layer, value.into());
                 match &mut self.source {
                     Source::Held(s) => s.follow(layer, self.at),
@@ -614,12 +619,13 @@ impl Preparation<'_> {
         let Some(d) = &layer.duck else {
             return Ok(voice);
         };
-        let keys: Vec<&Layer> = d
+        let mut keys: Vec<&Layer> = d
             .triggers()
             .map(|id| self.find(id))
             .collect::<Result<_, _>>()?;
+        keys.retain(|k| !super::idle(k));
         voice.ducking = Some(if let Some(ms) = d.length_ms {
-            let strikes = super::strikes(&keys, self.beat, |key| !super::idle(key));
+            let strikes = super::strikes(&keys, self.beat, |_| true);
             let trigger = |key: &&Layer| {
                 let moved = Cursor::new(key, self.beat).active(Param::Gain);
                 Trigger {
@@ -634,8 +640,8 @@ impl Preparation<'_> {
             Ducking::Timed(hold, strikes.into(), keys)
         } else {
             // A trigger is heard before its own duck, and without its group.
-            let sounding = keys.iter().filter(|k| !super::idle(k));
-            let keys = sounding.map(|k| self.voice(k)).collect::<Result<_, _>>()?;
+            let keys = keys.iter().map(|k| self.voice(k));
+            let keys = keys.collect::<Result<_, _>>()?;
             Ducking::Gated(Gate::new(d), keys)
         });
         Ok(voice)
@@ -672,7 +678,8 @@ impl Preparation<'_> {
             }
             _ => Source::Struck(Strikes::new(layer, beat, seed)),
         };
-        let mut cursor = Cursor::new(layer, beat);
+        // Each follows what its stage reads, as in a render.
+        let mut cursor = Cursor::new(layer, beat).follow_only(|p| !Cursor::effect(p));
         if let Some(written) = written
             && matches!(source, Source::Held(_))
             && let Some(pace) = self.written.lfo_pace(written)
@@ -683,11 +690,11 @@ impl Preparation<'_> {
             let held = sync.read(written).filter(|_| has);
             cursor.keep_pace(&pace, beat, held, line);
         }
-        let finish_cursor = Cursor::new(layer, beat);
+        let finish_cursor = Cursor::new(layer, beat).follow_only(Cursor::effect);
         // The effects stage is given the layer's true total length, never a
         // block length: its ending depends on it.
         let mut finish = Finish::new(layer, beat, &finish_cursor, frames);
-        finish.spare_space(beat);
+        finish.spare_space(beat, super::tail_seconds(self.written) > 0);
         Ok(LayerVoice {
             layer: layer.clone(),
             frames,

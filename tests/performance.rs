@@ -63,6 +63,7 @@ fn pcm(layer: &Layer, seed: u64) -> Vec<i32> {
 fn pcm_channel(layer: &Layer, seed: u64, channel: usize) -> Vec<i32> {
     let project = Project {
         version: 1,
+        saved_by: None,
         title: "Join".into(),
         bpm: 120.,
         tempo_map: vec![],
@@ -96,6 +97,7 @@ fn render_channel(project: &Project, channel: usize) -> Vec<i32> {
 fn tempo_map_legato_at_ramp_endpoint_is_one_attack() {
     let mut project = Project {
         version: 1,
+        saved_by: None,
         title: "Join".into(),
         bpm: 120.,
         video: None,

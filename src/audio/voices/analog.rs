@@ -35,7 +35,8 @@ const DRIFT: f32 = 0.00135;
 
 #[derive(Clone)]
 struct Osc {
-    phase: f32,
+    /// In f64, as the gear's clock: in f32 the two drift apart on a long note.
+    phase: f64,
     rate: f32,
     offset: f32,
     drift: f32,
@@ -45,7 +46,7 @@ struct Osc {
 impl Osc {
     fn new(random: &mut Noise, drift: f32) -> Self {
         Self {
-            phase: random.next().abs(),
+            phase: f64::from(random.next().abs()),
             rate: 1.57 + 0.95 * random.next(),
             offset: PI * random.next(),
             drift: DRIFT * drift,
@@ -53,14 +54,22 @@ impl Osc {
         }
     }
 
+    /// One frame on; gives the new phase.
+    #[inline(always)]
+    fn turn(&mut self, pitch: f32, drift: f32) -> f32 {
+        let sway = f64::from(self.drift * drift);
+        self.phase = (self.phase + f64::from(pitch) / RATE as f64 * (1. + sway)).fract();
+        self.phase as f32
+    }
+
     fn shaped(&mut self, pitch: f32, t: f32, pulse: f32, width: f32, depth: f32) -> f32 {
         let drift = (t * self.rate + self.offset).sin();
         let step = pitch * DT * (1. + self.drift * drift);
-        self.phase = (self.phase + step).fract();
-        let mut x = ramp(self.phase, step);
+        let phase = self.turn(pitch, drift);
+        let mut x = ramp(phase, step);
         if pulse != 0. {
             // Subtracting a displaced ramp gives a pulse with no DC term.
-            let other = (self.phase + width + depth * drift).fract();
+            let other = (phase + width + depth * drift).fract();
             // During a PWM sweep the displaced edge can move faster than
             // the carrier, or even backwards. Widen its BLEP independently.
             // Fixed PWM retains the original correction, including its sway.
@@ -72,7 +81,7 @@ impl Osc {
             x -= pulse * ramp(other, speed);
         }
         if pitch > 3800. {
-            let fundamental = -(self.phase * TAU).sin() * 0.73;
+            let fundamental = -(phase * TAU).sin() * 0.73;
             x += smooth((pitch - 3800.) / 2600.) * (fundamental - x);
         }
         x
@@ -190,6 +199,8 @@ struct Controls {
     /// whether anything but the voice itself has a say in it.
     width: f32,
     sway: f32,
+    /// Where the sway is going, when a hand gave it another width or drift.
+    sway_to: f32,
     follows: bool,
     /// What the LFOs do to the two sides of each note.
     place: Option<Stereo>,
@@ -243,6 +254,7 @@ impl Controls {
         let swung = patch.lfo_target == Target::PulseWidth
             && (patch.lfo_depth != 0. || moved(layer, Param::LfoDepth))
             || patch.lfo2_target == Target::PulseWidth && patch.lfo2_depth != 0.;
+        let sway = if asked { 0.115 * p.drift as f32 } else { 0.115 };
         let mut controls = Self {
             patch,
             p,
@@ -273,7 +285,8 @@ impl Controls {
             sweep: 1.,
             extended: extended(layer),
             width: 0.,
-            sway: if asked { 0.115 * p.drift as f32 } else { 0.115 },
+            sway,
+            sway_to: sway,
             follows: asked || swung,
             place: None,
             moves: moves::Moves::NONE,
@@ -417,7 +430,7 @@ struct Voice {
     gear: gear::Clock,
     noise: Noise,
     lfo: f32,
-    phase: f32,
+    phase: f64,
     /// Where the filter stood in the last frame. Only ever read from outside.
     cutoff_hz: f32,
 }
@@ -573,8 +586,10 @@ impl Voice {
             // Keep the bottom phase-locked. Drift is confined to the quieter
             // octave above it; no stereo beating or cancellation down low.
             let bite = decay(t, 10.);
-            self.phase = (self.phase + hz * DT * (1. + 0.014 * scoop * bite)).fract();
-            let sub = (self.phase * TAU).sin();
+            let bend = f64::from(1. + 0.014 * scoop * bite);
+            self.phase = (self.phase + f64::from(hz) / RATE as f64 * bend).fract();
+            let phase = self.phase as f32;
+            let sub = (phase * TAU).sin();
             let (width, depth) = own(0.45);
             let octave = osc(left, hz * 2. * detune, 0.48, width, depth);
             // This pre-filter bandwidth guard follows the actual oscillator.
@@ -583,7 +598,7 @@ impl Voice {
             let above = if EXTENDED && shape != OscWave::Default {
                 0.6 * octave
             } else {
-                0.44 * ramp(self.phase, hz * DT) + 0.53 * octave
+                0.44 * ramp(phase, hz * DT) + 0.53 * octave
             };
             let source = 0.98 * sub - upper * above;
             let cutoff =
@@ -607,8 +622,9 @@ impl Voice {
             let (edge, depth) = own(0.49);
             let width = edge + pwm * 0.15 * sway;
             let core = osc(mid, pitch, 0.70, width, pwm * 0.08);
-            self.phase = (self.phase + 0.5 * pitch * DT).fract();
-            let center = 0.92 * core - 0.28 * mass * weight * support * (self.phase * TAU).sin();
+            self.phase = (self.phase + 0.5 * f64::from(pitch) / RATE as f64).fract();
+            let center =
+                0.92 * core - 0.28 * mass * weight * support * (self.phase as f32 * TAU).sin();
             let outer = [
                 osc(left, pitch / detune, 0., edge, depth),
                 osc(right, pitch * detune, 0., edge, depth),
@@ -705,11 +721,7 @@ pub(in crate::audio) fn chorus_tick(
     amount: f32,
 ) {
     line[i % 1024] = *frame;
-    let t = i as f32 * DT;
-    let delays = [
-        640. + 88. * (2.61 * t).sin(),
-        797. + 110. * (2.07 * t).cos(),
-    ];
+    let delays = crate::audio::effects::sweep(i);
     for ch in 0..2 {
         let pos = i + 1024 - delays[ch] as usize;
         let x = line[pos % 1024][1 - ch];

@@ -457,7 +457,7 @@ fn clean_center_has_no_pitch_modulation_and_no_detuned_side_or_sub() {
         };
         for i in 0..BEAT {
             voice.tick(&mut [0.; 2], i, 0.75, &c);
-            phase = (phase + 440. * DT).fract();
+            phase = (phase + 440. / RATE as f64).fract();
             assert_eq!(
                 phase,
                 if c.bass {
@@ -604,6 +604,35 @@ fn gear_round_fundamental_across_attacks_and_sustain() {
         }
         println!("round A1 mix 0.4 stable={stable}: fundamental {low}..{high}");
         assert!(low > 0.30 && high < 1.05 * low);
+    }
+}
+
+/// The bottom of `round` and every oscillator that does not drift keep step with
+/// the gear, which is exact, through a note of two minutes.
+#[test]
+fn oscillators_and_gear_stay_in_step_through_a_long_note() {
+    for (name, key) in [("round", 68), ("round", 33), ("poly", 68)] {
+        let mut l = layer(name);
+        l.synth.as_mut().unwrap().detune_cents = 0.;
+        l.performance = Some(Performance {
+            drift: 0.,
+            scoop: 0.,
+            gear_num: 1,
+            gear_den: 1,
+            gear_mix: 0.45,
+            ..Performance::default()
+        });
+        let c = Controls::new(&l);
+        let gate = 120 * RATE;
+        let mut voice = Voice::new(&note(0., 1., key), gate, 42, &c);
+        let phase = |v: &Voice| if c.bass { v.phase } else { v.bank[0].phase };
+        let first = phase(&voice);
+        for i in 0..gate {
+            voice.tick(&mut [0.; 2], i, 0.5, &c);
+        }
+        let apart = phase(&voice) - first - voice.gear.phases(&c.p).0;
+        let apart = (apart - apart.round()).abs();
+        assert!(apart < 1e-6, "{name} {key}: {apart} of a turn");
     }
 }
 
@@ -773,12 +802,12 @@ fn pwm_edge_uses_displacement_and_high_register_fades_to_the_fundamental() {
     osc.offset = 0.;
     osc.shaped(120., 0., 1., 0.49, 0.01);
     let moved = osc.shaped(120., 0., 1., 0.50475, 0.02);
-    let edge = ramp(osc.phase, 120. * DT) - moved;
+    let edge = ramp(osc.phase as f32, 120. * DT) - moved;
     // The shifted edge just wrapped, by ~0.001 cycle out of a ~0.017 step.
     // Using only the carrier increment would leave it near -0.64.
     assert!(edge.abs() < 0.14, "{edge}");
     for i in 0..1024 {
         let x = osc.shaped(8200., i as f32 * DT, 0.9, 0.42, 0.07);
-        assert!((x + 0.73 * (osc.phase * TAU).sin()).abs() < 0.000001);
+        assert!((x + 0.73 * (osc.phase as f32 * TAU).sin()).abs() < 0.000001);
     }
 }

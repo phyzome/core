@@ -371,6 +371,12 @@ impl Cursor {
         self.values[param as usize] = Some(value);
     }
 
+    /// Lets go of a control that nothing in the score writes, as if no hand had
+    /// ever held it.
+    pub(crate) fn free(&mut self, param: Param) {
+        self.values[param as usize] = None;
+    }
+
     /// Shifts what the score writes for a control, from the next frame on, within
     /// the control's limits. Allocates nothing.
     pub(crate) fn shift(&mut self, param: Param, by: f32, times: bool) {

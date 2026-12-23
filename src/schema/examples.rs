@@ -90,7 +90,7 @@ pub(crate) fn all() -> Map<String, Value> {
 /// A project that uses every field of the format at least once.
 fn project() -> Value {
     json!({
-        "version": 1, "title": "Every field", "bpm": 96, "beats": 32, "seed": 7,
+        "version": 1, "saved_by": "0.7.7", "title": "Every field", "bpm": 96, "beats": 32, "seed": 7,
         "video": {"path": "video/clip.mp4", "offset_ms": 250},
         "tempo_map": [{"beat": 0, "bpm": 96, "curve": "ramp"},
                       {"beat": 4, "bpm": 120}, {"beat": 8, "bpm": 96, "curve": "step"}],

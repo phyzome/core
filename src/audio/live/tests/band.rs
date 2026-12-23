@@ -20,7 +20,7 @@ fn band() -> Project {
         layer("kick", "kick", json!({"notes": kicks, "gain": 0.8})),
         layer("tape", "audio", json!({"group": "bus", "gain": 0.5, "clips": [
             {"source": hash, "converted": hash, "start": 0.3, "to": 0.4, "speed": 0.8, "fade_out": 0.05},
-            {"source": hash, "converted": hash, "beat": 2.2, "from": 0.1, "to": 0.5, "reverse": true},
+            {"source": hash, "converted": hash, "beat": 2.2, "from": 0.1, "to": 0.5, "speed": 1.25, "reverse": true},
         ]})),
         layer("bass", "round", json!({"notes": [note(0., 3.9, 33)], "duck":
             {"layer": "kick", "also": ["tape"], "drop_db": 14, "attack_ms": 4, "release_ms": 90}})),
@@ -285,6 +285,77 @@ fn a_dry_group_given_an_effect_ends_like_the_edited_score() {
     }
 }
 
+/// A recording that an echo or a room rings on in fades at the end of the print,
+/// as an instrument does. Without effects it keeps every sample to the end.
+#[test]
+fn a_recording_given_an_effect_ends_like_the_edited_score() {
+    let mut project = band();
+    project.layers[1].group = None;
+    let frames = layer(&project, "tape").unwrap().len();
+    for (setting, value) in [
+        (Setting::Field(Field::Space), 1.),
+        (Setting::Lane(Param::EqDb), 9.),
+    ] {
+        let edited = layer(&with_in(&project, 1, setting, value), "tape").unwrap();
+        let got = played(&project, "tape", Some(("tape", setting, value)), frames);
+        let far = apart(&edited, &got);
+        assert!(far < 3e-5, "{}: {far}", setting.id());
+        assert_eq!(edited[frames - 1], [0.; 2]);
+    }
+    let mut wet = project.clone();
+    wet.layers[1].lanes = serde_json::from_value(json!([
+        {"param": "room_send", "points": [{"beat": 0, "value": 1}]},
+        {"param": "room_decay", "points": [{"beat": 0, "value": 8}]},
+    ]))
+    .unwrap();
+    wet.validate().unwrap();
+    let out = layer(&wet, "tape").unwrap();
+    let peak = |part: &[[f32; 2]]| part.iter().flatten().fold(0f32, |m, x| m.max(x.abs()));
+    assert!(peak(&out[frames - 14_000..frames - 12_000]) > 1e-4);
+    assert!(peak(&out[frames - 100..]) < 1e-4);
+    assert_eq!(out[frames - 1], [0.; 2]);
+    same(&out, &in_blocks(&wet, "tape", &[128]), "tape with a room");
+}
+
+/// Nothing but dry recordings: the print has no tail, and the tape plays to its
+/// last frame. An effect turned up by hand must not fade the tape itself. The
+/// edited score has a tail, so it is compared up to where the score ends.
+#[test]
+fn a_print_without_a_tail_is_not_faded_by_an_effect() {
+    let mut project = band();
+    let (mut tape, mut bus) = (project.layers[1].clone(), project.layers[5].clone());
+    let samples: Vec<_> = (0..96_000)
+        .map(|i| [(i % 200 - 100) as f32 / 400.; 2])
+        .collect();
+    tape.clips.truncate(1);
+    let clip = &mut tape.clips[0];
+    (clip.start, clip.to, clip.speed, clip.fade_out) = (Some(0.), 2., 1., 0.);
+    clip.samples = samples.into();
+    (bus.space, bus.duck) = (0., None);
+    bus.lanes.clear();
+    project.layers = vec![tape, bus];
+    project.validate().unwrap();
+    for (index, id) in [(0, "tape"), (1, "bus")] {
+        if id == "tape" {
+            project.layers[0].group = None;
+        } else {
+            project.layers[0].group = Some("bus".into());
+        }
+        let frames = layer(&project, id).unwrap().len();
+        assert_eq!(frames, 96_000);
+        for (setting, value) in [
+            (Setting::Field(Field::Space), 0.3),
+            (Setting::Lane(Param::EqDb), 6.),
+        ] {
+            let edited = layer(&with_in(&project, index, setting, value), id).unwrap();
+            assert!(edited.len() > frames);
+            let got = played(&project, id, Some((id, setting, value)), frames);
+            let far = apart(&edited[..frames], &got);
+            assert!(far < 3e-5, "{id} {}: {far}", setting.id());
+        }
+    }
+}
+
 /// Muted from the start it is the score that mutes it: a kick that is muted ducks
 /// nothing, by its sound or by its notes.
 #[test]
@@ -379,4 +450,37 @@ fn a_part_that_is_heard_can_be_told_from_a_trigger() {
         .unwrap()
         .mute = true;
     assert!(sound(&free) == silent);
+}
+
+/// A trigger that the score mutes, or that has nothing to play, has no number,
+/// whether the duck goes by notes or by sound; the others trigger as before.
+#[test]
+fn a_trigger_the_score_mutes_has_no_number() {
+    for length in [None, Some(80)] {
+        let mut json = serde_json::to_value(band()).unwrap();
+        json["layers"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|l| l["voice"] != "audio");
+        let mut project: Project = serde_json::from_value(json).unwrap();
+        let mut snare = project.layers[0].clone();
+        (snare.id, snare.voice) = ("clap".into(), "snare".into());
+        snare.notes.truncate(2);
+        project.layers.push(snare);
+        project.layers[0].mute = true;
+        let bass = project.layers.iter_mut().find(|l| l.id == "bass").unwrap();
+        let mut duck = json!({"layer": "kick", "also": ["clap", "rest"], "drop_db": 14,
+            "attack_ms": 4, "release_ms": 90});
+        if let Some(ms) = length {
+            duck["length_ms"] = ms.into();
+        }
+        bass.duck = Some(serde_json::from_value(duck).unwrap());
+        project.validate().unwrap();
+        let mut voice = LayerVoice::prepare(&project, "bass").unwrap();
+        assert!(voice.parts().eq(["bass", "clap"]));
+        let expected = layer(&project, "bass").unwrap();
+        let mut out = vec![[0.; 2]; expected.len()];
+        voice.process(&mut out);
+        assert!(expected == out);
+    }
 }

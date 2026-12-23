@@ -354,7 +354,7 @@ fn each_test_score_is_what_the_binary_writes_from_its_recipe() {
         for chunk in ops.chunks(200) {
             ok(dir, &["edit", &file, &Value::from(chunk).to_string()], true);
         }
-        let bytes = fs::read(dir.join(&file)).unwrap();
+        let bytes = common::without_record(&fs::read(dir.join(&file)).unwrap());
         let path = common::score_path(name);
         if update {
             fs::write(&path, &bytes).unwrap();

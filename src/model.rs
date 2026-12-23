@@ -67,6 +67,7 @@ pub(crate) const DRUM_LIMITS: &Limits = &[
     ("sweep_ms", 1., 500.),
 ];
 pub(crate) const TITLE_BYTES: usize = 256;
+pub(crate) const SAVED_BY_BYTES: usize = 64;
 /// Per project, across all layers.
 pub(crate) const MAX_NOTES: usize = 16384;
 pub(crate) const MAX_AUTOMATION: usize = 8192;
@@ -120,6 +121,14 @@ pub(crate) fn within(table: &Limits, prefix: &str, name: &str, value: f64) -> Re
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub version: u32,
+    /// The PHYZOME version that saved the file, as the file says. Saving writes
+    /// the running version. Files from before 0.7.7 say nothing.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub saved_by: Option<String>,
     pub title: String,
     pub bpm: f64,
     #[serde(
@@ -1020,6 +1029,13 @@ impl Project {
             return Err(format!(
                 "version: expected project version 1 (the project format version, not the tool version), got {}",
                 self.version
+            ));
+        }
+        if self.saved_by.as_ref().is_some_and(|v| {
+            v.is_empty() || v.len() > SAVED_BY_BYTES || !v.bytes().all(|b| b.is_ascii_graphic())
+        }) {
+            return Err(format!(
+                "saved_by: expected a PHYZOME version such as 0.7.7, at most {SAVED_BY_BYTES} characters; leave it out if unknown"
             ));
         }
         if self.title.trim().is_empty()

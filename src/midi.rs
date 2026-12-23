@@ -24,6 +24,8 @@ fn micros(bpm: f64) -> u32 {
 pub fn encode(project: &Project) -> Result<Vec<u8>, String> {
     project.validate()?;
     let mut patch = project.clone();
+    // Older versions read the patch too, and refuse a field they do not know.
+    patch.saved_by = None;
     for layer in &mut patch.layers {
         layer.notes.clear();
         layer.automation.clear();
@@ -246,6 +248,7 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
     }
     let mut project = patch.unwrap_or_else(|| Project {
         version: 1,
+        saved_by: None,
         title: "MIDI import".into(),
         bpm: 120.,
         tempo_map: vec![],

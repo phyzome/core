@@ -27,9 +27,12 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Project, String> {
     Ok(project)
 }
 
+/// The file's bytes, with the running version as the one that saved it.
 pub fn serialize(project: &Project) -> Result<Vec<u8>, String> {
     project.validate()?;
-    let mut data = serde_json::to_vec_pretty(project).map_err(|e| e.to_string())?;
+    let mut project = project.clone();
+    project.saved_by = Some(env!("CARGO_PKG_VERSION").into());
+    let mut data = serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?;
     data.push(b'\n');
     if data.len() > PROJECT_LIMIT {
         return Err(

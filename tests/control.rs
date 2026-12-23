@@ -130,7 +130,9 @@ fn pitch_lane_edits_are_atomic_and_reversible() {
 
     let remove = r#"{"op":"remove_lane","layer":"chime","param":"pitch_semitones"}"#;
     cli(dir, &["edit", "p", remove], true);
-    assert_eq!(cli(dir, &["inspect", "p"], true), json!(project("round")));
+    let mut plain = project("round");
+    plain.saved_by = Some(env!("CARGO_PKG_VERSION").into());
+    assert_eq!(cli(dir, &["inspect", "p"], true), json!(plain));
     cli(dir, &["undo", "p"], true);
     assert_eq!(fs::read(&file).unwrap(), replaced);
     cli(dir, &["undo", "p"], true);
@@ -421,6 +423,7 @@ fn guarded_edits_receipts_noop_and_exact_undo() {
     cli(dir, &["edit", "p", &remove], true);
     let mut expected = p.clone();
     expected.layers[0].notes[0].vel = 82;
+    expected.saved_by = Some(env!("CARGO_PKG_VERSION").into());
     assert_eq!(cli(dir, &["inspect", "p"], true), json!(expected));
     cli(dir, &["undo", "p"], true);
     assert_eq!(fs::read(dir.join("p")).unwrap(), changed);

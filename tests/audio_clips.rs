@@ -173,7 +173,18 @@ fn cue_export_seek_inside_double_speed_clip_matches_rendered_pcm() {
     let mut expected = vec![0u8; 48000 * 6];
     expected[12000 * 6..36000 * 6].copy_from_slice(&fast);
     let pcm = stem_frames(dir, "fast", 48000);
+    // A millisecond at either end of the recording is a little off, because the
+    // filter has frames on one side only there.
+    for edge in [12000, 36000 - 48] {
+        let near = edge * 6..(edge + 48) * 6;
+        for i in edge..edge + 48 {
+            assert!((word(&pcm, i, 0) - word(&expected, i, 0)).abs() < 200);
+            assert!((word(&pcm, i, 1) - word(&expected, i, 1)).abs() < 200);
+        }
+        expected[near.clone()].copy_from_slice(&pcm[near]);
+    }
     same_pcm(&pcm, &expected);
+    let fast = &expected[12000 * 6..36000 * 6];
     let offset = 100_usize;
     let events = |seek: usize| {
         let req = json!({"beats_per_bar":4,"export":{"seek_frame":seek,"offset_frames":offset}});
@@ -963,7 +974,9 @@ fn reverse_double_speed_and_linear_fades() {
     );
     let pcm = stem(dir, "fast");
     assert!(pcm[24_000 * 6..].iter().all(|&b| b == 0));
-    for i in 0..24_000 {
+    // Within a millisecond of either end of the recording the filter has frames
+    // on one side only, so a slope comes out a little off there.
+    for i in 48..24_000 - 48 {
         let fade = (i as f64 / 4800.0)
             .min((23_999 - i) as f64 / 2400.0)
             .min(1.0);
@@ -973,6 +986,77 @@ fn reverse_double_speed_and_linear_fades() {
             assert!((word(&pcm, i, ch) - expected).abs() <= 1, "frame {i}");
         }
     }
+}
+
+/// Twice as fast, 18 kHz would be 36 kHz, which no file holds. It must not come
+/// back as 12 kHz. What stays in range keeps its level, forward and backward.
+#[test]
+fn a_faster_tape_does_not_fold_what_is_too_high_back_down() {
+    let tone = |hz: f64| {
+        let mut wav = source();
+        for (i, frame) in wav[44..].as_chunks_mut::<6>().0.iter_mut().enumerate() {
+            let x = (std::f64::consts::TAU * hz * i as f64 / 48_000.).sin();
+            let word = ((0.4 * 8_388_608. * x).round() as i32).to_le_bytes();
+            frame[..3].copy_from_slice(&word[..3]);
+            frame[3..].copy_from_slice(&word[..3]);
+        }
+        wav
+    };
+    for (hz, speed, kept) in [
+        (18_000., 2., false),
+        (23_000., 1.25, false),
+        (7_000., 7., false),
+        (5_000., 2., true),
+        (15_000., 1.25, true),
+        (220., 16., true),
+    ] {
+        for reverse in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            setup_with(dir, 1., tone(hz));
+            edit(
+                dir,
+                json!({"action":"set","index":0,"speed":speed,"reverse":reverse}),
+                true,
+            );
+            let pcm = stem(dir, "fast");
+            let len = (48_000. / speed) as usize;
+            let middle = 100..len - 100;
+            let level = middle
+                .clone()
+                .map(|i| (f64::from(word(&pcm, i, 0)) / 8_388_608.).powi(2))
+                .sum::<f64>()
+                / middle.len() as f64;
+            let level = 10. * (2. * level).max(1e-20).log10() - 20. * 0.4_f64.log10();
+            let what = format!("{hz} Hz at {speed}, reverse {reverse}: {level:.2} dB");
+            assert!(
+                if kept {
+                    level.abs() < 0.1
+                } else {
+                    level < -60.
+                },
+                "{what}"
+            );
+        }
+    }
+}
+
+/// A room that still rings when the print ends is faded, not cut.
+#[test]
+fn a_recording_with_a_room_ends_at_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    setup(dir, 1.);
+    let lanes: Vec<_> = [("room_send", 1.), ("room_decay", 8.), ("room_level", 4.)]
+        .map(|(param, value)| json!({"param":param,"points":[{"beat":0,"value":value}]}))
+        .into();
+    let mut score: Value = serde_json::from_slice(&fs::read(dir.join("p")).unwrap()).unwrap();
+    score["layers"][0]["lanes"] = json!(lanes);
+    fs::write(dir.join("p"), score.to_string()).unwrap();
+    let request = r#"{"seconds":5.0,"ceiling_dbtp":0.0}"#;
+    let reply = cli(dir, &["deliver", "p", "d.wav", request], true);
+    assert_eq!(reply["ending"]["kind"], "print");
+    assert_eq!(reply["ending"]["ends_at_zero"], true);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! What a hand can turn while a layer plays, and where a score keeps it.
-use crate::control::{ANALOG, Curve, Lane, Param, Performance, Point};
+use crate::control::{ANALOG, Curve, Gesture, Lane, Link, Param, Performance, Point};
 use crate::model::{self, Drum, Layer, Synth};
 use crate::switches::Effect;
 
@@ -225,14 +225,22 @@ impl Setting {
     /// lane with one point if it has none. For what plays in no
     /// [`super::LayerVoice`] and is rendered again. As with
     /// [`super::LayerVoice::set`] the value is kept within the limits, and what
-    /// the voice does not have or the score moves is left alone. A new lane
-    /// allocates, so this is not for the audio callback.
+    /// the voice does not have or the score moves is left alone. A `bass_mono_hz`
+    /// between off and 40 becomes the nearer of the two. The FM
+    /// amount has two names, and in a score its lane wins: write only the one
+    /// that was turned last. A new lane allocates, so this is not for the audio
+    /// callback.
     pub fn write(self, layer: &mut Layer, value: f64) {
         if value.is_nan() || !self.fits(layer) || self.is_moved(layer) {
             return;
         }
         let (min, max) = self.limits();
-        let value = value.clamp(min, max);
+        let mut value = value.clamp(min, max);
+        // A hand passes between off and the least there is, a score cannot stay.
+        let least = model::BASS_MONO_HZ[0];
+        if self == F(Field::BassMonoHz) && value < least {
+            value = if value < least / 2. { 0. } else { least };
+        }
         let L(param) = self else {
             return self.put(layer, value);
         };
@@ -262,15 +270,18 @@ impl Setting {
     /// Whether another name for the same thing is what is heard: a cycle in beats
     /// wins over the time or rate beside it, and a line of `fm_index` over the
     /// field. With no line the field is the one that has the number.
-    fn gives_way(self, layer: &Layer) -> bool {
+    pub(super) fn gives_way(self, layer: &Layer) -> bool {
         let beats = |param| {
-            let mut points = layer.lanes.iter().filter(|l| l.param == param).peekable();
+            let mut lanes = layer.lanes.iter().filter(|l| l.param == param);
             let all = |l: &Lane| l.points.iter().all(|p| p.value > 0.);
-            let links = layer.gestures.iter().flat_map(|g| &g.links);
-            points.peek().is_some() && points.all(all)
-                || links
-                    .filter(|l| l.param == param)
-                    .any(|l| l.from > 0. && l.to > 0.)
+            // Through its link: one that starts at zero need not be there.
+            let holds = |g: &Gesture| {
+                let links = g.links.iter().filter(|l| l.param == param);
+                let at = |l: &Link, v: f64| l.from + (l.to - l.from) * v;
+                let mut on = links.map(|l| g.points.iter().all(|p| at(l, p.value) > 0.));
+                on.any(|on| on)
+            };
+            lanes.any(all) || layer.gestures.iter().any(holds)
         };
         let line = || {
             let links = layer.gestures.iter().flat_map(|g| &g.links);
@@ -310,7 +321,7 @@ impl Setting {
         let L(param) = self else { return false };
         let moves = |points: usize| points > 1 || param.fixed().is_none();
         let lanes = &layer.lanes;
-        let links = |g: &crate::control::Gesture| g.links.iter().any(|l| l.param == param);
+        let links = |g: &Gesture| g.links.iter().any(|l| l.param == param);
         lanes
             .iter()
             .any(|l| l.param == param && moves(l.points.len()))

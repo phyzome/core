@@ -159,6 +159,7 @@ fn recordings(audio: &mut [Stereo], layer: &Layer, beat: f64) {
         let (start, a, b, len) = clip.bounds(beat);
         let input = &clip.samples[a..b];
         let transformed = clip.transformed().then(|| clip.transform(input, len));
+        let fast = (clip.speed > 1.).then(|| crate::resample::Tape::new(clip.speed));
         let sample = |i: usize| input[if clip.reverse { input.len() - 1 - i } else { i }];
         let fade = |n: usize, seconds: f64| {
             if seconds == 0. {
@@ -180,6 +181,19 @@ fn recordings(audio: &mut [Stereo], layer: &Layer, beat: f64) {
             }
             let offset = clip.tape_offset.unwrap_or(0);
             let pos = (offset + n) as f64 * clip.speed - (offset as f64 * clip.speed).floor();
+            if let Some(tape) = &fast {
+                let j = pos as usize;
+                let at = if clip.reverse {
+                    (b - 1).saturating_sub(j)
+                } else {
+                    (a + j).min(clip.samples.len() - 1)
+                };
+                let x = tape.at(&clip.samples, at, pos.fract(), clip.reverse);
+                for ch in 0..2 {
+                    frame[ch] += gain * x[ch];
+                }
+                continue;
+            }
             let j = (pos as usize).min(input.len() - 1);
             let x = sample(j);
             let y = sample((j + 1).min(input.len() - 1));
@@ -304,6 +318,12 @@ fn wav<T: Copy + Into<f64>>(path: &Path, samples: &[[T; 2]]) -> io::Result<File>
 /// The signed 24-bit range a WAV word can hold.
 const MIN_WORD: f64 = -8_388_608.;
 const MAX_WORD: f64 = 8_388_607.;
+
+/// One audio stem is also the mix. All valid signed PCM24 words of it are
+/// preserved, including -8388608, but never positive 8388608.
+fn one_recording(project: &Project) -> bool {
+    project.layers.len() == 1 && project.layers[0].voice == "audio"
+}
 
 /// The only place samples become file words. Each must already be a whole
 /// number in the signed 24-bit range: anything else is an error, so no command
@@ -540,9 +560,7 @@ fn print_words(
         project.clock().frames(project.beats),
     ));
     // Keep integer precision even if several hot stems cancel at the end.
-    // One audio stem is also the mix. Preserve *all* valid signed PCM24
-    // words, including -8388608, but never permit positive 8388608.
-    let single_audio = project.layers.len() == 1 && project.layers[0].voice == "audio";
+    let single_audio = one_recording(project);
     let mut mix = vec![[0f64; 2]; frames];
     let mut gain = 1.;
     // The first pass's stem peaks and mix peak, when they forced a trim.

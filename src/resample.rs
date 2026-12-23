@@ -105,6 +105,69 @@ pub(crate) fn to_48k(samples: Vec<[f32; 2]>, rate: u32) -> Result<Vec<[f32; 2]>,
     Ok(output)
 }
 
+/// Reads a recording faster than it was made. What would land above 24 kHz is
+/// taken out first; reading between two frames alone would fold it back down.
+pub(crate) struct Tape {
+    scale: f64,
+    radius: usize,
+}
+
+/// Half the kernel, `GRID` steps to a frame.
+static TABLE: std::sync::LazyLock<Vec<f64>> = std::sync::LazyLock::new(|| {
+    (0..=RADIUS * GRID + 1)
+        .map(|i| kernel(i as f64 / GRID as f64))
+        .collect()
+});
+
+impl Tape {
+    pub(crate) fn new(speed: f64) -> Self {
+        Self {
+            scale: 1. / speed,
+            radius: (RADIUS as f64 * speed).ceil() as usize,
+        }
+    }
+
+    /// The sound `fraction` of a frame past `frame`, in playing direction. It
+    /// looks past the edges of a clip, so that a split one prints as before.
+    pub(crate) fn at(
+        &self,
+        samples: &[[f32; 2]],
+        frame: usize,
+        fraction: f64,
+        reverse: bool,
+    ) -> [f32; 2] {
+        let table = &**TABLE;
+        let last = samples.len() - 1;
+        // As many frames as there are on either side, in playing direction.
+        let (behind, ahead) = if reverse {
+            (last - frame, frame)
+        } else {
+            (frame, last - frame)
+        };
+        let behind = behind.min(self.radius - 1);
+        let ahead = ahead.min(self.radius);
+        let first = if reverse {
+            frame + behind
+        } else {
+            frame - behind
+        };
+        let mut sum = [0f64; 2];
+        let mut gain = 0.;
+        for i in 0..=behind + ahead {
+            let x = (i as f64 - behind as f64 - fraction).abs() * self.scale;
+            let x = x.min(RADIUS as f64) * GRID as f64;
+            let k = x as usize;
+            let w = table[k] + (x - k as f64) * (table[k + 1] - table[k]);
+            let from = samples[if reverse { first - i } else { first + i }];
+            sum[0] += f64::from(from[0]) * w;
+            sum[1] += f64::from(from[1]) * w;
+            gain += w;
+        }
+        // Only the frames there are, so a steady level stays at the very edge.
+        sum.map(|x| (x / gain) as f32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

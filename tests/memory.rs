@@ -400,8 +400,9 @@ fn patch_recall_keeps_inert_templates_but_never_resurrects_events() {
         {"op":"preferences","preferences":{"references":["Night Study","First Light"]}},
         {"op":"lock","lock":{"id":"safe","kind":"layer","layer":"line"}}
     ]));
-    let p: Project = serde_json::from_value(t.score()).unwrap();
+    let mut p: Project = serde_json::from_value(t.score()).unwrap();
     let bytes = midi::encode(&p).unwrap();
+    p.saved_by = None; // not in MIDI
     assert_eq!(midi::decode(&bytes).unwrap(), p);
     let mut smf = Smf::parse(&bytes).unwrap();
     smf.tracks[2].retain(|e| !matches!(e.kind, TrackEventKind::Midi { .. }));

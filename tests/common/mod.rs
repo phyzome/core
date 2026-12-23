@@ -32,6 +32,16 @@ pub fn project(name: &str) -> phyzome::model::Project {
     serde_json::from_slice(&std::fs::read(score_path(name)).unwrap()).unwrap()
 }
 
+/// A saved file's bytes without the line that says which version saved it: the
+/// test scores are files from before there was one.
+#[allow(dead_code)]
+pub fn without_record(bytes: &[u8]) -> Vec<u8> {
+    let line = concat!("  \"saved_by\": \"", env!("CARGO_PKG_VERSION"), "\",\n");
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert_eq!(text.matches(line).count(), 1, "one record of the version");
+    text.replacen(line, "", 1).into_bytes()
+}
+
 /// Copy a test score into `dir` as `file`, as a new project file.
 #[allow(dead_code)]
 pub fn copy_score(dir: &Path, name: &str, file: &str) {
