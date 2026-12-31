@@ -1,5 +1,8 @@
 # PHYZOME
 
+> **PHYZOME has moved.** Version 1.0 is a new program, with Studio, a plugin and a web SDK beside it: **[phyzome/phyzome](https://github.com/phyzome/phyzome)**.
+> This repository holds the older program, 0.7.7 and before. It stays here to read and to build, and gets no new versions. Songs and commands of 0.x do not work in 1.0.
+
 PHYZOME is a music instrument played from the command line. You describe a piece as a JSON score (layers of notes played by built-in synthesizer and drum voices, or of WAV clips) and PHYZOME renders it to WAV: a stereo mix, one stem per layer or group of layers, and a MIDI file. It is made for AI agents that can run commands, and for people who like to work the same way. There is no user interface, no audio device and no network use: every command reads its arguments, does its work and exits. `phyzome skill`, `phyzome guide TOPIC` and `phyzome licences` print text, `diff FILE JSON --revision` prints a bare revision, and every other command prints one JSON object.
 
 Version 0.7.7. Licensed under MIT or Apache-2.0.
@@ -9,6 +12,8 @@ Use `phyzome guide stretch` to change a clip's duration without retuning it, or 
 For WAV recordings or printed stems run `phyzome guide audio`. `phyzome audio probe SOURCE.wav` measures a recording. `phyzome audio import PROJECT.json SOURCE.wav` stages immutable assets beside the project. Use `edit` to place clips and duck music under speech. Keep the sibling `PROJECT.audio/` folder with the project, undo history and takes. See [Audio layers](src/guide/audio.md).
 
 ## Install
+
+**The line below now installs 1.0, and only on a Mac.** For this older program, on Linux too, take the files of [the 0.7.7 release](https://github.com/phyzome/core/releases/tag/v0.7.7) or [build it from source](#build-from-source). The rest of this section describes the installer as it was for 0.x.
 
 Linux on x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9 or newer), or macOS on Apple silicon:
 
