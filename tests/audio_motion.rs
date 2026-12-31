@@ -151,7 +151,7 @@ fn check_pitch(pcm: &[Frame], fraction: f64, expected: f64, tolerance: f64) {
         .enumerate()
         .filter_map(|(i, pair)| {
             let (a, b) = (pair[0][0], pair[1][0]);
-            (a <= 0.0 && b > 0.0).then(|| i as f64 - a / (b - a))
+            (a <= 0.0 && b > 0.0).then_some(i as f64 - a / (b - a))
         })
         .collect();
     assert!(crossings.len() >= 8);
