@@ -175,7 +175,7 @@ impl<'a> Clock<'a> {
                     let least = SHORTEST / (unit * stretch);
                     16. / inside.iter().map(|v| 1. / v.max(least)).sum::<f64>()
                 };
-                (to > from).then(|| Point {
+                (to > from).then_some(Point {
                     beat: from / unit,
                     value: turn * stretch,
                     curve: control::Curve::Hold,

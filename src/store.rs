@@ -498,185 +498,6 @@ fn a_lock_held_past_the_wait_is_reported_as_busy() {
     out.wait_for(limit).unwrap();
 }
 
-#[cfg(test)]
-mod fresh_tests {
-    use super::*;
-    use std::cell::Cell;
-
-    thread_local! {
-        static EXCLUSIVE_ERROR: Cell<Option<rustix::io::Errno>> = const { Cell::new(None) };
-        static INTERRUPT_WRITE: Cell<bool> = const { Cell::new(false) };
-    }
-
-    pub(super) fn fault_write() -> io::Result<()> {
-        if INTERRUPT_WRITE.take() {
-            Err(io::Error::from(io::ErrorKind::Interrupted))
-        } else {
-            Ok(())
-        }
-    }
-
-    pub(super) fn unsupported_next_publish() {
-        EXCLUSIVE_ERROR.set(Some(rustix::io::Errno::NOTSUP));
-    }
-
-    pub(super) fn persist_noclobber(
-        tmp: tempfile::NamedTempFile,
-        path: &Path,
-    ) -> Result<File, tempfile::PersistError> {
-        if let Some(error) = EXCLUSIVE_ERROR.take() {
-            Err(tempfile::PersistError {
-                error: error.into(),
-                file: tmp,
-            })
-        } else {
-            tmp.persist_noclobber(path)
-        }
-    }
-
-    #[test]
-    fn fresh_save_falls_back_on_unsupported_exclusive_publish() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("score.json");
-        unsupported_next_publish();
-        create(&target, b"complete bytes").unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"complete bytes");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn fresh_save_fallback_uses_the_same_creation_mode() {
-        let dir = tempfile::tempdir().unwrap();
-        for (i, create) in [create, create_export].into_iter().enumerate() {
-            let atomic = dir.path().join(format!("atomic-{i}"));
-            let fallback = dir.path().join(format!("fallback-{i}"));
-            create(&atomic, b"").unwrap();
-            EXCLUSIVE_ERROR.set(Some(rustix::io::Errno::OPNOTSUPP));
-            create(&fallback, b"").unwrap();
-            let mode = |path: &Path| path.metadata().unwrap().mode() & 0o777;
-            assert_eq!(mode(&atomic), mode(&fallback));
-        }
-    }
-
-    #[test]
-    fn fresh_save_propagates_other_exclusive_errors() {
-        use rustix::io::Errno;
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("score.json");
-        for errno in [
-            Errno::EXIST,
-            Errno::ACCESS,
-            Errno::IO,
-            Errno::NOSPC,
-            Errno::INVAL,
-        ] {
-            EXCLUSIVE_ERROR.set(Some(errno));
-            let error = create(&target, b"new bytes").unwrap_err();
-            assert!(
-                error.contains(&io::Error::from(errno).to_string()),
-                "{error}"
-            );
-            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
-        }
-    }
-
-    #[test]
-    fn fresh_save_fallback_respects_exclusive_reservation() {
-        use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("score.json");
-        let dangling = dir.path().join("missing");
-        fs::write(&target, b"foreign bytes").unwrap();
-        unsupported_next_publish();
-        assert!(create(&target, b"new bytes").is_err());
-        assert_eq!(fs::read(&target).unwrap(), b"foreign bytes");
-        fs::remove_file(&target).unwrap();
-        symlink(&dangling, &target).unwrap();
-        unsupported_next_publish();
-        assert!(create(&target, b"new bytes").is_err());
-        assert_eq!(target.read_link().unwrap(), dangling);
-        assert!(!dangling.exists());
-        fs::remove_file(&target).unwrap();
-        fs::create_dir(&target).unwrap();
-        unsupported_next_publish();
-        assert!(create(&target, b"new bytes").is_err());
-        assert!(target.is_dir());
-    }
-
-    #[test]
-    fn fresh_save_does_not_unlink_or_write_foreign_replacement() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("score.json");
-        for interrupted in [true, false] {
-            let error = reserve_fresh(&target, 0o600, |file| {
-                fs::remove_file(&target)?;
-                fs::write(&target, b"foreign bytes")?;
-                file.write_all(b"ours")?;
-                if interrupted {
-                    return Err(io::Error::from(io::ErrorKind::Interrupted));
-                }
-                Ok(())
-            })
-            .unwrap_err();
-            let message = if interrupted {
-                "may be incomplete"
-            } else {
-                "path changed while writing"
-            };
-            assert!(error.contains(message), "{error}");
-            assert_eq!(fs::read(&target).unwrap(), b"foreign bytes");
-            fs::remove_file(&target).unwrap();
-        }
-    }
-
-    #[test]
-    fn fresh_save_interrupted_initial_history_fails_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("score.json");
-        let current = "{}";
-        fs::write(&path, current).unwrap();
-        let out = Output::lock_file(&path).unwrap();
-        let mut journal = Journal::open(&out, current).unwrap();
-        journal.phyzome_undo_v1.push(current.into());
-        unsupported_next_publish();
-        INTERRUPT_WRITE.set(true);
-        let error = journal.save(&out, b"next").unwrap_err();
-        assert!(error.contains("may be incomplete"), "{error}");
-        assert_eq!(fs::read(out.log()).unwrap()[0], 0);
-        assert!(
-            Journal::open(&out, current)
-                .err()
-                .unwrap()
-                .contains("invalid undo file")
-        );
-
-        let mut redo = Redo::default();
-        redo.phyzome_redo_v1.push(current.into());
-        let redo = redo.encode(digest(b"next")).unwrap();
-        unsupported_next_publish();
-        INTERRUPT_WRITE.set(true);
-        let error = Redo::store(&out, redo).unwrap_err();
-        assert!(error.contains("may be incomplete"), "{error}");
-        assert_eq!(fs::read(out.sidecar(REDO)).unwrap()[0], 0);
-        assert!(matches!(Redo::open(&out, current), RedoState::Damaged(_)));
-        assert_eq!(fs::read(&path).unwrap(), current.as_bytes());
-    }
-
-    #[test]
-    fn fresh_save_fault_does_not_affect_atomic_replacement() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("score.json");
-        let out = Output::lock_file(&target).unwrap();
-        fs::write(&target, b"old").unwrap();
-        let old = File::open(&target).unwrap();
-        unsupported_next_publish();
-        out.write(&target, b"replaced", true).unwrap();
-        assert_eq!(EXCLUSIVE_ERROR.take(), Some(rustix::io::Errno::NOTSUP));
-        assert_eq!(fs::read(target).unwrap(), b"replaced");
-        assert_eq!(read_snapshot(old, 3).unwrap(), b"old");
-    }
-}
-
 /// Whether a v0.4 sidecar exists. A name too long to exist cannot exist: v0.3
 /// takes project names up to the undo journal's length, and the takes
 /// directory's name is one byte longer.
@@ -1144,4 +965,183 @@ pub(crate) fn version(file: &Path, name: &str) -> Result<(Vec<u8>, Project), Str
 
 pub(crate) fn revision(bytes: &[u8]) -> String {
     digest(bytes)
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static EXCLUSIVE_ERROR: Cell<Option<rustix::io::Errno>> = const { Cell::new(None) };
+        static INTERRUPT_WRITE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn fault_write() -> io::Result<()> {
+        if INTERRUPT_WRITE.take() {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn unsupported_next_publish() {
+        EXCLUSIVE_ERROR.set(Some(rustix::io::Errno::NOTSUP));
+    }
+
+    pub(super) fn persist_noclobber(
+        tmp: tempfile::NamedTempFile,
+        path: &Path,
+    ) -> Result<File, tempfile::PersistError> {
+        if let Some(error) = EXCLUSIVE_ERROR.take() {
+            Err(tempfile::PersistError {
+                error: error.into(),
+                file: tmp,
+            })
+        } else {
+            tmp.persist_noclobber(path)
+        }
+    }
+
+    #[test]
+    fn fresh_save_falls_back_on_unsupported_exclusive_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        unsupported_next_publish();
+        create(&target, b"complete bytes").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"complete bytes");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fresh_save_fallback_uses_the_same_creation_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, create) in [create, create_export].into_iter().enumerate() {
+            let atomic = dir.path().join(format!("atomic-{i}"));
+            let fallback = dir.path().join(format!("fallback-{i}"));
+            create(&atomic, b"").unwrap();
+            EXCLUSIVE_ERROR.set(Some(rustix::io::Errno::OPNOTSUPP));
+            create(&fallback, b"").unwrap();
+            let mode = |path: &Path| path.metadata().unwrap().mode() & 0o777;
+            assert_eq!(mode(&atomic), mode(&fallback));
+        }
+    }
+
+    #[test]
+    fn fresh_save_propagates_other_exclusive_errors() {
+        use rustix::io::Errno;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        for errno in [
+            Errno::EXIST,
+            Errno::ACCESS,
+            Errno::IO,
+            Errno::NOSPC,
+            Errno::INVAL,
+        ] {
+            EXCLUSIVE_ERROR.set(Some(errno));
+            let error = create(&target, b"new bytes").unwrap_err();
+            assert!(
+                error.contains(&io::Error::from(errno).to_string()),
+                "{error}"
+            );
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn fresh_save_fallback_respects_exclusive_reservation() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        let dangling = dir.path().join("missing");
+        fs::write(&target, b"foreign bytes").unwrap();
+        unsupported_next_publish();
+        assert!(create(&target, b"new bytes").is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"foreign bytes");
+        fs::remove_file(&target).unwrap();
+        symlink(&dangling, &target).unwrap();
+        unsupported_next_publish();
+        assert!(create(&target, b"new bytes").is_err());
+        assert_eq!(target.read_link().unwrap(), dangling);
+        assert!(!dangling.exists());
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        unsupported_next_publish();
+        assert!(create(&target, b"new bytes").is_err());
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn fresh_save_does_not_unlink_or_write_foreign_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        for interrupted in [true, false] {
+            let error = reserve_fresh(&target, 0o600, |file| {
+                fs::remove_file(&target)?;
+                fs::write(&target, b"foreign bytes")?;
+                file.write_all(b"ours")?;
+                if interrupted {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            let message = if interrupted {
+                "may be incomplete"
+            } else {
+                "path changed while writing"
+            };
+            assert!(error.contains(message), "{error}");
+            assert_eq!(fs::read(&target).unwrap(), b"foreign bytes");
+            fs::remove_file(&target).unwrap();
+        }
+    }
+
+    #[test]
+    fn fresh_save_interrupted_initial_history_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("score.json");
+        let current = "{}";
+        fs::write(&path, current).unwrap();
+        let out = Output::lock_file(&path).unwrap();
+        let mut journal = Journal::open(&out, current).unwrap();
+        journal.phyzome_undo_v1.push(current.into());
+        unsupported_next_publish();
+        INTERRUPT_WRITE.set(true);
+        let error = journal.save(&out, b"next").unwrap_err();
+        assert!(error.contains("may be incomplete"), "{error}");
+        assert_eq!(fs::read(out.log()).unwrap()[0], 0);
+        assert!(
+            Journal::open(&out, current)
+                .err()
+                .unwrap()
+                .contains("invalid undo file")
+        );
+
+        let mut redo = Redo::default();
+        redo.phyzome_redo_v1.push(current.into());
+        let redo = redo.encode(digest(b"next")).unwrap();
+        unsupported_next_publish();
+        INTERRUPT_WRITE.set(true);
+        let error = Redo::store(&out, redo).unwrap_err();
+        assert!(error.contains("may be incomplete"), "{error}");
+        assert_eq!(fs::read(out.sidecar(REDO)).unwrap()[0], 0);
+        assert!(matches!(Redo::open(&out, current), RedoState::Damaged(_)));
+        assert_eq!(fs::read(&path).unwrap(), current.as_bytes());
+    }
+
+    #[test]
+    fn fresh_save_fault_does_not_affect_atomic_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("score.json");
+        let out = Output::lock_file(&target).unwrap();
+        fs::write(&target, b"old").unwrap();
+        let old = File::open(&target).unwrap();
+        unsupported_next_publish();
+        out.write(&target, b"replaced", true).unwrap();
+        assert_eq!(EXCLUSIVE_ERROR.take(), Some(rustix::io::Errno::NOTSUP));
+        assert_eq!(fs::read(target).unwrap(), b"replaced");
+        assert_eq!(read_snapshot(old, 3).unwrap(), b"old");
+    }
 }
